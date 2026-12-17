@@ -824,7 +824,7 @@ public:
         wait(12);
         checkAddressDismissal();
         auto url = current().page.url;
-        current().page.url = L"https://www.youtube.com/watch?v=ey5Mbxw07IY";
+        current().page.url = L"https://www.example.org/watch?v=demoVideo01";
         screenshot(1280,820,1,L".deps/address.png",1120,40);
         screenshot(1600,1025,1.25f,L".deps/address-125.png",1400,50);
         screenshot(1920,1230,1.5f,L".deps/address-150.png",1680,60);
