@@ -244,9 +244,9 @@ bool isSensitiveUrl(wstring_view url) {
     if (hash==url.npos) return false;
     auto fragment = url.substr(hash+1);
     auto params = fragment.find(L'?');
-    if (params!=fragment.npos && params<fragment.find(L'=')) {
+    if (params==fragment.npos || params<fragment.find(L'=')) {
         if (route(fragment.substr(0,params))) return true;
-        fragment.remove_prefix(params+1);
+        if (params!=fragment.npos) fragment.remove_prefix(params+1);
     }
     return sensitiveFields(fragment,callback);
 }
