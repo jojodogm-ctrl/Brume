@@ -790,9 +790,8 @@ void Window::paintPlayer(Graphics& g) {
     if (p.header>0) {
         float height = std::min(queueHeader,r.GetBottom()-start+queueHeader);
         line(g,fade(edge,p.header),r.X+12,start-queueHeader,r.GetRight()-12,start-queueHeader,1);
-        text(g,L"À suivre",{r.X+12,start-queueHeader,70,height},11.5f,fade(muted,p.header),bold);
-        text(g,L"YouTube Music",{r.X+79,start-queueHeader,r.Width-91,height},
-             10.5f,fade(faint,p.header),body,StringAlignmentFar);
+        text(g,m.playlist.empty() ? L"Playlist" : m.playlist,{r.X+12,start-queueHeader,r.Width-24,height},
+             11.5f,fade(muted,p.header),bold);
         if (m.moreUntil) {
             float amount = progressSince(m.moreUntil-3000,160)*(1-progressSince(m.moreUntil-180,180));
             Skeleton(animations,p.header*amount).bar(g,{r.GetRight()-81,start-4,69,2});
@@ -829,7 +828,13 @@ void Window::paintPlayer(Graphics& g) {
             float detail = track.artist.empty() ? 0 : std::clamp((rect.Height-28)/6,0.f,1.f);
             rect.Height -= 3;
             float center = rect.Y+std::min(15.f,rect.Height/2);
-            if (hot==row->target) {
+            if (i==m.playingIndex) {
+                box(g,rect,7,fade(highlight,amount));
+                for (int j=-1;j<=1;++j) {
+                    float h = j==0 ? 11 : j>0 ? 7 : 5;
+                    box(g,{r.X+18+4*j,center-h/2,2,h},1,fade(light,amount));
+                }
+            } else if (hot==row->target) {
                 box(g,rect,7,fade(highlight,amount));
                 triangle(r.X+19,center,1,fade(light,amount));
             } else text(g,std::to_wstring(i+1),{r.X+4,center-15,28,30},i>=999 ? 9 : 11,

@@ -36,12 +36,12 @@ struct MediaSession {
         std::wstring title, artist;
         bool operator==(const Track&) const = default;
     };
-    std::wstring title, artist;
+    std::wstring title, artist, playlist;
     std::vector<Track> queue;
     Icon preview;
     ULONGLONG order = 0, pausedAt = 0, pendingUntil = 0;
     ULONGLONG queueUntil = 0, artworkUntil = 0, moreUntil = 0, headerUntil = 0;
-    int revision = 0, queueVersion = -1, queueTop = 0;
+    int revision = 0, queueVersion = -1, queueTop = 0, playingIndex = -1;
     int timeline = -1, duration = 0;
     bool seekable = false;
     int progress = -1, volume = -1, restoreVolume = 75;

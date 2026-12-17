@@ -1333,7 +1333,7 @@ public:
                 return image;
             }
             const queue = document.body.appendChild(document.createElement('ytmusic-player-queue'));
-            queue.innerHTML = '<div id="contents"></div>';
+            queue.innerHTML = '<div id="contents"></div><div id="playlist-title">Soirée 🎶</div>';
             ['Before','Afterglow','Golden Hour','Waterline','City Lights','Daybreak','At Sea','The Shore','Home','Another Day']
                 .forEach((title,i) => {
                     const row = queue.firstChild.appendChild(document.createElement('ytmusic-player-queue-item'));
@@ -1370,7 +1370,7 @@ public:
                         session.metadata={title:'Song '+payload,artist:'North Coast'};
                         session.playbackState='playing';
                     };
-                    if (payload===177) window.finishSongChange();
+                    if (payload===177 || payload===200) window.finishSongChange();
                     else session.metadata=null;
                 };
             };
@@ -1383,39 +1383,41 @@ public:
             return image && image->GetWidth()==96 && image->GetHeight()==96 &&
                    image->GetPixel(48,48,&pixel)==Gdiplus::Ok && (first ? pixel.GetR()==255 : pixel.GetB()==255);
         };
-        check(pump(4000,[&]{return music.media.queue.size()==8 && has({mediaQueue,id,0}) && cover(true);}),
+        check(pump(4000,[&]{return music.media.queue.size()==10 && has({mediaQueue,id,2}) && cover(true);}),
               "Read music queue and square player bar artwork");
         auto firstCover = music.media.preview;
-        check(music.media.queue.front().title==L"Golden Hour" && music.media.queue.back().title==L"Another Day",
-              "List only upcoming tracks");
+        check(music.media.queueTop==2 && music.media.queue[2].title==L"Golden Hour" &&
+              music.media.queue.front().title==L"Before" && music.media.playlist==L"Soirée 🎶",
+              "Start at upcoming tracks and preserve earlier tracks and the playlist name");
+        pump(360);
         screenshot(1280,820,1,L".deps/music.png");
         open({site.url(90),{}});
         wait(90);
-        auto stale = L"brume:media:queue:"+std::to_wstring(music.media.queueVersion)+L":0";
+        auto stale = L"brume:media:queue:"+std::to_wstring(music.media.queueVersion)+L":2";
         scriptResult(music.web.Get(),L"document.querySelector('ytmusic-player-queue-item[selected]').nextElementSibling.remove()");
         music.web->PostWebMessageAsString(stale.c_str());
-        check(pump(4000,[&]{return !music.media.queue.empty() && music.media.queue.front().title==L"Waterline";}) &&
+        check(pump(4000,[&]{return music.media.queue.size()==9 && music.media.queue[2].title==L"Waterline";}) &&
               music.media.title==L"Afterglow" && music.media.preview==firstCover,
               "Ignore clicks on a removed queue item and keep the current album cover");
         auto originalGrip = center({mediaGrip,id});
-        click({mediaQueue,id,0});
+        click({mediaQueue,id,2});
         check(pump(4000,[&]{return music.media.title==L"Waterline";}),"Start changing the queued track");
         auto checkLoading = [&](LPARAM expected) {
             pump(400,[&]{
                 check(has({mediaGrip,id}) && center({mediaGrip,id})==expected,
                       "Keep player height while the music queue reloads");
-                check(!has({mediaQueue,id,0}),"Disable outgoing tracks during a queue change");
+                check(!has({mediaQueue,id,music.media.queueTop}),"Disable outgoing tracks during a queue change");
                 return false;
             });
         };
         checkLoading(originalGrip);
         scriptResult(music.web.Get(),L"finishSongChange()");
         music.web->PostWebMessageAsString(L"brume:media:watch");
-        check(pump(4000,[&]{return music.media.title==L"Waterline" && music.media.queue.size()==6 && cover(false);}) &&
+        check(pump(4000,[&]{return music.media.title==L"Waterline" && music.media.queueTop==3 && cover(false);}) &&
               current().page.url==site.url(90),"Play a queued track without switching tabs");
         scriptResult(music.web.Get(),L"useLongQueue()");
         click({mediaToggle,id});
-        check(pump(4000,[&]{return music.media.pausedAt && music.media.queue.size()==50;}),
+        check(pump(4000,[&]{return music.media.pausedAt && music.media.queue.size()==51;}),
               "Read the first queue page while paused");
         auto grip = center({mediaGrip,id});
         auto wheel = [&](int steps) {
@@ -1427,22 +1429,26 @@ public:
         for (int n : {50,100,150}) {
             wheel(-220);
             int top = music.media.queueTop;
-            check(pump(5000,[&]{return int(music.media.queue.size())==n+50;}) &&
+            check(pump(5000,[&]{return int(music.media.queue.size())==n+51;}) &&
                   music.media.queueTop==top && center({mediaGrip,id})==grip,
                   "Append the next queue page in the background without moving the list");
         }
         wheel(-220);
-        check(has({mediaQueue,id,199}) && !has({mediaQueue,id,0}) && center({mediaGrip,id})==grip,
+        check(has({mediaQueue,id,200}) && !has({mediaQueue,id,0}) && center({mediaGrip,id})==grip,
               "Scroll to the last track without resizing the player");
+        click({mediaQueue,id,200});
+        check(pump(4000,[&]{return music.media.playingIndex==200 && music.media.queueTop==195 &&
+                                  has({mediaQueue,id,200});}) && center({mediaGrip,id})==grip,
+              "Keep six rows available at the end of the playlist");
         wheel(20);
         int index = music.media.queueTop+2;
-        check(index==176 && has({mediaQueue,id,index}),"Scroll back through the queue");
+        check(index==177 && has({mediaQueue,id,index}),"Scroll back through the queue");
         click({mediaQueue,id,index});
         check(pump(4000,[&]{return music.media.title==L"Song 177" && !music.media.pausedAt &&
-                                  !music.media.queueTop && music.media.queue.size()==23;}) &&
-              current().page.url==site.url(90),"Play the scrolled track in the background and reset the list");
+                                  music.media.queueTop==178 && music.media.queue.size()==201;}) &&
+              current().page.url==site.url(90),"Play an earlier track in the background and follow upcoming songs");
         for (int i=0;i<24;++i) open({site.url(91+i),{}},true);
-        check(!has({mediaQueue,id,0}) && has({mediaToggle,id}),"Compact the player when tabs need space");
+        check(!has({mediaQueue,id,178}) && has({mediaToggle,id}),"Compact the player when tabs need space");
         checkPlayerMotion(id,56);
         screenshot(1280,820,1,L".deps/music-folded.png");
         auto drag = [&](int delta) {
@@ -1456,29 +1462,29 @@ public:
             SendMessage(window,WM_LBUTTONUP,0,end);
         };
         drag(160);
-        check(std::abs(options.playerHeight-216)<=1 && has({mediaQueue,id,1}) && !has({mediaQueue,id,4}) &&
+        check(std::abs(options.playerHeight-216)<=1 && has({mediaQueue,id,179}) && !has({mediaQueue,id,182}) &&
               loadPreferences(profileDirectory()/"preferences.dat").playerHeight==options.playerHeight,
               "Manually expand a crowded music queue");
         screenshot(1280,820,1,L".deps/music-expanded.png");
         auto expanded = center({mediaGrip,id});
         wheel(-220);
-        check(has({mediaQueue,id,22}) && center({mediaGrip,id})==expanded,
+        check(has({mediaQueue,id,200}) && center({mediaGrip,id})==expanded,
               "Reveal the last track with a partially visible row");
-        wheel(220);
+        wheel(music.media.queueTop-178);
         auto version = music.media.queueVersion;
-        click({mediaQueue,id,0});
+        click({mediaQueue,id,178});
         check(pump(3000,[&]{return music.media.interrupted;}),"Simulate a gap in playback metadata");
         checkLoading(expanded);
         scriptResult(music.web.Get(),L"finishSongChange()");
         music.web->PostWebMessageAsString(L"brume:media:watch");
-        check(pump(4000,[&]{return music.media.queueVersion>version && has({mediaQueue,id,0});}) &&
+        check(pump(4000,[&]{return music.media.queueVersion>version && has({mediaQueue,id,179});}) &&
               music.media.title==L"Song 178" && center({mediaGrip,id})==expanded,
               "Recover the queue at the same manual height with a crowded sidebar");
         drag(-220);
-        check(!has({mediaQueue,id,0}) && has({mediaToggle,id}),"Drag to minimize the player");
+        check(!has({mediaQueue,id,179}) && has({mediaToggle,id}),"Drag to minimize the player");
         SendMessage(window,WM_LBUTTONDBLCLK,MK_LBUTTON,center({mediaGrip,id}));
         while (tabs.size()>2) close(int(tabs.size())-1);
-        check(!options.playerHeight && has({mediaQueue,id,0}),"Restore automatic sizing as tabs close");
+        check(!options.playerHeight && has({mediaQueue,id,179}),"Restore automatic sizing as tabs close");
         scriptResult(music.web.Get(),L"document.querySelector('ytmusic-player-queue').remove()");
         music.web->PostWebMessageAsString(L"brume:media:watch");
         check(pump(4000,[&]{return music.media.queue.empty() && !has({mediaQueue,id,0});}) &&

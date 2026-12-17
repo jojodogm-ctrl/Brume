@@ -116,7 +116,6 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     }
     if (changed) {
         media.headerUntil = media.moreUntil = 0;
-        media.queueTop = 0;
         media.rampSteps = 0;
         media.pendingUntil = 0;
     }
@@ -151,6 +150,12 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
         if (incoming.empty() && (!media.queue.empty() || !yyjson_is_true(yyjson_obj_get(state,"queueReady")))) {
             if (!media.queueUntil) media.queueUntil = now+2500;
         } else {
+            int current = number(state,"playingIndex",int(incoming.size())-1);
+            auto playlist = label(state,"playlist");
+            if (current!=media.playingIndex || media.playlist!=playlist || media.queue.empty())
+                media.queueTop = current+1;
+            media.playingIndex = current;
+            media.playlist = std::move(playlist);
             media.queue = std::move(incoming);
             media.queueUntil = 0;
         }

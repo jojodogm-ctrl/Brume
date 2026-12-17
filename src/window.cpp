@@ -209,6 +209,7 @@ void Window::expireMedia() {
             } else {
                 m.queue.clear();
                 m.queueTop = 0;
+                m.playingIndex = -1;
                 m.queueUntil = 0;
                 if (m.watching && t->web) t->web->PostWebMessageAsString(L"brume:media:watch");
             }
@@ -374,6 +375,8 @@ void Window::layoutPlayer() {
     p.listY = base+queueHeader;
     if (!count) return;
     p.header = reveal(base+15,p.listY);
+    if (p.header>.5f)
+        button(mediaOpen,6,base,w-12,queueHeader,media.playlist+L"\nAfficher la playlist",0);
     if (h<=p.listY) return;
     p.rows = std::min(float(count),(h-p.listY)/playerRow);
     if (media.queueUntil) return;
@@ -445,6 +448,10 @@ void Window::mediaAction(Target target) {
         std::wstring action = target.action==mediaNext ? L"nexttrack" : L"previoustrack";
         if (target.action==mediaQueue) {
             if (!control(target) || media.queueUntil || target.row<0 || target.row>=int(media.queue.size())) return;
+            if (target.row==media.playingIndex) {
+                if (media.pausedAt) t.web->PostWebMessageAsString(L"brume:media:toggle");
+                return;
+            }
             action = L"queue:"+std::to_wstring(media.queueVersion)+L":"+std::to_wstring(target.row);
         }
         if (SUCCEEDED(t.web->PostWebMessageAsString((L"brume:media:"+action).c_str()))) {

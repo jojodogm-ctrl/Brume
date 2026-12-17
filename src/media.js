@@ -15,6 +15,7 @@
     let cover, artworkKey = '', requested = '', hasArtwork = false;
     let revision = 0, pendingLevel, levelUntil = 0;
     let tracks = [], queueVersion = 0, sentQueue = -1, songId = '', songCover, queueReady = false;
+    let playingIndex = -1, playlist = '';
     let position, timeline = 0, trackKey = '';
 
     if (session) {
@@ -92,6 +93,19 @@
         return text?.simpleText || text?.runs?.map(run => run.text).join('') || '';
     }
 
+    function syncQueue(next, current, key, name, ready) {
+        if (queueReady !== ready || key !== songId || current !== playingIndex || name !== playlist ||
+            next.length !== tracks.length || next.some((item,i) => {
+                const old = tracks[i];
+                return item.index !== old.index || item.id !== old.id || item.title !== old.title || item.artist !== old.artist;
+            })) ++queueVersion;
+        queueReady = ready;
+        playingIndex = current;
+        songId = key;
+        playlist = name;
+        tracks = next;
+    }
+
     function readQueue() {
         const queue = document.querySelector('ytmusic-player-queue#queue') ||
             document.querySelector('ytmusic-player-queue');
@@ -110,34 +124,34 @@
                 ['playing','paused'].includes(row.getAttribute('play-button-state')) ||
                 row.getAttribute('aria-current') === 'true');
             if (selected < 0 && id) selected = Array.prototype.findIndex.call(nodes,row => row.data?.videoId === id);
-            if (selected >= 0 && (current < 0 || nodes.length-selected > items.length-current)) {
+            if (selected >= 0 && (current < 0 || nodes.length > items.length)) {
                 current = selected;
                 rows = nodes;
             }
         }
         const selected = rows ? rows[current]?.data : items?.[current];
         const next = [];
+        let active = -1;
         if (current >= 0) {
             const count = (rows || items).length;
-            for (let index=current+1; index<count; ++index) {
+            for (let index=0; index<count; ++index) {
                 const row = rows?.[index];
                 const item = rows ? row.data : items[index];
                 if (row?.hasAttribute('disabled') || item?.isPlayable === false) continue;
                 const title = songText(item?.title) || row?.querySelector('.song-title, #song-title')?.textContent.trim();
                 if (!title) continue;
                 const artist = songText(item?.shortBylineText) || row?.querySelector('.byline, #byline')?.textContent.trim() || '';
+                if (index === current) active = next.length;
                 next.push({index, id:item?.videoId, row, title:title.slice(0,100), artist:artist.slice(0,60)});
             }
         }
         const key = selected?.videoId || id || '';
-        if (queueReady !== (current >= 0) || key !== songId || next.length !== tracks.length || next.some((item,i) => {
-            const old = tracks[i];
-            return item.index !== old.index || item.id !== old.id || item.title !== old.title || item.artist !== old.artist;
-        })) ++queueVersion;
-        queueReady = current >= 0;
-        songId = key;
+        const title = queue?.querySelector('ytmusic-queue-header-renderer .title, #playlist-title, .playlist-title, ' +
+            'ytmusic-queue-header-renderer a[href*="list="], #header a[href*="list="]')?.textContent.trim() ||
+            songText(queue?.data?.playlistPanelRenderer?.title) || songText(queue?.data?.title) ||
+            document.querySelector('ytmusic-player-bar a[href*="playlist?list="]')?.textContent.trim();
+        syncQueue(next,active,key,(title || 'YouTube Music').slice(0,160),current >= 0);
         songCover = selected?.thumbnail?.thumbnails?.at(-1)?.url;
-        tracks = next;
         return queue;
     }
 
@@ -342,6 +356,7 @@
             title: (meta?.title || document.title).slice(0,160),
             artist: (meta?.artist || location.hostname).slice(0,100),
             paused, volume: pendingLevel ?? level, revision, music, queue, queueVersion, queueReady,
+            playingIndex, playlist,
             previous: !!button('previoustrack') || actions.has('previoustrack'),
             next: !!button('nexttrack') || actions.has('nexttrack'),
             seekable, timeline, duration: Math.round(length),
