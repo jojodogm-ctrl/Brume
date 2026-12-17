@@ -207,7 +207,7 @@ bool savePreferences(const std::filesystem::path& file,const pref::Preferences& 
         if (encoded.empty() && !line->empty()) return false;
         data += "\n"+encoded;
     }
-    data += "\n"+std::to_string(prefs.sidebarWidth)+" "+std::to_string(prefs.playerHeight);
+    data += "\n"+std::to_string(prefs.sidebarWidth)+" "+std::to_string(prefs.playerHeight)+" "+std::to_string(prefs.mediaVolume);
     return replaceFile(file,data+"\n");
 }
 
@@ -244,6 +244,8 @@ pref::Preferences loadPreferences(const std::filesystem::path& file) {
     if (input>>width>>height) {
         if (width>=184 && width<=440) result.sidebarWidth = width;
         if (height>=54 && height<=420) result.playerHeight = height;
+        int volume;
+        if (input>>volume && volume>=0 && volume<=100) result.mediaVolume = volume;
     }
     return result;
 }

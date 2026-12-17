@@ -145,7 +145,8 @@ private:
     void mediaChanged(Tab& tab, bool refresh) override;
     void mediaAction(Target target);
     void dragPlayer(int y);
-    void setVolume(Tab& tab, int value);
+    void setVolume(Tab& tab, int value, bool restore = false);
+    void advanceVolume(Tab& tab);
     void mediaVolumeAt(int x);
     void showDownloads();
     void closeDownloads();

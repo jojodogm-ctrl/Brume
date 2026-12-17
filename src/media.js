@@ -280,13 +280,19 @@
         if (command.startsWith('queue:') && music && watching) {
             const [,version,index] = command.split(':').map(Number);
             playQueued(version, index);
+        } else if (command.startsWith('fade:')) {
+            const level = Number(command.slice(5));
+            if (player && !player.muted && !volumeControl() && level>=0 && level<=100)
+                player.volume = level/100;
+            return;
         } else if (command.startsWith('volume:')) {
             const [,level,serial] = command.split(':').map(Number);
             if (!Number.isInteger(level) || level < 0 || level > 100 || !Number.isInteger(serial)) return;
             revision = serial;
             pendingLevel = level;
-            levelUntil = performance.now() + 450;
+            levelUntil = performance.now()+450;
             setVolume(level);
+            return refresh();
         } else if (command === 'toggle' || command === 'previoustrack' || command === 'nexttrack') {
             const node = button(command);
             const key = command === 'toggle' ?

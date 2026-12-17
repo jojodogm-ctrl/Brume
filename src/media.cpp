@@ -107,6 +107,8 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     if (changed) {
         media.preview.reset();
         media.queueTop = 0;
+        media.rampSteps = 0;
+        media.pendingUntil = 0;
     }
     if (transition) media.pausedAt = yyjson_is_true(paused) ? GetTickCount64() : 0;
     media.title = std::move(title);

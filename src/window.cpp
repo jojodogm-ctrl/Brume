@@ -13,6 +13,7 @@ using enum Action;
 
 namespace {
 constexpr UINT commandMessage = WM_APP + 2;
+constexpr UINT volumeTimer = 15;
 constexpr UINT housekeeping = 2, dismiss = 3, hoverTimer = 5, slideTimer = 9, landingTimer = 10, dragTimer = 11, rowsTimer = 12;
 constexpr COLORREF fieldColor = RGB(48, 48, 48);
 
@@ -170,6 +171,11 @@ void Window::resetFont(float factor) {
 }
 
 void Window::mediaChanged(Tab& tab, bool refresh) {
+    auto& media = tab.media;
+    if (!media.volumeReady && media.volume>=0) {
+        media.volumeReady = true;
+        if (media.volume>0 && options.mediaVolume>=0) setVolume(tab,options.mediaVolume,true);
+    }
     if (refresh) redraw();
     else if (tab.media.watching) invalidate(mediaPanel);
 }
@@ -249,16 +255,33 @@ void Window::dragPlayer(int y) {
     redraw();
 }
 
-void Window::setVolume(Tab& tab, int value) {
+void Window::setVolume(Tab& tab, int value, bool restore) {
     auto& media = tab.media;
     if (!tab.web || media.volume<0 || media.volume==value) return;
     media.revision = media.revision==INT_MAX ? 1 : media.revision+1;
-    auto command = L"brume:media:volume:"+std::to_wstring(value)+L":"+std::to_wstring(media.revision);
-    if (FAILED(tab.web->PostWebMessageAsString(command.c_str()))) return;
+    if (!restore) rememberVolume(value);
     media.pendingUntil = GetTickCount64()+1500;
     if (!value) media.restoreVolume = media.volume;
+    if (!media.rampSteps) media.rampLevel = media.volume;
     media.volume = value;
+    // Hidden WebViews throttle JavaScript timers, so pace the fade on the host.
+    if (!restore && (media.rampSteps || SetTimer(window,volumeTimer,15,nullptr))) media.rampSteps = 4;
+    else {
+        media.rampSteps = 1;
+        advanceVolume(tab);
+    }
     invalidate(mediaPanel);
+}
+
+void Window::advanceVolume(Tab& tab) {
+    auto& media = tab.media;
+    media.rampLevel += int(std::lround(float(media.volume-media.rampLevel)/media.rampSteps));
+    auto command = --media.rampSteps ? L"brume:media:fade:"+std::to_wstring(media.rampLevel) :
+        L"brume:media:volume:"+std::to_wstring(media.volume)+L":"+std::to_wstring(media.revision);
+    if (FAILED(tab.web->PostWebMessageAsString(command.c_str()))) {
+        media.rampSteps = 0;
+        media.pendingUntil = 0;
+    }
 }
 
 void Window::mediaAction(Target target) {
@@ -1841,6 +1864,15 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return TRUE;
     case WM_TIMER:
         if (!ready) return 0;
+        if (w==volumeTimer) {
+            bool pending = false;
+            for (auto& tab : tabs) if (tab->web && tab->media.rampSteps) {
+                advanceVolume(*tab);
+                pending |= tab->media.rampSteps!=0;
+            }
+            if (!pending) KillTimer(window,volumeTimer);
+            return 0;
+        }
         if (w==settingsTimer) {
             animateSettings();
             return 0;

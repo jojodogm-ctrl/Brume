@@ -895,10 +895,23 @@ public:
         }),"Acknowledge the latest volume");
         check(scriptResult(original.web.Get(),L"Math.round(document.querySelector('video').volume*100)")==
               std::to_wstring(level),"Apply the final drag value to the media");
-        click({mediaMute,id});
-        check(pump(3000,[&]{return original.media.volume==0 && !original.media.pendingUntil;}),"Mute the player");
         POINT wheel{LOWORD(point),HIWORD(point)};
         ClientToScreen(window,&wheel);
+        scriptResult(original.web.Get(),LR"(window.levels=[];document.querySelector('video')
+            .addEventListener('volumechange',e=>levels.push(e.target.volume)))");
+        for (int i=0;i<3;++i)
+            SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),MAKELPARAM(wheel.x,wheel.y));
+        level -= 15;
+        check(pump(3000,[&]{return original.media.volume==level && !original.media.pendingUntil;}),
+              "Apply a burst of volume wheel events");
+        check(scriptResult(original.web.Get(),L"levels.length>1 && levels.every((v,i)=>!i || v<=levels[i-1])")==L"true",
+              "Lower the volume gradually without bouncing");
+        for (int delta : {1,1,-1,-1})
+            SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,delta*WHEEL_DELTA),MAKELPARAM(wheel.x,wheel.y));
+        check(pump(3000,[&]{return original.media.volume==level && !original.media.pendingUntil;}),
+              "Retarget the volume during rapid wheel reversals");
+        click({mediaMute,id});
+        check(pump(3000,[&]{return original.media.volume==0 && !original.media.pendingUntil;}),"Mute the player");
         SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),MAKELPARAM(wheel.x,wheel.y));
         click({mediaMute,id});
         check(pump(3000,[&]{return original.media.volume==level && !original.media.pendingUntil;}),"Restore volume");
@@ -956,6 +969,24 @@ public:
         pageValue(L"watch('/results?search_query=test',true);hoverVideo()");
         check(pump(2000,[&]{return playingTab()==-1;}),"Clear playback when returning to search");
         std::puts("YouTube hover previews, playback and same-document navigation passed");
+    }
+
+    void checkSavedVolume(TestSite& site) {
+        int saved = options.mediaVolume;
+        check(std::abs(saved-67)<=1,"Remember the last media volume after restarting");
+        visit(site.url(88));
+        wait(88);
+        pageValue(LR"(window.clip=document.body.appendChild(document.createElement('video'));
+            Object.defineProperty(clip,'paused',{value:false});
+            clip.dispatchEvent(new Event('playing')))");
+        check(pump(3000,[&]{return current().media.volume==saved && !current().media.pendingUntil;}) &&
+              pageValue(L"Math.round(clip.volume*100)")==std::to_wstring(saved),"Restore volume on a fresh player");
+        pageValue(L"clip.volume=.41");
+        check(pump(3000,[&]{return current().media.volume==41;}) && options.mediaVolume==saved,
+              "Keep later site adjustments independent of the saved preference");
+        click({Action::mediaMute,int(current().view)});
+        check(options.mediaVolume==0,"Persist an explicit mute");
+        std::puts("Volume smoothing and persistence passed");
     }
 
     void checkMusic(TestSite& site) {
@@ -2591,9 +2622,17 @@ int run() {
     {
         auto media = folder / "media";
         check(std::filesystem::create_directory(media),"Media profile");
-        Harness app(media);
-        check(app.create(),"Create media window");
-        app.checkMedia(site);
+        {
+            Harness app(media);
+            check(app.create(),"Create media window");
+            app.checkMedia(site);
+        }
+        {
+            Harness restored(media);
+            check(restored.create(),"Reopen media window");
+            restored.checkSavedVolume(site);
+        }
+        check(loadPreferences(media/"preferences.dat").mediaVolume==0,"Save mute on immediate shutdown");
     }
     {
         auto music = folder / "music";

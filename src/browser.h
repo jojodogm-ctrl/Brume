@@ -42,7 +42,8 @@ struct MediaSession {
     ULONGLONG order = 0, pausedAt = 0, pendingUntil = 0;
     int revision = 0, queueVersion = 0, queueTop = 0;
     int progress = -1, volume = -1, restoreVolume = 75;
-    bool previous = false, next = false, dismissed = false, watching = false;
+    int rampLevel = 0, rampSteps = 0;
+    bool previous = false, next = false, dismissed = false, watching = false, volumeReady = false;
     bool visible() const { return order && !dismissed; }
 };
 
@@ -128,6 +129,7 @@ protected:
     pref::Preferences options;
     void applyPreferences(Tab& tab, bool zoom);
     void saveOptions();
+    void rememberVolume(int value);
     void clearWebData(COREWEBVIEW2_BROWSING_DATA_KINDS kinds);
     void startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* args);
     virtual std::filesystem::path chooseDownload(const std::filesystem::path& suggested);
@@ -153,6 +155,8 @@ protected:
 
 private:
     std::filesystem::path directory;
+    bool volumePending = false;
+    void flushOptions();
     ComPtr<ICoreWebView2Environment> environment;
     bool initializing = false;
     std::unique_ptr<void,decltype(&CloseHandle)> departing{nullptr,CloseHandle};

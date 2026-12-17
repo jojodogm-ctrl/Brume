@@ -152,7 +152,7 @@ inline constexpr const wchar_t* locales[] = {L"",L"fr-FR",L"en-US",L"de-DE",L"es
 struct Preferences {
     std::array<int,count> value{};
     std::wstring homepage, destination;
-    int sidebarWidth = 0, playerHeight = 0;
+    int sidebarWidth = 0, playerHeight = 0, mediaVolume = -1;
     Preferences() { for (auto& item : items) value[item.key]=item.initial; }
     int& operator[](Key key) { return value[key]; }
     int operator[](Key key) const { return value[key]; }

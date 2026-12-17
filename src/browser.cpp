@@ -96,6 +96,7 @@ void Browser::shutdown() {
 void Browser::save() {
     if (!ready) return;
     KillTimer(window, saveTimer);
+    if (volumePending) flushOptions();
     Session state = prefs;
     auto* active = &current();
     while (auto* parent = find(active->opener)) active = parent;
@@ -110,9 +111,20 @@ void Browser::save() {
         notify(L"Impossible d’enregistrer la session");
 }
 
-void Browser::saveOptions() {
+void Browser::rememberVolume(int value) {
+    options.mediaVolume = value;
+    volumePending = true;
+    if (!SetTimer(window,saveTimer,600,nullptr)) flushOptions();
+}
+
+void Browser::flushOptions() {
+    volumePending = false;
     if (!savePreferences(directory / "preferences.dat",options))
         notify(L"Impossible d’enregistrer les paramètres");
+}
+
+void Browser::saveOptions() {
+    flushOptions();
     changed();
 }
 
