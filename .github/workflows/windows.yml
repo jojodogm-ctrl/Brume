@@ -1,0 +1,57 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check release version
+        run: |
+          $tag = 'v' + (Get-Content VERSION -Raw).Trim()
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) { throw 'Tag must match VERSION' }
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        id: tools
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Set up Inno Setup
+        run: |
+          $file = "$env:RUNNER_TEMP\inno.exe"
+          curl.exe --fail --location --proto '=https' --output $file https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+          if ((Get-FileHash $file).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') { throw 'Unexpected Inno Setup package' }
+          & $file /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER "/DIR=$env:RUNNER_TEMP\inno" | Out-Null
+          if ($LASTEXITCODE) { throw 'Could not install Inno Setup' }
+      - name: Build and test Brume
+        env:
+          MSYS_ROOT: ${{ steps.tools.outputs.msys2-location }}
+        run: .\build.ps1 -Compiler "$env:MSYS_ROOT\ucrt64\bin\g++.exe" -Test
+      - name: Package Windows x64
+        run: |
+          .\installer.ps1 -Compiler "$env:RUNNER_TEMP\inno\ISCC.exe"
+          $name = 'Brume-Setup-x64.exe'
+          $path = ".deps\installer\$name"
+          $hash = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding Ascii -LiteralPath "$path.sha256"
+      - name: Publish stable Windows release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $file = '.deps\installer\Brume-Setup-x64.exe'
+          gh release create $env:GITHUB_REF_NAME $file "$file.sha256" --verify-tag --title "Brume $env:GITHUB_REF_NAME" --generate-notes

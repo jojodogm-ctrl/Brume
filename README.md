@@ -17,6 +17,10 @@ Omit `-Compiler` if g++ is on PATH. The installer script also accepts `-Compiler
 
 The build checks SHA-256 digests before unpacking dependencies. Chrome Web Store links can return newer versions. If a digest changes, review the new package, manifest and integration before updating the pin. The installer script verifies the Microsoft signature on the WebView2 bootstrapper.
 
+## Windows releases
+
+Set `VERSION` to a three-part numeric version, commit the change, then push the matching tag (for example `v1.1.0`). The Windows workflow checks the tag, builds and tests the browser, then publishes the installer and its SHA-256 checksum. A manual run on a branch validates the build without publishing.
+
 ## Tests
 
 The test harness uses temporary profiles and a local HTTP server. It exercises session restore, importers, controller lifetime, page loading, pinned tabs, extensions, downloads, keyboard shortcuts and window layout. Set `$env:BRUME_HTTPS_TEST = '1'` to include live website checks. These tests do not sign into personal accounts.

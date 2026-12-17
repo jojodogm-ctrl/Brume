@@ -1,9 +1,10 @@
-1 24 "brume.manifest"
+#include "brume-version.h"
+1 24 "brume.app.manifest"
 2 10 "alpine.bgra"
 1 ICON "brume.ico"
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION BRUME_VERSION_RES
+PRODUCTVERSION BRUME_VERSION_RES
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -15,8 +16,8 @@ BEGIN
             VALUE "InternalName", "Brume"
             VALUE "OriginalFilename", "Brume.exe"
             VALUE "ProductName", "Brume"
-            VALUE "ProductVersion", "1.0"
-            VALUE "FileVersion", "1.0"
+            VALUE "ProductVersion", BRUME_VERSION
+            VALUE "FileVersion", BRUME_VERSION
         END
     END
     BLOCK "VarFileInfo"

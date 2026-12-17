@@ -11,6 +11,16 @@ if (-not (Get-Command $Compiler -ErrorAction SilentlyContinue)) {
 $bin = Split-Path (Get-Command $Compiler).Source
 $env:Path = "$bin;$env:Path"
 New-Item -ItemType Directory -Force .deps, dist | Out-Null
+$release = (Get-Content -LiteralPath VERSION -Raw).Trim()
+if ($release -notmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$' -or
+    ($release.Split('.') | Where-Object { [int]$_ -gt 65535 })) { throw 'Invalid release version' }
+@(
+    "#define BRUME_VERSION_RES $($release.Replace('.',',')),0"
+    "#define BRUME_VERSION `"$release`""
+    "#define BRUME_VERSION_W L`"$release`""
+) | Set-Content -LiteralPath .deps/brume-version.h -Encoding Ascii
+$manifest = [IO.File]::ReadAllText("$PSScriptRoot/src/brume.manifest").Replace('@VERSION@',$release)
+[IO.File]::WriteAllText("$PSScriptRoot/.deps/brume.app.manifest",$manifest)
 $version = '1.0.4402.50'
 $hash = 'CE932A5FC2E49A050839434EEC3D31F8FF0B7CB8E2FFCC79CB541B256F4B1F2B'
 $archive = '.deps\webview2.zip'
@@ -145,7 +155,7 @@ if (-not $kit) { throw 'Install Windows SDK 10.0.26100.0 or later with WinSQLite
 $flags = @('-std=c++20','-DUNICODE','-D_UNICODE','-DNOMINMAX','-D_WIN32_WINNT=0x0A00',
            '-Wall','-Wextra','-Wpedantic','-O2','-ffunction-sections','-fdata-sections',
            '-static','-s','-Wl,--gc-sections','-Isrc','-isystem','.deps/build/native/include')
-$flags += @('-idirafter',"$($kit.FullName)\um",'-isystem','.deps/yyjson-0.13.0/src','-isystem','.deps/lz4-1.11.1/lib')
+$flags += @('-I.deps','-idirafter',"$($kit.FullName)\um",'-isystem','.deps/yyjson-0.13.0/src','-isystem','.deps/lz4-1.11.1/lib')
 $end = (& $Compiler -dumpspecs | Select-String '^\*endfile:' -Context 0,1).Context.PostContext[0]
 if ($end -like '*default-manifest.o*') {
     $end = $end.Replace('%{!shared:%:if-exists(default-manifest.o%s)}','')
