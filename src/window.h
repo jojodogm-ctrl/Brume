@@ -66,6 +66,7 @@ protected:
     void render(HDC dc, RECT rect);
     void command(Target target);
     void recalculate();
+    void previewSnap(POINT cursor);
     void updateBackdrop(bool force = true);
     virtual UINT trackMenu(HMENU list, POINT pt);
     virtual std::filesystem::path extensionsDirectory() const;
@@ -280,6 +281,7 @@ private:
     static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
     LRESULT handleMessage(UINT msg, WPARAM w, LPARAM l);
     void layout();
+    bool snapPreview = false;
     void sizeViewport(int w, int h);
     void dragSidebar(int x);
     void toggleSidebar();

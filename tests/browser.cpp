@@ -551,6 +551,9 @@ public:
         SetWindowLongPtr(window,GWL_EXSTYLE,WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
         auto before = bounds;
         auto mode = backdrop;
+        POINT edge{};
+        RECT maximized{};
+        UINT dpi = 0;
         struct Observation {
             Harness* app;
             RECT early;
@@ -592,13 +595,28 @@ public:
                 GdiFlush();
                 check((color>>24)==255 && (color&255)<60,"Keep exposed glass dark and opaque");
             }
-            if (cmd==SW_RESTORE) check(EqualRect(&before,&bounds),"Restore original page size");
             if (cmd==SW_MAXIMIZE) {
                 MONITORINFO info{};
                 info.cbSize = sizeof(info);
                 check(GetMonitorInfo(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&info) &&
                       client.right==info.rcWork.right-info.rcWork.left && client.bottom==info.rcWork.bottom-info.rcWork.top,
                       "Maximized window fits work area");
+                edge = {(info.rcMonitor.left+info.rcMonitor.right)/2,info.rcMonitor.top};
+                maximized = bounds;
+                dpi = GetDpiForWindow(window);
+            } else {
+                check(EqualRect(&before,&bounds),"Restore original page size");
+                BOOL arrange = FALSE, dock = FALSE;
+                SystemParametersInfo(SPI_GETWINARRANGING,0,&arrange,0);
+                SystemParametersInfo(SPI_GETDOCKMOVING,0,&dock,0);
+                previewSnap(edge);
+                if (arrange && dock && dpi==GetDpiForWindow(window))
+                    check(EqualRect(&maximized,&bounds),"Top-edge preview matches the maximized viewport");
+                previewSnap({edge.x,edge.y+100});
+                check(EqualRect(&before,&bounds),"Leaving the snap edge restores the page");
+                previewSnap(edge);
+                SendMessage(window,WM_EXITSIZEMOVE,0,0);
+                check(pump(1000,[&] {return EqualRect(&before,&bounds);}),"Canceled snap restores the page");
             }
         }
         SelectObject(dc,old);

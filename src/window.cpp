@@ -431,7 +431,26 @@ void Window::sizeViewport(int w, int h) {
     resize({0,0,area.right-area.left,area.bottom-area.top});
 }
 
+void Window::previewSnap(POINT cursor) {
+    MONITORINFO info{sizeof(info),{},{},0};
+    if (GetMonitorInfo(MonitorFromPoint(cursor,MONITOR_DEFAULTTONULL),&info)) {
+        const auto& screen = info.rcMonitor;
+        int corner = GetSystemMetricsForDpi(SM_CXSIZE,GetDpiForWindow(window));
+        if (cursor.y==screen.top && cursor.x>=screen.left+corner && cursor.x<screen.right-corner) {
+            BOOL enabled = FALSE, dock = FALSE;
+            SystemParametersInfo(SPI_GETWINARRANGING,0,&enabled,0);
+            SystemParametersInfo(SPI_GETDOCKMOVING,0,&dock,0);
+            if (enabled && dock) {
+                snapPreview = true;
+                return sizeViewport(info.rcWork.right-info.rcWork.left,info.rcWork.bottom-info.rcWork.top);
+            }
+        }
+    }
+    if (snapPreview) placeContent();
+}
+
 void Window::placeContent() {
+    snapPreview = false;
     auto rect = pixels(page,scale);
     int w = rect.right-rect.left, h = rect.bottom-rect.top;
     // Keep a single viewport while the native clip slides around its center.
@@ -1452,13 +1471,22 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
                 sizeViewport(info.rcWork.right-info.rcWork.left,info.rcWork.bottom-info.rcWork.top);
         }
         break;
+    case WM_MOVING: {
+        POINT cursor{};
+        if (ready && !full && current().controller && !IsZoomed(window) && GetCursorPos(&cursor))
+            previewSnap(cursor);
+        break;
+    }
     case WM_SIZING: {
         const auto& rect = *reinterpret_cast<RECT*>(l);
         sizeViewport(rect.right-rect.left,rect.bottom-rect.top);
         return TRUE;
     }
     case WM_EXITSIZEMOVE:
-        if (ready && !minimized) placeContent();
+        if (snapPreview) {
+            // Windows can finish the move loop before committing the snap.
+            queue([this] { if (snapPreview && ready && !minimized) placeContent(); });
+        } else if (ready && !minimized) placeContent();
         break;
     case WM_NCCALCSIZE:
         if (w && !IsIconic(window)) {
