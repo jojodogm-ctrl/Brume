@@ -2654,6 +2654,16 @@ public:
         check(pump(2000,[&]{return flyout && panelBounds().bottom<=before.bottom+2;}),"Shrink official popup");
     }
 
+    void checkFormTarget() {
+        panelValue(LR"JS(window.formTarget=null;
+            Promise.all([{active:true},{active:true,currentWindow:true},{active:true,lastFocusedWindow:true},
+                {active:true,windowId:chrome.windows.WINDOW_ID_CURRENT}].map(filter=>chrome.tabs.query(filter)))
+                .then(groups=>window.formTarget=groups.every(tabs=>tabs.length===1 && tabs[0].id===groups[0][0].id)
+                    ? groups[0][0].url : 'ambiguous'))JS");
+        check(pump(3000,[&] { return flyout && panelValue(L"window.formTarget")==L"\""+current().page.url+L"\""; }),
+              "Direct active-tab queries to the login form");
+    }
+
     void checkSecurePassLogin() {
         auto panel = flyout;
         auto source = current().view;
@@ -2834,6 +2844,7 @@ public:
                 click({extensionButton,0});
                 check(pump(4000,[&]{return flyout && flyout->shown;}),"Reopen at same button");
             }
+            if (std::string_view(folder)!="uBO") checkFormTarget();
             if (std::string_view(folder)=="SecurePass")
                 check(flyout->size.cx==382 && flyout->size.cy==600,"Respect SecurePass dimensions");
             checkGroup(flyout->web.Get());
@@ -2989,6 +3000,51 @@ public:
         check(!IsWindow(window) && !ready,"Exit with active input and transfer");
         check(pump(10000,engineStopped),"Stop runtime after direct close");
         std::puts("Direct close of edited tabs, active transfer and main window passed");
+    }
+
+    void checkFormFill(TestSite& site, const std::filesystem::path& folder) {
+        using enum Action;
+        auto module = folder/"test-form";
+        check(std::filesystem::create_directory(module),"Create form extension");
+        std::ofstream(module/"manifest.json") << R"({
+            "name":"Test form", "version":"1.0", "manifest_version":3, "permissions":["tabs"],
+            "action":{"default_popup":"panel.html"},
+            "content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["form.js"]}]
+        })";
+        std::ofstream(module/"form.js") << R"JS(
+            chrome.runtime.onMessage.addListener(message=>{
+                if(message!=='test-fill' || location.pathname!=='/page/21') return;
+                document.querySelector('[autocomplete=username]').value='example';
+                document.querySelector('[autocomplete=current-password]').value='test-only';
+            });)JS";
+        std::ofstream(module/"panel.html") << R"(<title>Test form</title><script src="panel.js"></script>)";
+        std::ofstream(module/"panel.js") << R"JS(
+            chrome.tabs.query({active:true,windowId:chrome.windows.WINDOW_ID_CURRENT},tabs=>{
+                if(tabs.length===1) chrome.tabs.sendMessage(tabs[0].id,'test-fill');
+            });)JS";
+        prefs.limit = 3;
+        visit(site.url(15));
+        wait(15);
+        click({addons,-2});
+        check(pump(8000,[&]{return has({installBitwarden});}),"Wait for extension store");
+        installModule(module);
+        check(pump(8000,[&]{return shortcuts.size()==1;}),"Install loopback form extension");
+        click({leaveHub});
+        visit(site.url(21));
+        wait(21);
+        auto originalForm = current().web;
+        open({site.url(21),{}});
+        wait(21);
+        click({extensionButton,0});
+        check(pump(10000,[&]{return flyout && flyout->shown;}),"Open form popup");
+        checkFormTarget();
+        auto filled = LR"JS(document.querySelector('[autocomplete=username]').value==='example' &&
+                            document.querySelector('[autocomplete=current-password]').value==='test-only')JS";
+        check(pump(3000,[&] { return scriptResult(current().web.Get(),filled)==L"true"; }) &&
+              scriptResult(originalForm.Get(),L"[...document.querySelectorAll('input')].every(i=>!i.value)")==L"true",
+              "Fill only the selected form when two tabs share a URL");
+        closeExtension();
+        std::puts("Extension autofill on duplicate local forms passed");
     }
 
     void checkPanelLinks(const std::filesystem::path& folder) {
@@ -3237,6 +3293,13 @@ int run() {
         Harness app(closing);
         check(app.create(),"Create direct close window");
         app.checkDirectClose(site,closing);
+    }
+    {
+        auto forms = folder/"forms";
+        check(std::filesystem::create_directory(forms),"Form extension profile");
+        Harness app(forms);
+        check(app.create(),"Create test form window");
+        app.checkFormFill(site,forms);
     }
     {
         auto links = folder / "links";

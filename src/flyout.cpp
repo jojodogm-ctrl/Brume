@@ -71,7 +71,8 @@ std::wstring panelScript(const std::wstring& id,int target) {
         if(windowId>0 && tabs?.query){
             const query=tabs.query.bind(tabs);
             tabs.query=(filter,...args)=>{
-                if(filter?.active && (filter.currentWindow || filter.lastFocusedWindow)){
+                if(filter?.active && (filter.windowId===(chrome.windows?.WINDOW_ID_CURRENT ?? -2) ||
+                   (filter.windowId==null && filter.currentWindow!==false && filter.lastFocusedWindow!==false))){
                     filter={...filter,windowId};
                     delete filter.currentWindow;
                     delete filter.lastFocusedWindow;
