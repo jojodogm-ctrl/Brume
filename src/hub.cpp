@@ -452,7 +452,7 @@ void Window::editFavorite(Action action, const Page& page) {
 }
 
 void Window::hubAction(Target target) {
-    auto [a,i] = target;
+    auto [a,i,_] = target;
     if (a==manageExtension || a==extensionSettings) {
         if (i<0 || i>=int(shortcuts.size())) return;
         if (a==extensionSettings) return openExtension(i,true);

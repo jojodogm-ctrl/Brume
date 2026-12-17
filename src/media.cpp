@@ -84,9 +84,9 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
         scheduleEco(tab);
         return mediaChanged(tab,true);
     }
-    if (data.size()>2048) return;
+    if (data.size()>8192) return;
     data.remove_prefix(6);
-    char json[8192];
+    char json[32768];
     int n = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,data.data(),int(data.size()),json,sizeof(json),nullptr,nullptr);
     if (!n) return;
     std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(yyjson_read(json,n,0),yyjson_doc_free);
@@ -107,6 +107,22 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     media.title = std::move(title);
     media.artist = std::move(artist);
     int volume = number(state,"volume",100);
+    if (GetTickCount64()<media.pendingUntil && number(state,"revision",INT_MAX)!=media.revision)
+        volume = media.volume;
+    else media.pendingUntil = 0;
+    std::vector<MediaSession::Track> queue;
+    auto tracks = yyjson_obj_get(state,"queue");
+    size_t i,count;
+    yyjson_val* item;
+    yyjson_arr_foreach(tracks,i,count,item) {
+        if (i>=6) break;
+        auto name = label(item,"title");
+        if (name.empty()) break;
+        queue.push_back({std::move(name),label(item,"artist")});
+    }
+    bool queueChanged = media.queue!=queue;
+    media.queue = std::move(queue);
+    media.queueVersion = number(state,"queueVersion",INT_MAX);
     bool previous = yyjson_is_true(yyjson_obj_get(state,"previous"));
     bool next = yyjson_is_true(yyjson_obj_get(state,"next"));
     bool controls = previous!=media.previous || next!=media.next || (media.volume<0)!=(volume<0);
@@ -115,6 +131,6 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     media.next = next;
     media.progress = number(state,"progress",1000);
     if (transition || changed) scheduleEco(tab);
-    mediaChanged(tab,transition || controls || changed);
+    mediaChanged(tab,transition || controls || changed || queueChanged);
 }
 }

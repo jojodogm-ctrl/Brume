@@ -22,6 +22,8 @@ The mini player appears above the sidebar footer when a page plays media. Click 
 
 The newest playing tab takes priority. Paused sessions stay accessible for up to ten minutes. Closing the card leaves playback running. When video frames are unavailable, the player can use cover art or the site icon. Protected content still requires support from the provider and WebView2.
 
+On YouTube Music, **À suivre** shows up to six upcoming tracks when the site exposes its queue. Click a title to play it in the background. The list shrinks when tabs need more room. Drag the top handle of the player to choose its size, or double-click to return to automatic sizing.
+
 ## Signing in with another site
 
 Allow user-initiated windows in the permissions settings. Brume keeps the originating tab alive while the sign-in tab is connected. The provider can return the result and close its window. Restrictions set by the provider, including opener isolation, still apply.

@@ -841,8 +841,28 @@ public:
         check(pump(2000,[&] {
             return scriptResult(original.web.Get(),L"Math.round(document.querySelector('video').volume*100)")==L"50";
         }),"Set volume on the background element");
+        auto point = center({mediaVolume,id});
+        for (auto& control : controls) {
+            if (control.target!=Target{mediaVolume,id}) continue;
+            auto track = pixels(control.box,scale);
+            SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,point);
+            for (int x=track.left; x<track.right; x+=4)
+                SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,HIWORD(point)));
+            SendMessage(window,WM_LBUTTONUP,0,MAKELPARAM(track.left+(track.right-track.left)*82/100,HIWORD(point)));
+            break;
+        }
+        int level = original.media.volume;
+        check(std::abs(level-82)<=1,"Use final volume position on mouse release");
+        check(pump(4000,[&] {
+            check(original.media.volume==level,"Ignore obsolete volume reports");
+            return !original.media.pendingUntil;
+        }),"Acknowledge the latest volume");
+        check(scriptResult(original.web.Get(),L"Math.round(document.querySelector('video').volume*100)")==
+              std::to_wstring(level),"Apply the final drag value to the media");
         click({mediaMute,id});
-        check(pump(3000,[&]{return original.media.volume==0;}),"Mute the player");
+        check(pump(3000,[&]{return original.media.volume==0 && !original.media.pendingUntil;}),"Mute the player");
+        click({mediaMute,id});
+        check(pump(3000,[&]{return original.media.volume==level && !original.media.pendingUntil;}),"Restore volume");
         click({mediaToggle,id});
         check(pump(3000,[&]{return original.media.pausedAt!=0;}),"Pause in the background");
         maintain(true);
@@ -866,6 +886,71 @@ public:
         wait(87);
         check(playingTab()==-1 && !original.media.order,"Forget playback after navigation");
         std::puts("Background playback, preview, skip, volume, focus and competing sessions passed");
+    }
+
+    void checkMusic(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        visit(site.url(89));
+        wait(89);
+        auto& music = current();
+        int id = int(music.view);
+        auto script = LR"JS((() => {
+            const location = new URL('https://music.youtube.com/watch?v=fixture');
+            const navigator = {mediaSession:{metadata:{title:'Afterglow', artist:'North Coast'},
+                playbackState:'playing',setActionHandler(){}}};
+            const queue = document.body.appendChild(document.createElement('ytmusic-player-queue'));
+            queue.innerHTML = '<div id="contents"></div>';
+            ['Before','Afterglow','Golden Hour','Waterline','City Lights','Daybreak','At Sea','The Shore','Home']
+                .forEach((title,i) => {
+                    const row = queue.firstChild.appendChild(document.createElement('ytmusic-player-queue-item'));
+                    row.innerHTML = '<span class="song-title">'+title+'</span><span class="byline">North Coast</span>';
+                    if (i===1) row.setAttribute('selected','');
+                    row.onclick = () => {
+                        queue.querySelector('[selected]').removeAttribute('selected');
+                        row.setAttribute('selected','');
+                        navigator.mediaSession.metadata.title=title;
+                    };
+                });
+            const bar = document.body.appendChild(document.createElement('ytmusic-player-bar'));
+            bar.innerHTML='<button class="next-button"></button><button class="previous-button"></button>';
+        )JS"+mediaScript()+L"})()";
+        scriptResult(music.web.Get(),script.c_str());
+        music.web->PostWebMessageAsString(L"brume:media:audible");
+        check(pump(4000,[&]{return music.media.queue.size()==6 && has({mediaQueue,id,0});}),"Read music queue");
+        check(music.media.queue.front().title==L"Golden Hour" && music.media.queue.back().title==L"The Shore",
+              "List only upcoming tracks");
+        screenshot(1280,820,1,L".deps/music.png");
+        open({site.url(90),{}});
+        wait(90);
+        click({mediaQueue,id,1});
+        check(pump(4000,[&]{return music.media.title==L"Waterline" && music.media.queue.size()==5;}) &&
+              current().page.url==site.url(90),"Play a queued track without switching tabs");
+        for (int i=0;i<24;++i) open({site.url(91+i),{}},true);
+        check(!has({mediaQueue,id,0}) && has({mediaToggle,id}),"Compact the player when tabs need space");
+        screenshot(1280,820,1,L".deps/music-folded.png");
+        auto drag = [&](int delta) {
+            auto start = center({mediaGrip,id});
+            auto end = MAKELPARAM(LOWORD(start),HIWORD(start)-std::lround(delta*scale));
+            SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,start);
+            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,end);
+            SendMessage(window,WM_LBUTTONUP,0,end);
+        };
+        drag(160);
+        check(has({mediaQueue,id,1}) && !has({mediaQueue,id,4}) &&
+              loadPreferences(profileDirectory()/"preferences.dat").playerHeight==options.playerHeight,
+              "Manually expand a crowded music queue");
+        screenshot(1280,820,1,L".deps/music-expanded.png");
+        drag(-220);
+        check(!has({mediaQueue,id,0}) && has({mediaToggle,id}),"Drag to minimize the player");
+        SendMessage(window,WM_LBUTTONDBLCLK,MK_LBUTTON,center({mediaGrip,id}));
+        while (tabs.size()>2) close(int(tabs.size())-1);
+        check(!options.playerHeight && has({mediaQueue,id,0}),"Restore automatic sizing as tabs close");
+        scriptResult(music.web.Get(),L"document.querySelector('ytmusic-player-queue').remove()");
+        music.web->PostWebMessageAsString(L"brume:media:watch");
+        check(pump(4000,[&]{return music.media.queue.empty() && !has({mediaQueue,id,0});}) &&
+              has({mediaToggle,id}),"Fall back to playback controls if the queue disappears");
+        std::puts("Music queue, background selection, automatic and manual player sizing passed");
     }
 
     void checkSignIn(TestSite& site) {
@@ -1707,6 +1792,15 @@ public:
                 pump(250);
                 check(scriptResult(current().web.Get(),L"document.querySelector('video').volume")==L"0.5",
                       "Page events cannot change the extension level");
+                check(scriptResult(current().web.Get(),LR"JS((()=>{
+                    const video = document.querySelector('video');
+                    video.volume = 0.81;
+                    video.dispatchEvent(new Event('play'));
+                    video.dispatchEvent(new Event('loadedmetadata'));
+                    const level = video.volume;
+                    video.volume = 0.5;
+                    return level;
+                })())JS")==L"0.81","Keep a later manual volume on playback and metadata updates");
                 auto original = current().view;
                 prefs.limit = 2;
                 open({site.url(14),{}});
@@ -2365,6 +2459,13 @@ int run() {
         Harness app(media);
         check(app.create(),"Create media window");
         app.checkMedia(site);
+    }
+    {
+        auto music = folder / "music";
+        check(std::filesystem::create_directory(music),"Music profile");
+        Harness app(music);
+        check(app.create(),"Create music window");
+        app.checkMusic(site);
     }
     {
         auto launch = folder / "launch";

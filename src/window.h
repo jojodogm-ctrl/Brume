@@ -19,7 +19,7 @@ enum class Action {
     none, collapse, back, forward, reload, location, bookmark, downloads, menu,
     minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, search, go, installUpdate,
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
-    sidebarGrip, mediaOpen, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume,
+    sidebarGrip, mediaGrip, mediaOpen, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaQueue,
     previous, first, last, zoomIn, zoomOut, zoomReset,
     bookmarks, barEntry, extensionButton, density, eco, showMemory, addBookmark,
     favorites, history, importer, addons, leaveHub, filter, openEntry, saveEntry,
@@ -35,6 +35,7 @@ enum class Action {
 struct Target {
     Action action = Action::none;
     int index = -1;
+    int row = -1;
     bool operator==(const Target&) const = default;
 };
 
@@ -135,12 +136,15 @@ private:
     void pollUpdates();
     std::wstring updateDetail() const;
     Gdiplus::RectF mediaPanel;
-    int player = -1;
+    int player = -1, queueRows = 0;
+    static constexpr float playerRow = 35, queueHeader = 25;
     float tabBottom = 0;
     void layoutPlayer();
     void drawPlayer(Gdiplus::Graphics& g);
     void mediaChanged(Tab& tab, bool refresh) override;
     void mediaAction(Target target);
+    void dragPlayer(int y);
+    void setVolume(Tab& tab, int value);
     void mediaVolumeAt(int x);
     void showDownloads();
     void closeDownloads();

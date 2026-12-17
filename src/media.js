@@ -8,6 +8,8 @@
     const actions = new Map();
     let player, nativeAudio = false, watching = false, timer, last = '', previousImage = '';
     let cover, canvas, lastFrame = 0;
+    let revision = 0, pendingLevel, levelUntil = 0;
+    let tracks = [], queueVersion = 0;
 
     if (session) {
         const register = session.setActionHandler.bind(session);
@@ -34,6 +36,65 @@
 
     function volumeControl() {
         return spotify && document.querySelector('[data-testid="volume-bar"] input[type="range"]');
+    }
+
+    function youtubePlayer() {
+        return youtube ? document.querySelector('#movie_player, ytmusic-player .html5-video-player') : null;
+    }
+
+    function setVolume(level) {
+        const slider = volumeControl();
+        if (slider) {
+            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            set.call(slider, level * (Number(slider.max) || 1) / 100);
+            slider.dispatchEvent(new Event('input',{bubbles:true}));
+            slider.dispatchEvent(new Event('change',{bubbles:true}));
+            return;
+        }
+        const controller = youtubePlayer();
+        if (player && controller?.contains(player) && typeof controller.setVolume === 'function') {
+            try {
+                if (level) {
+                    if (player.muted) controller.unMute();
+                    controller.setVolume(level);
+                } else controller.mute();
+                return;
+            } catch {}
+        }
+        if (player) {
+            player.volume = level / 100;
+            player.muted = level === 0;
+        }
+    }
+
+    function upcoming() {
+        const queue = document.querySelector('ytmusic-player-queue');
+        if (!queue) return [];
+        const rows = [...queue.querySelectorAll('ytmusic-player-queue-item')];
+        let current = rows.findIndex(row => row.hasAttribute('selected') ||
+            row.getAttribute('play-button-state') === 'playing' || row.getAttribute('aria-current') === 'true');
+        if (current < 0) {
+            const id = new URL(location.href).searchParams.get('v');
+            if (id) current = rows.findIndex(row => row.data?.videoId === id);
+        }
+        if (current < 0) return [];
+        const result = [];
+        for (let i=current+1; i<rows.length && result.length<6; ++i) {
+            const row = rows[i];
+            const title = row.querySelector('.song-title, #song-title')?.textContent.trim();
+            if (!title || row.hasAttribute('disabled')) continue;
+            const artist = row.querySelector('.byline, #byline')?.textContent.trim() || '';
+            result.push({row, title:title.slice(0,100), artist:artist.slice(0,60)});
+        }
+        return result;
+    }
+
+    function readQueue() {
+        const next = upcoming();
+        if (next.length !== tracks.length || next.some((item,i) => item.row !== tracks[i].row ||
+                item.title !== tracks[i].title || item.artist !== tracks[i].artist)) ++queueVersion;
+        tracks = next;
+        return tracks.map(({title,artist}) => ({title,artist}));
     }
 
     function draw(source, width, height) {
@@ -81,6 +142,8 @@
 
     function refresh() {
         clearTimeout(timer);
+        const main = youtubePlayer()?.querySelector('video.html5-main-video');
+        if (main && !main.ended && (!main.paused || main === player)) player = main;
         if (!player?.isConnected || player.ended || player.paused) {
             player = [...document.querySelectorAll('video,audio')].find(p => !p.paused && !p.ended) ||
                 (player?.isConnected && !player.ended && player.readyState ? player : null);
@@ -91,6 +154,8 @@
             if (last) bridge.postMessage('media:end');
             last = previousImage = '';
             cover = null;
+            tracks = [];
+            pendingLevel = undefined;
             if (nativeAudio && (spotify || music)) timer = setTimeout(refresh, 1000);
             return;
         }
@@ -99,10 +164,13 @@
         const volume = slider ? slider.valueAsNumber / (Number(slider.max) || 1) :
             player ? (player.muted ? 0 : player.volume) : -1;
         const current = player?.currentTime || 0, length = player?.duration || 0;
+        const level = Math.round(volume * 100);
+        if (level === pendingLevel || performance.now() >= levelUntil) pendingLevel = undefined;
+        const queue = music && watching ? readQueue() : undefined;
         const state = JSON.stringify({
             title: (meta?.title || document.title).slice(0,160),
             artist: (meta?.artist || location.hostname).slice(0,100),
-            paused, volume: Math.round(volume * 100),
+            paused, volume: pendingLevel ?? level, revision, queue, queueVersion,
             previous: !!button('previoustrack') || actions.has('previoustrack'),
             next: !!button('nexttrack') || actions.has('nexttrack'),
             progress: length > 0 && isFinite(length) ? Math.round(1000 * current / length) : -1
@@ -110,7 +178,8 @@
         if (state !== last) bridge.postMessage('media:' + state);
         last = state;
         preview(meta);
-        if (!paused || remote) timer = setTimeout(refresh, 1000);
+        if (pendingLevel !== undefined) timer = setTimeout(refresh, 100);
+        else if (!paused || remote || (music && watching)) timer = setTimeout(refresh, 1000);
     }
 
     bridge.addEventListener('message', event => {
@@ -121,6 +190,7 @@
             previousImage = '';
             lastFrame = -1000;
             if (watching) refresh();
+            else tracks = [];
             return;
         }
         if (command === 'audible' || command === 'silent') {
@@ -128,19 +198,17 @@
             refresh();
             return;
         }
-        if (command.startsWith('volume:')) {
-            const level = Number(command.slice(7));
-            if (!Number.isInteger(level) || level < 0 || level > 100) return;
-            const slider = volumeControl();
-            if (slider) {
-                const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-                set.call(slider, level * (Number(slider.max) || 1) / 100);
-                slider.dispatchEvent(new Event('input',{bubbles:true}));
-                slider.dispatchEvent(new Event('change',{bubbles:true}));
-            } else if (player) {
-                player.volume = level / 100;
-                player.muted = level === 0;
-            }
+        if (command.startsWith('queue:') && music && watching) {
+            const [,version,index] = command.split(':').map(Number);
+            readQueue();
+            if (version === queueVersion && tracks[index]) tracks[index].row.click();
+        } else if (command.startsWith('volume:')) {
+            const [,level,serial] = command.split(':').map(Number);
+            if (!Number.isInteger(level) || level < 0 || level > 100 || !Number.isInteger(serial)) return;
+            revision = serial;
+            pendingLevel = level;
+            levelUntil = performance.now() + 450;
+            setVolume(level);
         } else if (command === 'toggle' || command === 'previoustrack' || command === 'nexttrack') {
             const node = button(command);
             const key = command === 'toggle' ?
@@ -150,14 +218,19 @@
             else if (key === 'play') player?.play().catch(() => bridge.postMessage('media:blocked'));
             else if (key === 'pause') player?.pause();
         }
-        setTimeout(refresh, 100);
+        clearTimeout(timer);
+        timer = setTimeout(refresh, 75);
     });
 
     for (const event of ['playing','pause','ended','emptied','volumechange','durationchange']) {
         document.addEventListener(event, e => {
             if (!(e.target instanceof HTMLMediaElement)) return;
-            if (event === 'playing') player = e.target;
-            if (player) refresh();
+            if (event === 'playing') {
+                const main = youtubePlayer()?.querySelector('video.html5-main-video');
+                if (main && e.target !== main && !main.ended && !main.paused) return;
+                player = e.target;
+            }
+            if (player || (music && nativeAudio)) refresh();
         }, true);
     }
 })();

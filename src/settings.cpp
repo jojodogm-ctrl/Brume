@@ -264,7 +264,7 @@ void Window::sitePermissions() {
 }
 
 void Window::settingsAction(Target target) {
-    auto [a,i] = target;
+    auto [a,i,_] = target;
     if (a==section) return showSection(pref::Section(i));
     if (a==filter) return focusField(filter);
     if (a==clearFilter) {

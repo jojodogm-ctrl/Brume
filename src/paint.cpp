@@ -442,7 +442,7 @@ void Window::showTooltip() {
     auto* c = control(hot);
     if (!c || tip.empty() || nativeTips || dragging || pressed.action!=none || slideDuration ||
         minimized || full || !ready || !IsWindowVisible(window)) return;
-    auto [action,index] = hot;
+    auto [action,index,_] = hot;
     std::wstring label = c->tip, detail, key;
     const Page* site = nullptr;
     Icon icon;
@@ -627,54 +627,79 @@ void Window::drawPlayer(Graphics& g) {
     auto& m = t.media;
     auto r = mediaPanel;
     auto over = [&](Action a) { return hot==Target{a,int(t.view)}; };
-    bool compact = r.Height<50;
-    float x = r.X+r.Width/2, y = compact ? r.Y+r.Height/2 : r.Y+75;
+    bool narrow = r.Height<50, small = r.Height==56;
+    float center = r.X+r.Width/2;
+    float x = center+(small ? 10 : 0), y = r.Y+(narrow ? 19 : small ? 32 : 82);
     auto triangle = [&](float cx,float cy,float direction,Color color) {
         PointF points[] = {{cx-4*direction,cy-6},{cx+6*direction,cy},{cx-4*direction,cy+6}};
         SolidBrush brush(color);
         g.FillPolygon(&brush,points,3);
     };
-    box(g,r,12,Color(0xe0313234),Color(0x24ffffff));
-    circle(g,x,y,over(mediaToggle) ? 16.5f : 15.5f,m.pausedAt ? peach : mint);
-    if (m.pausedAt) triangle(x+1,y,1,focusColor);
-    else for (float dx : {-3.f,3.f}) box(g,{x+dx-1.6f,y-5.5f,3.2f,11},1,focusColor);
-    if (compact) return;
+    box(g,r,13,Color(0xe1292a2d),Color(0x20ffffff));
+    if (over(mediaToggle)) circle(g,x,y,16,Color(0x32ffffff));
+    else if (!narrow) circle(g,x,y,15,Color(0x17ffffff));
+    if (m.pausedAt) triangle(x+1,y,1,light);
+    else for (float dx : {-3.f,3.f}) box(g,{x+dx-1.6f,y-5.5f,3.2f,11},1,light);
+    if (narrow) return;
 
-    RectF preview{r.X+9,r.Y+9,60,35};
-    box(g,preview,6,Color(0xff202123));
+    bool grip = over(mediaGrip) || pressed.action==mediaGrip;
+    box(g,{center-15,r.Y+5,30,3},1.5f,grip ? light : Color(0x50ffffff));
+    bool music = !m.queue.empty() || hostName(t.page.url)==L"music.youtube.com";
+    float thumb = small ? 33 : music ? 38 : 57;
+    RectF preview{r.X+9,r.Y+(small ? 16 : 14),thumb,small ? 33.f : 38.f};
+    box(g,preview,7,Color(0xff202123));
     if (m.preview) {
         GraphicsPath clip;
-        rounded(clip,preview,6);
+        rounded(clip,preview,7);
         auto state = g.Save();
         g.SetClip(&clip,CombineModeIntersect);
-        g.DrawImage(m.preview.get(),preview);
+        float w = preview.Height*16/9;
+        g.DrawImage(m.preview.get(),RectF{preview.X+(thumb-w)/2,preview.Y,w,preview.Height});
         g.Restore(state);
-    } else siteIcon(g,t.page,t.icon,preview.X+30,preview.Y+17.5f,20);
-    text(g,m.title.empty() ? t.page.title : m.title,{r.X+77,r.Y+7,r.Width-103,19},12.5f,
-         over(mediaOpen) ? mint : light,bold);
-    text(g,m.artist.empty() ? hostName(t.page.url) : m.artist,{r.X+77,r.Y+26,r.Width-87,18},11.4f,faint);
-    glyph(g,closeTab,r.GetRight()-14,r.Y+15,over(mediaDismiss) ? light : faint);
-    float span = r.Width-24;
-    box(g,{r.X+12,r.Y+51,span,2.5f},1.25f,edge);
-    if (m.progress>0) box(g,{r.X+12,r.Y+51,span*m.progress/1000.f,2.5f},1.25f,mint);
+    } else siteIcon(g,t.page,t.icon,preview.X+thumb/2,preview.Y+preview.Height/2,20);
+    glyph(g,closeTab,r.GetRight()-14,r.Y+(small ? 32 : 23),over(mediaDismiss) ? light : faint);
     for (float direction : {-1.f,1.f}) {
-        float cx = x+direction*50;
+        float cx = x+direction*(small ? 32 : 49);
         bool enabled = direction>0 ? m.next : m.previous;
         bool hover = over(direction>0 ? mediaNext : mediaPrevious);
-        if (hover) circle(g,cx,y,15,highlight);
-        Color ink = !enabled ? Color(0x45ffffff) : hover ? mint : light;
+        if (hover) circle(g,cx,y,14,highlight);
+        Color ink = !enabled ? Color(0x45ffffff) : hover ? light : muted;
         triangle(cx-2*direction,y,direction,ink);
         line(g,ink,cx+5*direction,y-5,cx+5*direction,y+5,2);
     }
-    if (m.volume<0) return;
-    float baseline = r.Y+106, left = r.X+32, length = r.Width-74;
-    text(g,m.volume ? L"\ue767" : L"\ue74f",{r.X+4,baseline-12,26,24},13,over(mediaMute) ? mint : muted,
-         L"Segoe Fluent Icons",StringAlignmentCenter);
-    float filled = length*m.volume/100;
-    box(g,{left,baseline-1.7f,length,3.4f},1.7f,Color(0x36ffffff));
-    if (filled>0) box(g,{left,baseline-1.7f,filled,3.4f},1.7f,mint);
-    circle(g,left+filled,baseline,over(mediaVolume) ? 5.f : 3.8f,light);
-    text(g,std::to_wstring(m.volume)+L"%",{r.GetRight()-38,baseline-11,31,22},10.8f,muted,body,StringAlignmentFar);
+    if (small) return;
+    float left = preview.GetRight()+9;
+    text(g,m.title.empty() ? t.page.title : m.title,{left,r.Y+14,r.GetRight()-left-27,19},12.5f,
+         over(mediaOpen) ? mint : light,bold);
+    text(g,m.artist.empty() ? hostName(t.page.url) : m.artist,{left,r.Y+33,r.GetRight()-left-10,18},11.4f,faint);
+    float span = r.Width-24;
+    box(g,{r.X+12,r.Y+59,span,2},1,edge);
+    if (m.progress>0) box(g,{r.X+12,r.Y+59,span*m.progress/1000.f,2},1,mint);
+    if (m.volume>=0) {
+        float baseline = r.Y+112, start = r.X+32, length = r.Width-74;
+        text(g,m.volume ? L"\ue767" : L"\ue74f",{r.X+4,baseline-12,26,24},13,over(mediaMute) ? light : muted,
+             L"Segoe Fluent Icons",StringAlignmentCenter);
+        float filled = length*m.volume/100;
+        box(g,{start,baseline-1.5f,length,3},1.5f,Color(0x36ffffff));
+        if (filled>0) box(g,{start,baseline-1.5f,filled,3},1.5f,muted);
+        circle(g,start+filled,baseline,over(mediaVolume) || pressed.action==mediaVolume ? 5.f : 3.8f,light);
+        text(g,std::to_wstring(m.volume)+L"%",{r.GetRight()-38,baseline-11,31,22},10.8f,muted,body,StringAlignmentFar);
+    }
+    if (!queueRows) return;
+    float start = r.GetBottom()-queueRows*playerRow;
+    line(g,edge,r.X+12,start-queueHeader,r.GetRight()-12,start-queueHeader,1);
+    text(g,L"À suivre",{r.X+12,start-queueHeader,70,queueHeader},11.5f,muted,bold);
+    text(g,L"YouTube Music",{r.X+79,start-queueHeader,r.Width-91,queueHeader},10.5f,faint,body,StringAlignmentFar);
+    for (int i=0;i<queueRows && i<int(m.queue.size());++i) {
+        auto& track = m.queue[i];
+        float top = start+i*playerRow;
+        if (hot==Target{mediaQueue,int(t.view),i}) {
+            box(g,{r.X+5,top,r.Width-10,playerRow-3},7,highlight);
+            triangle(r.X+19,top+15,1,light);
+        } else text(g,std::to_wstring(i+1),{r.X+7,top,22,30},11,faint,body,StringAlignmentCenter);
+        text(g,track.title,{r.X+33,top+(track.artist.empty() ? 6 : 0),r.Width-45,16},11.8f,light,bold);
+        text(g,track.artist,{r.X+33,top+15,r.Width-45,14},10.4f,faint);
+    }
 }
 
 void Window::draw(Graphics& g) {
@@ -732,14 +757,14 @@ void Window::draw(Graphics& g) {
         line(g,Color(0xffeaeaea),b.X+7,b.GetBottom(),b.X+b.Width*.65f,b.GetBottom(),1.5f);
 
     for (auto& c : controls) {
-        auto [a,i] = c.target;
+        auto [a,i,_] = c.target;
         auto r = c.box;
         if (a==sidebarGrip) {
             if (pressed.action==a || hot.action==a)
                 box(g,{r.X+3,r.Y+4,2,r.Height-8},1,pressed.action==a ? mint : Color(0x779fdfc3));
             continue;
         }
-        if (a>=mediaOpen && a<=mediaVolume) continue;
+        if (a>=mediaGrip && a<=mediaQueue) continue;
         if (a==tab || a==closeTab) {
             r = tabBounds(c);
             if (r.GetBottom()>tabBottom) continue;
@@ -1035,7 +1060,7 @@ void Window::drawSettings(Graphics& g) {
         text(g,hub.query.empty() ? (panel==addons ? L"Filtrer les extensions" : L"Rechercher") : hub.query,
              {q.X+35,q.Y,q.Width-(hub.query.empty() ? 41.f : 67.f),q.Height},13.5f,hub.query.empty() ? faint : light);
     for (auto& c : controls) {
-        auto [a,i] = c.target;
+        auto [a,i,_] = c.target;
         auto r = c.box;
         bool over = c.target==hot;
         if (a==section) {
@@ -1078,7 +1103,7 @@ void Window::drawSettings(Graphics& g) {
         g.SetClip(pane.list,CombineModeIntersect);
         bool any = false;
         for (auto& c : controls) {
-            auto [a,i] = c.target;
+            auto [a,i,_] = c.target;
             if (a!=preference && a!=chooseEngine) continue;
             any = true;
             auto r = c.box;
@@ -1219,7 +1244,7 @@ void Window::drawStore(Graphics& g) {
     }
     text(g,hub.notice,{x,end-35,w-(more ? 178 : 0),33},13,muted);
     for (auto& c : controls) {
-        auto [a,i] = c.target;
+        auto [a,i,_] = c.target;
         if (a<favorites || i==-2 || a==section || a==clearFilter || a==leaveHub || a==filter) continue;
         auto r = c.box;
         float cx = r.X+r.Width/2, cy = r.Y+r.Height/2;
@@ -1339,7 +1364,7 @@ void Window::drawHub(Graphics& g) {
         }
     }
     for (auto& c:controls) {
-        auto [a,i]=c.target;
+        auto [a,i,_]=c.target;
         if (a<favorites || i==-2) continue;
         auto r=c.box;
         bool hover=hot==c.target;

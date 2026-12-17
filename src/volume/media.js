@@ -26,6 +26,6 @@ chrome.runtime.sendMessage('level').then(value => {
 });
 for (const event of ['play', 'loadedmetadata']) {
     document.addEventListener(event, e => {
-        if (level !== undefined && e.target instanceof HTMLMediaElement) apply(e.target);
+        if (level !== undefined && e.target instanceof HTMLMediaElement && !originals.has(e.target)) apply(e.target);
     }, true);
 }
