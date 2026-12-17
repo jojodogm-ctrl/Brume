@@ -66,8 +66,15 @@ void chromium(const fs::path& profile) {
     assert(data.history[0].page.title == L"Café");
     assert(sqlite3_exec(db, "BEGIN EXCLUSIVE", nullptr, nullptr, nullptr) == SQLITE_OK);
     auto locked = readSource({L"Chrome", profile});
+    if (GetProcAddress(GetModuleHandleW(L"winsqlite3.dll"),"sqlite3_deserialize")) {
+        assert(locked.history.size() == 1 && locked.history[0].page.title == L"Café");
+        assert(locked.bookmarks.size() == 1 && locked.warnings.empty());
+    }
+    assert(sqlite3_exec(db, "UPDATE urls SET title='Pending'", nullptr, nullptr, nullptr) == SQLITE_OK);
+    locked = readSource({L"Brave", profile});
     assert(locked.history.empty() && locked.bookmarks.size() == 1 && !locked.warnings.empty());
     assert(sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
+    assert(readSource({L"Brave", profile}).history[0].page.title == L"Café");
     assert(sqlite3_close(db) == SQLITE_OK);
     assert(readSource({L"", profile / L"History"}).bookmarks.empty());
     assert(readSource({L"", profile / L"Bookmarks"}).history.empty());

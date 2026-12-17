@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <climits>
 #include <cstdlib>
@@ -167,6 +168,48 @@ bool query(sqlite3* db, Import& out, Group group, const char* sql) {
     return false;
 }
 
+bool lockedHistory(const Path& path, Import& out, const char* visits, ULONGLONG deadline) {
+    auto deserialize = std::bit_cast<decltype(&sqlite3_deserialize)>(
+        GetProcAddress(GetModuleHandleW(L"winsqlite3.dll"),"sqlite3_deserialize"));
+    if (!deserialize) return false;
+    auto clean = [&] {
+        for (auto suffix : {L"-journal",L"-wal"}) {
+            std::error_code ec;
+            auto size = fs::file_size(path.wstring()+suffix,ec);
+            if (ec!=std::errc::no_such_file_or_directory && (ec || size)) return false;
+        }
+        return true;
+    };
+    if (!clean()) return false;
+    std::ifstream input(path,std::ios::binary | std::ios::ate);
+    auto size = input.tellg();
+    if (size<100 || size>std::streamoff(256*1024*1024)) return false;
+    std::vector<unsigned char> bytes(static_cast<size_t>(size));
+    if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()),size) ||
+        std::memcmp(bytes.data(),"SQLite format 3\0",16) || bytes[18]!=1 || bytes[19]!=1) return false;
+    // An idle Chromium instance can retain an exclusive SQLite lock between writes.
+    char header[100];
+    if (!input.seekg(0).read(header,sizeof(header)) || std::memcmp(header,bytes.data(),sizeof(header)) ||
+        input.seekg(0,std::ios::end).tellg()!=size || !clean()) return false;
+    sqlite3* db = nullptr;
+    int status = sqlite3_open_v2(":memory:",&db,SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,nullptr);
+    std::unique_ptr<sqlite3,decltype(&sqlite3_close)> connection(db,sqlite3_close);
+    if (status!=SQLITE_OK || deserialize(db,"main",bytes.data(),size,size,SQLITE_DESERIALIZE_READONLY)!=SQLITE_OK)
+        return false;
+    sqlite3_limit(db,SQLITE_LIMIT_LENGTH,2*1024*1024);
+    sqlite3_progress_handler(db,10000,[](void* end) {
+        return int(GetTickCount64()>*static_cast<ULONGLONG*>(end));
+    },&deadline);
+    if (sqlite3_exec(db,"PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY",nullptr,nullptr,nullptr)!=SQLITE_OK)
+        return false;
+    bool valid = false;
+    status = sqlite3_exec(db,"PRAGMA quick_check(1)",[](void* result,int n,char** values,char**) {
+        *static_cast<bool*>(result) = n==1 && values[0] && !std::strcmp(values[0],"ok");
+        return 0;
+    },&valid,nullptr);
+    return status==SQLITE_OK && valid && query(db,out,history,visits);
+}
+
 void database(const Path& path, Import& out, bool firefox) {
     sqlite3* db = nullptr;
     auto name = path.u8string();
@@ -195,8 +238,12 @@ void database(const Path& path, Import& out, bool firefox) {
           "WHERE last_visit_date > 0 ORDER BY last_visit_date DESC"
         : "SELECT url, title, last_visit_time / 1000000 - 11644473600 FROM urls "
           "WHERE last_visit_time > 11644473600000000 ORDER BY last_visit_time DESC";
-    if (!query(db, out, history, visits))
-        out.warn(L"Historique indisponible. Ferme le navigateur d’origine et réessaie.");
+    if (!query(db, out, history, visits)) {
+        auto error = sqlite3_errcode(db);
+        bool busy = error == SQLITE_BUSY || error == SQLITE_LOCKED;
+        if (firefox || !busy || !lockedHistory(path,out,visits,deadline))
+            out.warn(L"Historique indisponible. Ferme le navigateur d’origine et réessaie.");
+    }
     sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
 }
 
