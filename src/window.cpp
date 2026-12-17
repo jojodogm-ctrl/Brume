@@ -826,6 +826,7 @@ void Window::positionPageFade() {
     auto clip = CreateRoundRectRgn(0,0,w+1,h+1,radius,radius);
     if (clip && !SetWindowRgn(pageFade.layer,clip,FALSE)) DeleteObject(clip);
     SetWindowPos(pageFade.layer,HWND_TOP,area.left,area.top,w,h,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (pageFade.frame) RedrawWindow(pageFade.layer,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
 }
 
 bool Window::animatePage(int from, int to, int duration) {
@@ -842,7 +843,7 @@ bool Window::animatePage(int from, int to, int duration) {
         }
     }
     auto style = WS_EX_LAYERED | WS_EX_NOACTIVATE;
-    if (to!=255) style |= WS_EX_TRANSPARENT;
+    if (!to && from<128) style |= WS_EX_TRANSPARENT;
     SetWindowLongPtr(fade.layer,GWL_EXSTYLE,style);
     fade.from = fade.opacity = from;
     fade.to = to;
@@ -906,7 +907,7 @@ void Window::advancePageFade() {
         current().awaitingPaint = false;
         return fadeInPage(false);
     }
-    if (!fade.start) {
+    if (!fade.start || current().frameUntil) {
         if (now<current().frameUntil) return;
         current().frameUntil = 0;
         fade.start = now;
@@ -916,6 +917,8 @@ void Window::advancePageFade() {
     float eased = t*t*(3-2*t);
     int alpha = std::lround(std::lerp(float(fade.from),float(fade.to),eased));
     if (alpha!=fade.opacity) {
+        if (alpha<128 && fade.opacity>=128)
+            SetWindowLongPtr(fade.layer,GWL_EXSTYLE,WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
         if (!SetLayeredWindowAttributes(fade.layer,0,BYTE(alpha),LWA_ALPHA)) return stopPageFade();
         fade.opacity = alpha;
     }

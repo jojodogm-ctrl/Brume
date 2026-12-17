@@ -1966,17 +1966,31 @@ public:
             check(EqualRect(&area,&wanted) && GetParent(layer)==window,"Limit the resized fade to the page");
             check(pump(1200,[&]{return !outgoing;}) && pageFade.layer==layer && pageFade.from==255 &&
                   !pageFade.to && pageFade.frame,"Cover the switch with the outgoing frame");
-            Color previous;
-            pageFade.frame->GetPixel(30,30,&previous);
-            check(std::abs(previous.GetRed()-240)<6 && std::abs(previous.GetGreen()-224)<6 &&
-                  std::abs(previous.GetBlue()-208)<6,"Hold the actual page color instead of a dark flash");
+            auto checkFrame = [&] {
+                Bitmap sample(64,64,PixelFormat32bppPARGB);
+                Graphics g(&sample);
+                auto dc = g.GetHDC();
+                SendMessage(layer,WM_PRINTCLIENT,WPARAM(dc),PRF_CLIENT);
+                auto pixel = GetPixel(dc,30,30);
+                g.ReleaseHDC(dc);
+                check(std::abs(GetRValue(pixel)-240)<8 && std::abs(GetGValue(pixel)-224)<8 &&
+                      std::abs(GetBValue(pixel)-208)<8,"Paint the previous page instead of a dark flash");
+            };
+            checkFrame();
             checkVisible();
             current().frameUntil = GetTickCount64()+65;
             SendMessage(window,WM_TIMER,pageTimer,0);
-            check(pageFade.opacity==255,"Cover the resumed view until its next paint");
+            check(pageFade.opacity==255 && !(GetWindowLongPtr(layer,GWL_EXSTYLE)&WS_EX_TRANSPARENT),
+                  "Cover the resumed view and block clicks until its next paint");
             check(pump(550,[&]{return !current().frameUntil && pageFade.start;}),"Bound the wait for a hidden renderer");
-            pageFade.start = GetTickCount64()-pageFade.duration/2;
-            SendMessage(window,WM_TIMER,pageTimer,0);
+            int previous = 255;
+            for (int step=1;step<=5;++step) {
+                pageFade.start = GetTickCount64()-pageFade.duration*step/10;
+                SendMessage(window,WM_TIMER,pageTimer,0);
+                checkFrame();
+                check(pageFade.opacity<=previous,"Reduce outgoing opacity monotonically");
+                previous = pageFade.opacity;
+            }
             BYTE alpha = 255;
             check(GetLayeredWindowAttributes(layer,nullptr,&alpha,nullptr) && alpha>0 && alpha<255,
                   "Apply intermediate opacity to the native layer");

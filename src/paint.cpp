@@ -43,20 +43,21 @@ void box(Graphics& g, RectF b, float radius, Color fill, Color outline = Color(0
     }
 }
 
-void layer(Graphics& g, Bitmap& bitmap, int left, int top, float opacity) {
+void layer(Graphics& g, Bitmap& bitmap, int left, int top, float opacity, int width=0, int height=0) {
     if (opacity<=0) return;
     auto state = g.Save();
     g.ResetTransform();
     g.SetInterpolationMode(InterpolationModeNearestNeighbor);
     g.SetPixelOffsetMode(PixelOffsetModeHalf);
     int w = bitmap.GetWidth(), h = bitmap.GetHeight();
-    if (opacity>=1) g.DrawImage(&bitmap,left,top,w,h);
+    Rect target(left,top,width ? width : w,height ? height : h);
+    if (opacity>=1) g.DrawImage(&bitmap,target);
     else {
         ColorMatrix color{};
         for (int i=0;i<5;++i) color.m[i][i] = i==3 ? opacity : 1;
         ImageAttributes attrs;
         attrs.SetColorMatrix(&color);
-        g.DrawImage(&bitmap,Rect(left,top,w,h),0,0,w,h,UnitPixel,&attrs);
+        g.DrawImage(&bitmap,target,0,0,w,h,UnitPixel,&attrs);
     }
     g.Restore(state);
 }
@@ -908,7 +909,7 @@ void Window::holdPageFrame(IStream* stream) {
         Graphics g(image.get());
         if (g.DrawImage(&source,0,0,w,h)!=Ok) return;
         if (fade.opacity && fade.frame) {
-            layer(g,*fade.frame,0,0,fade.opacity/255.f);
+            layer(g,*fade.frame,0,0,fade.opacity/255.f,w,h);
         } else if (fade.opacity) {
             SolidBrush background(Color(BYTE(fade.opacity),44,44,44));
             g.FillRectangle(&background,0,0,w,h);

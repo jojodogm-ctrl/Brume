@@ -357,7 +357,12 @@ void Browser::openPin(int index, bool background) {
 void Browser::resize(RECT area) {
     if (EqualRect(&bounds,&area)) return;
     bounds = area;
-    if (!ready || !current().controller || current().hiddenAt) return;
+    if (!ready) return;
+    if (outgoing) {
+        if (closingController) closingController->put_Bounds(bounds);
+        else if (auto* tab = find(outgoing); tab && tab->controller) tab->controller->put_Bounds(bounds);
+    }
+    if (!current().controller || current().hiddenAt) return;
     if (trimming==current().view) finishTrim();
     current().controller->put_Bounds(bounds);
 }
