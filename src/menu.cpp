@@ -20,7 +20,7 @@ constexpr COLORREF surface = RGB(33,33,35);
 constexpr COLORREF normal = RGB(243,243,245);
 constexpr COLORREF subtext = RGB(176,176,183);
 constexpr COLORREF warning = RGB(255,155,148);
-constexpr COLORREF accent = RGB(150,225,199);
+constexpr COLORREF accent = RGB(accentGray,accentGray,accentGray);
 constexpr UINT selectAll = 700, firstWebCommand = 1000;
 
 wchar_t iconForCommand(UINT id, Target context, std::wstring_view label) {

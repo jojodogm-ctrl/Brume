@@ -60,7 +60,7 @@ std::wstring panelScript(const std::wstring& id,int target) {
                     link.href='https://www.shazam.com/fr-fr/';
                     link.target='_blank';
                     link.textContent='Ouvrir Shazam sur le Web ↗';
-                    link.style.cssText='color:#9fdfc3;font-weight:600';
+                    link.style.cssText='color:#e6e6e6;font-weight:600';
                     box.append(title,note,link);
                     document.body.replaceChildren(box);
                 };

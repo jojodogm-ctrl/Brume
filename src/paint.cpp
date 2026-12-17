@@ -14,8 +14,12 @@ using namespace Gdiplus;
 using enum Action;
 
 namespace {
+Color neutral(BYTE opacity) {
+    return Color(opacity,accentGray,accentGray,accentGray);
+}
+
 const Color light(0xfff8f8f8), muted(0xffd3d3d3), faint(0xffa6a6a6), peach(0xffffbd91),
-            mint(0xff9fdfc3), focusColor(0xff303030), highlight(0x18ffffff), edge(0x24ffffff);
+            emphasis = neutral(255), focusColor(0xff303030), highlight(0x18ffffff), edge(0x24ffffff);
 const wchar_t* body = L"Segoe UI";
 const wchar_t* bold = L"Segoe UI Semibold";
 
@@ -66,7 +70,7 @@ struct Skeleton {
     void bar(Graphics& g, RectF r, float weight = 1, float radius = 4) const {
         if (opacity<=0 || r.Width<=0 || r.Height<=0) return;
         float pulse = phase ? std::sin(phase-r.Y*.012f-r.X*.005f) : 0;
-        box(g,r,radius,Color(BYTE((29+9*pulse)*weight*opacity),224,241,239));
+        box(g,r,radius,Color(BYTE((29+9*pulse)*weight*opacity),236,236,236));
     }
 };
 
@@ -415,7 +419,7 @@ void siteIcon(Graphics& g, const Page& page, const Icon& icon, float x, float y,
         g.DrawEllipse(&p,-3,-8,6,16);
         g.DrawLine(&p,-8,0,8,0);
     } else {
-        static Color palette[] = {Color(0xffb7cafa),Color(0xfff7c09d),mint,Color(0xffdeb7eb)};
+        static Color palette[] = {Color(0xffb7cafa),Color(0xfff7c09d),emphasis,Color(0xffdeb7eb)};
         wchar_t first = name.empty() ? L'?' : wchar_t(std::towupper(name[0]));
         box(g,{-9,-9,18,18},5,palette[first%4]);
         text(g,std::wstring(1,first),{-10,-11,20,21},12,Color(0xff182336),bold,StringAlignmentCenter);
@@ -746,7 +750,7 @@ void Window::paintPlayer(Graphics& g) {
         Skeleton(animations,p.artist).bar(g,{left,r.Y+39,span*.62f,7},.7f);
     } else if (p.title>0) {
         text(g,m.title.empty() ? t.page.title : m.title,{left,r.Y+14,r.GetRight()-left-27,19},12.5f,
-             fade(over(mediaOpen) ? mint : light,p.title),bold);
+             fade(over(mediaOpen) ? emphasis : light,p.title),bold);
         if (p.artist>0)
             text(g,m.artist.empty() ? hostName(t.page.url) : m.artist,{left,r.Y+33,r.GetRight()-left-10,18},
                  11.4f,fade(faint,p.artist));
@@ -754,7 +758,7 @@ void Window::paintPlayer(Graphics& g) {
     if (p.progress>0) {
         float span = r.Width-24;
         box(g,{r.X+12,y-23,span,2},1,fade(edge,p.progress));
-        if (m.progress>0) box(g,{r.X+12,y-23,span*m.progress/1000.f,2},1,fade(mint,p.progress));
+        if (m.progress>0) box(g,{r.X+12,y-23,span*m.progress/1000.f,2},1,fade(emphasis,p.progress));
     }
     if (!p.volume && !p.header) return;
     auto state = g.Save();
@@ -880,7 +884,7 @@ void Window::draw(Graphics& g) {
         auto r = c.box;
         if (a==sidebarGrip) {
             if (pressed.action==a || hot.action==a)
-                box(g,{r.X+3,r.Y+4,2,r.Height-8},1,pressed.action==a ? mint : Color(0x779fdfc3));
+                box(g,{r.X+3,r.Y+4,2,r.Height-8},1,pressed.action==a ? emphasis : neutral(0x77));
             continue;
         }
         if (a>=mediaGrip && a<=mediaQueue) continue;
@@ -917,7 +921,7 @@ void Window::draw(Graphics& g) {
             else if (amount) box(g,r,6,hoverFill);
             if (auto icon = iconFor(shortcuts[i].id)) bitmapIcon(g,icon,x,y);
             else {
-                box(g,{x-8,y-8,16,16},5,Color(0xffb3d4d7));
+                box(g,{x-8,y-8,16,16},5,Color(0xffcccccc));
                 text(g,shortcuts[i].name.substr(0,1),{x-10,y-10,20,19},11,focusColor,bold,StringAlignmentCenter);
             }
         } else if (a==pin) {
@@ -928,11 +932,11 @@ void Window::draw(Graphics& g) {
             r.Y -= lift;
             float opacity = std::clamp(std::abs(2*openness-1)*2.5f-1.5f,0.f,1.f);
             if (opacity>0) {
-                auto stroke = chosen ? Color(BYTE(100*opacity),159,223,195) :
+                auto stroke = chosen ? neutral(BYTE(100*opacity)) :
                                        Color(BYTE((14+32*amount)*opacity),255,255,255);
                 box(g,r,9,Color(BYTE((chosen ? 44+10*amount : 25+26*amount)*opacity),255,255,255),stroke);
-                if (chosen) box(g,{x-7,r.GetBottom()-5,14,3},1.5f,Color(BYTE(255*opacity),159,223,195));
-                else if (linked>=0) circle(g,x,r.GetBottom()-4,2,Color(BYTE(230*opacity),159,223,195));
+                if (chosen) box(g,{x-7,r.GetBottom()-5,14,3},1.5f,neutral(BYTE(255*opacity)));
+                else if (linked>=0) circle(g,x,r.GetBottom()-4,2,neutral(BYTE(230*opacity)));
             }
             siteIcon(g,data,iconFor(data.url),std::round(x),y-lift,18);
             if (lifted) box(g,r,9,Color(0x63202021));
@@ -958,7 +962,7 @@ void Window::draw(Graphics& g) {
                     if (dormant || t.sleeping) {
                         Pen stroke(faint,1.2f);
                         g.DrawEllipse(&stroke,r.GetRight()-20,y-3,6.f,6.f);
-                    } else circle(g,r.GetRight()-17,y,2.5f,t.audio ? mint : peach);
+                    } else circle(g,r.GetRight()-17,y,2.5f,t.audio ? emphasis : peach);
                 }
             }
         } else if (a==add) {
@@ -971,7 +975,7 @@ void Window::draw(Graphics& g) {
             if (a==closeTab && (i!=prefs.active || panel!=none) && hot!=Target{tab,i} && !hovered) continue;
             bool on = (a==bookmark && pinIndex(active.page.url)>=0) ||
                       (a==glass && backdrop!=Backdrop::solid) || (a==maximize && IsZoomed(window));
-            Color ink = a==bookmark && on ? peach : a==memory && prefs.eco ? mint : hovered || a==panel ? light : muted;
+            Color ink = a==bookmark && on ? peach : a==memory && prefs.eco ? emphasis : hovered || a==panel ? light : muted;
             if ((a==back && !active.back) || (a==forward && !active.forward)) ink = Color(0x9dcacaca);
             if (amount || a==panel) box(g,r,6,a==exit ? Color(0xffbb384c) : a==panel ? highlight : hoverFill);
             if (a==memory && prefs.showMemory) {
@@ -979,13 +983,13 @@ void Window::draw(Graphics& g) {
                 text(g,memoryBadge,{r.X,r.Y,r.Width-27,r.Height},11.5f,hovered ? light : muted,body,StringAlignmentFar);
             }
             if (a==installUpdate) {
-                circle(g,x,y,12,hovered ? light : mint);
+                circle(g,x,y,12,hovered ? light : emphasis);
                 glyph(g,a,x,y,focusColor);
                 continue;
             }
             glyph(g,a==reload && active.loading ? closeTab : a,x,y,ink,on);
             if (a==downloads && std::any_of(transfers.begin(),transfers.end(),[](auto& item) { return !!item->operation; }))
-                circle(g,x+7,y-6,2.5f,mint);
+                circle(g,x+7,y-6,2.5f,emphasis);
         }
     }
     auto bar = [&](float top, float step, int offset, int rows, int total) {
@@ -1009,7 +1013,7 @@ void Window::draw(Graphics& g) {
     if (!dragging && !message.empty() && editing!=location) {
         auto note = b;
         box(g,note,7,focusColor,edge);
-        text(g,message,{note.X+10,note.Y,note.Width-20,note.Height},13,mint,bold,StringAlignmentCenter);
+        text(g,message,{note.X+10,note.Y,note.Width-20,note.Height},13,emphasis,bold,StringAlignmentCenter);
     }
 }
 
@@ -1055,10 +1059,10 @@ void Window::drawSuggestions(Graphics& g) {
         float top = 4+i*h, mid = top+h/2;
         if (i==active) box(g,{4,top,w-8,h},6,highlight);
         auto hint = page.url.empty() ? pref::choice(pref::engines,options[pref::engine]) : hostName(page.url);
-        if (page.url.empty()) magnifier(g,20,mid,i==active ? mint : muted);
+        if (page.url.empty()) magnifier(g,20,mid,i==active ? emphasis : muted);
         else siteIcon(g,page,suggestionIcon(page.url),20,mid,16,true);
         text(g,page.title.empty() ? hint : page.title,{36,top,w-50-detail,h},13.2f,light);
-        if (detail) text(g,hint,{w-14-detail,top,detail,h},11.5f,i==active ? mint : faint,body,StringAlignmentFar);
+        if (detail) text(g,hint,{w-14-detail,top,detail,h},11.5f,i==active ? emphasis : faint,body,StringAlignmentFar);
     }
 }
 
@@ -1067,7 +1071,7 @@ void Window::drawDownloads(Graphics& g) {
     float w = menu.width, h = float(menu.height());
     g.Clear(Color(0xff242526));
     g.SetSmoothingMode(SmoothingModeAntiAlias);
-    glyph(g,downloads,26,25,mint);
+    glyph(g,downloads,26,25,emphasis);
     text(g,L"Téléchargements",{44,0,w-100,50},16,light,bold);
     if (menu.hover==menu.close) box(g,{w-42,10,30,30},7,highlight);
     glyph(g,closeTab,w-27,25,muted);
@@ -1083,7 +1087,7 @@ void Window::drawDownloads(Graphics& g) {
         float y = menu.header+menu.row*(i+.5f);
         bool over = menu.hover==index;
         bool issue = !item.operation && !item.available;
-        auto accent = issue ? peach : item.operation ? Color(0xffaacfff) : mint;
+        auto accent = issue ? peach : item.operation ? Color(0xffd3d3d3) : emphasis;
         auto face = over ? Color(0x17ffffff) : index==0 ? Color(0x0dffffff) : Color(0u);
         box(g,{9,y-30,w-18,60},10,face,index==0 ? Color(0x18ffffff) : Color(0u));
         box(g,{21,y-18,36,36},9,Color(28,accent.GetRed(),accent.GetGreen(),accent.GetBlue()));
@@ -1112,7 +1116,7 @@ void Window::drawDownloads(Graphics& g) {
             } else box(g,{69,y+21,span*.28f,3},1.5f,accent);
             glyph(g,closeTab,x,y,over && menu.button ? peach : muted);
         } else if (item.available) {
-            Pen pen(over ? mint : muted,1.4f);
+            Pen pen(over ? emphasis : muted,1.4f);
             PointF folder[]{{x-8,y-6},{x-2,y-6},{x,y-4},{x+8,y-4},{x+8,y+6},{x-8,y+6},{x-8,y-6}};
             g.DrawLines(&pen,folder,7);
             g.DrawLine(&pen,x-8,y-1,x+8,y-1);
@@ -1129,7 +1133,7 @@ void Window::drawDownloads(Graphics& g) {
         for (int j=0; j<6; ++j) circle(g,22.f+5*(j%2),h-24+5*(j/2),1.25f,faint);
         text(g,L"Glisser pour copier",{36,h-38,200,37},12.5f,muted);
     } else text(g,clear ? L"Aucun fichier disponible" : L"Téléchargement en cours",{19,h-38,230,37},12.5f,faint);
-    if (clear) text(g,L"Effacer la liste",{w-126,h-38,106,37},12.5f,menu.hover==menu.clear ? light : mint,bold,StringAlignmentFar);
+    if (clear) text(g,L"Effacer la liste",{w-126,h-38,106,37},12.5f,menu.hover==menu.clear ? light : emphasis,bold,StringAlignmentFar);
 }
 
 void Window::render(HDC dc, RECT rect) {
@@ -1178,9 +1182,9 @@ namespace brume {
 void Window::drawSettings(Graphics& g) {
     auto state = g.Save();
     const float left = pane.left;
-    LinearGradientBrush surface(PointF(0,0),PointF(width,height),Color(0xff1d2424),Color(0xff17191d));
+    LinearGradientBrush surface(PointF(0,0),PointF(width,height),Color(0xff212123),Color(0xff17191d));
     g.FillRectangle(&surface,0.f,0.f,width,height);
-    SolidBrush sidebarFill(Color(0xff222729));
+    SolidBrush sidebarFill(Color(0xff252527));
     g.FillRectangle(&sidebarFill,0.f,0.f,left,height);
     line(g,Color(0x10ffffff),left,0,left,height);
     auto symbol = [&](LPCWSTR name,RectF r,float size,Color ink) {
@@ -1191,7 +1195,7 @@ void Window::drawSettings(Graphics& g) {
     };
     text(g,L"Paramètres",{58,4,left-60,40},19,light,bold);
     auto q = hub.search;
-    box(g,q,10,editing==filter ? focusColor : Color(0xff191e20),editing==filter ? mint : edge);
+    box(g,q,10,editing==filter ? focusColor : Color(0xff19191b),editing==filter ? emphasis : edge);
     symbol(L"\ue721",{q.X+3,q.Y,32,q.Height},14,muted);
     if (editing!=filter)
         text(g,hub.query.empty() ? (panel==addons ? L"Filtrer les extensions" : L"Rechercher") : hub.query,
@@ -1203,9 +1207,9 @@ void Window::drawSettings(Graphics& g) {
         if (a==section) {
             bool on = pane.category==i;
             float amount = hover(c.target);
-            if (on || amount>0) box(g,r,9,on ? Color(0x239fdfc3) : Color(BYTE(20*amount),255,255,255));
-            if (on) line(g,mint,r.X+2,r.Y+r.Height/2-7,r.X+2,r.Y+r.Height/2+7,2.6f);
-            auto ink = on ? mint : over ? light : muted;
+            if (on || amount>0) box(g,r,9,on ? neutral(0x23) : Color(BYTE(20*amount),255,255,255));
+            if (on) line(g,emphasis,r.X+2,r.Y+r.Height/2-7,r.X+2,r.Y+r.Height/2+7,2.6f);
+            auto ink = on ? emphasis : over ? light : muted;
             symbol(pref::groups[i].icon,{r.X+7,r.Y,30,r.Height},15.5f,ink);
             text(g,pref::groups[i].name,{r.X+43,r.Y,r.Width-46,r.Height},left<230 ? 12.5f : 14.f,ink,on ? bold : body);
         } else if (a==leaveHub || a==clearFilter || a==minimize || a==maximize || a==exit) {
@@ -1215,7 +1219,7 @@ void Window::drawSettings(Graphics& g) {
         }
     }
     if (height>738) {
-        mark(g,25,height-46,23,mint);
+        mark(g,25,height-46,23,emphasis);
         text(g,L"Brume",{57,height-54,130,38},15,muted,bold);
     }
     auto contentState = g.Save();
@@ -1232,10 +1236,10 @@ void Window::drawSettings(Graphics& g) {
         bool searching = !hub.query.empty();
         auto title = searching ? L"Résultats" : group.name;
         auto hint = searching ? L"Tous les paramètres qui correspondent à ta recherche." : group.description;
-        box(g,{view.X,view.Y+2,43,43},13,Color(0x1e9fdfc3),Color(0x269fdfc3));
-        symbol(searching ? L"\ue721" : group.icon,{view.X,view.Y+2,43,43},21,mint);
+        box(g,{view.X,view.Y+2,43,43},13,neutral(0x1e),neutral(0x26));
+        symbol(searching ? L"\ue721" : group.icon,{view.X,view.Y+2,43,43},21,emphasis);
         text(g,title,{view.X+59,view.Y-5,view.Width-59,34},25,light,bold);
-        text(g,hint,{view.X+59,view.Y+27,view.Width-59,25},13.5f,Color(0xffacb9b8));
+        text(g,hint,{view.X+59,view.Y+27,view.Width-59,25},13.5f,Color(0xffb6b6b6));
         auto clip = g.Save();
         g.SetClip(pane.list,CombineModeIntersect);
         bool any = false;
@@ -1247,7 +1251,7 @@ void Window::drawSettings(Graphics& g) {
             float cy = r.Y+r.Height/2;
             float amount = hover(c.target);
             bool on = a==chooseEngine && i==options[pref::engine];
-            box(g,r,13,on ? Color(0xff253b35) : Color(0xff272c30),on ? mint : Color(0x17ffffff));
+            box(g,r,13,on ? Color(0xff363638) : Color(0xff2b2b2e),on ? emphasis : Color(0x17ffffff));
             if (amount>0) box(g,r,13,Color(BYTE(13*amount),255,255,255));
             if (a==chooseEngine) {
                 constexpr DWORD colors[]={0xfff3986b,0xff85baff,0xff64d3cb,0xffc7a8fc,0xff92d997,0xff92a7f6,0xffff946e,0xffc59bff};
@@ -1256,9 +1260,9 @@ void Window::drawSettings(Graphics& g) {
                 float mid = r.X+35;
                 circle(g,mid,cy,18,Color(39,accent.GetRed(),accent.GetGreen(),accent.GetBlue()));
                 text(g,name.substr(0,1),{mid-18,cy-18,36,36},18,accent,bold,StringAlignmentCenter);
-                text(g,name,{r.X+68,r.Y,r.Width-115,r.Height},16,on ? mint : light,bold);
+                text(g,name,{r.X+68,r.Y,r.Width-115,r.Height},16,on ? emphasis : light,bold);
                 if (on) {
-                    circle(g,r.GetRight()-28,cy,11,mint);
+                    circle(g,r.GetRight()-28,cy,11,emphasis);
                     symbol(L"\ue73e",{r.GetRight()-38,cy-10,20,20},12,focusColor);
                 } else {
                     Pen outline(Color(0x70ffffff),1.2f);
@@ -1268,7 +1272,7 @@ void Window::drawSettings(Graphics& g) {
             }
             auto key = pref::Key(i);
             if (key==pref::home && editing==homeField) {
-                box(g,{r.X+15,cy-18,r.Width-30,36},9,focusColor,mint);
+                box(g,{r.X+15,cy-18,r.Width-30,36},9,focusColor,emphasis);
                 continue;
             }
             auto& item = pref::info(key);
@@ -1289,14 +1293,14 @@ void Window::drawSettings(Graphics& g) {
                     float d = std::min(1.f,float(GetTickCount64()-pane.flip)/140);
                     t = std::lerp(1-t,t,d*(2-d));
                 }
-                auto channel = [t](float a,float b) { return BYTE(std::lerp(a,b,t)); };
-                box(g,{right-42,cy-11,42,22},11,Color(255,channel(85,159),channel(94,223),channel(99,195)));
-                circle(g,right-31+20*t,cy,7.8f,value ? Color(0xff183c32) : light);
+                auto channel = BYTE(std::lerp(93.f,float(accentGray),t));
+                box(g,{right-42,cy-11,42,22},11,Color(255,channel,channel,channel));
+                circle(g,right-31+20*t,cy,7.8f,value ? Color(0xff242424) : light);
             } else if (item.button()) {
                 symbol(danger ? L"\ue74d" : L"\ue76c",{right-24,cy-14,28,28},15,danger ? peach : muted);
             } else {
                 RectF choice{right-172,cy-17,172,34};
-                box(g,choice,9,Color(0xff202427),edge);
+                box(g,choice,9,Color(0xff232325),edge);
                 auto label = key==pref::limit && value>=12 ? std::to_wstring(value+1)+L" pages" : pref::choice(item.choices,value);
                 text(g,label,{choice.X+12,choice.Y,133,34},13.5f,light);
                 symbol(L"\ue70d",{right-31,cy-15,28,30},12,muted);
@@ -1308,7 +1312,7 @@ void Window::drawSettings(Graphics& g) {
             auto r = pane.list;
             float h = r.Height*r.Height/(r.Height+pane.maxScroll);
             float y = r.Y+(r.Height-h)*pane.scroll/pane.maxScroll;
-            box(g,{width-11,y,5,h},2.5f,Color(0x70c1d7d1));
+            box(g,{width-11,y,5,h},2.5f,Color(0x70cecece));
         }
     }
     g.Restore(contentState);
@@ -1320,12 +1324,12 @@ void Window::drawSettings(Graphics& g) {
         if (auto* c = control(pane.keyboard)) {
             auto r = c->box;
             r.Inflate(-1,-1);
-            box(g,r,9,Color(0u),mint);
+            box(g,r,9,Color(0u),emphasis);
         }
     }
     if (!message.empty()) {
         RectF note{left+(width-left-480)/2,height-59,480,42};
-        box(g,note,11,Color(0xff314840),Color(0x669fdfc3));
+        box(g,note,11,Color(0xff383838),neutral(0x66));
         text(g,message,{note.X+10,note.Y,460,42},13.5f,light,bold,StringAlignmentCenter);
     }
     g.Restore(state);
@@ -1334,8 +1338,8 @@ void Window::drawSettings(Graphics& g) {
 void Window::drawStore(Graphics& g) {
     auto state = g.Save();
     float x = hub.area.X, y = hub.area.Y, w = hub.area.Width, end = hub.area.GetBottom();
-    box(g,{x,y,35,35},10,Color(0x1d94e0c3),Color(0x2594e0c3));
-    glyph(g,addons,x+17,y+18,mint);
+    box(g,{x,y,35,35},10,neutral(0x1d),neutral(0x25));
+    glyph(g,addons,x+17,y+18,emphasis);
     text(g,L"Extensions",{x+45,y-3,w-266,40},24,light,bold);
     line(g,Color(0x23ffffff),x,y+88,x+w,y+88);
     int count = int(hub.matches.size());
@@ -1355,13 +1359,13 @@ void Window::drawStore(Graphics& g) {
         bool active = i>=0 && hub.extensions[i].enabled;
         bool selected = !hub.selectedId.empty() && (product ? hub.catalog[card.product].id==hub.selectedId :
                                                     hub.extensions[i].id==hub.selectedId);
-        auto accent = product ? Color(product->color) : mint;
+        auto accent = product ? Color(product->color) : emphasis;
         auto icon = product ? hub.catalog[card.product].icon : iconFor(hub.extensions[i].id);
         auto name = product ? product->name : hub.extensions[i].name.c_str();
         bool hover = (i>=0 && hot.index==i && (hot.action==toggleExtension || hot.action==removeExtension ||
                       hot.action==launchExtension)) || (product && hot.action==product->install);
-        box(g,r,14,hover ? Color(0xff303336) : Color(0xff292b2e),
-            selected ? mint : hover ? Color(0x59ffffff) : Color(0x1affffff));
+        box(g,r,14,hover ? Color(0xff333336) : Color(0xff292b2e),
+            selected ? emphasis : hover ? Color(0x59ffffff) : Color(0x1affffff));
         box(g,{r.X+16,r.Y+15,42,42},11,Color(31,accent.GetRed(),accent.GetGreen(),accent.GetBlue()));
         if (icon) bitmapIcon(g,icon,r.X+37,r.Y+36,29);
         else glyph(g,addons,r.X+37,r.Y+36,accent);
@@ -1392,8 +1396,8 @@ void Window::drawStore(Graphics& g) {
             bool on = hub.installedOnly==(a==installed);
             auto caption = a==explore ? std::wstring(L"Découvrir") :
                 L"Installées  ("+std::to_wstring(hub.extensions.size())+L")";
-            text(g,caption,r,14,on ? mint : hover ? light : muted,bold,StringAlignmentCenter);
-            if (on) line(g,mint,r.X+3,r.GetBottom(),r.GetRight()-3,r.GetBottom(),2.5f);
+            text(g,caption,r,14,on ? emphasis : hover ? light : muted,bold,StringAlignmentCenter);
+            if (on) line(g,emphasis,r.X+3,r.GetBottom(),r.GetRight()-3,r.GetBottom(),2.5f);
             break;
         }
         case installLocal:
@@ -1414,7 +1418,7 @@ void Window::drawStore(Graphics& g) {
                 float d = std::min(1.f,float(GetTickCount64()-pane.flip)/140);
                 t = std::lerp(1-t,t,d*(2-d));
             }
-            box(g,{cx-19,cy-10,38,20},10,enabled ? mint : Color(0xff74767a),hover ? light : Color(0u));
+            box(g,{cx-19,cy-10,38,20},10,enabled ? emphasis : Color(0xff74767a),hover ? light : Color(0u));
             circle(g,cx-9+18*t,cy,7,enabled ? focusColor : light);
             break;
         }
@@ -1427,14 +1431,14 @@ void Window::drawStore(Graphics& g) {
             break;
         }
         case launchExtension:
-            box(g,r,8,hover ? Color(0x389fdfc3) : Color(0x189fdfc3));
-            text(g,L"Ouvrir",r,13,mint,bold,StringAlignmentCenter);
+            box(g,r,8,hover ? neutral(0x38) : neutral(0x18));
+            text(g,L"Ouvrir",r,13,emphasis,bold,StringAlignmentCenter);
             break;
         case securePass:
             text(g,L"↗",{r.GetRight()-20,r.Y,20,20},14,hover ? light : faint);
             break;
         default:
-            box(g,r,9,hover ? Color(0xffb5f0d7) : mint);
+            box(g,r,9,hover ? Color(0xfffafafa) : emphasis);
             glyph(g,add,r.X+15,cy,focusColor);
             text(g,L"Ajouter",{r.X+29,r.Y,r.Width-30,r.Height},13,focusColor,bold);
             break;
@@ -1491,7 +1495,7 @@ void Window::drawHub(Graphics& g) {
                  L"Les sessions ouvertes restent dans Zen.");
         } else if (hub.origin.empty()) {
             note(hub.notice.empty() ? L"Choisis un profil ou un export pour voir les données disponibles." :
-                 hub.notice,y+161,hub.notice.empty() ? muted : mint);
+                 hub.notice,y+161,hub.notice.empty() ? muted : emphasis);
             if (hub.sources.empty()) note(L"Aucun profil détecté. Choisis un fichier ou un dossier.",y+214);
         } else {
             note(hub.origin,y+103,accent);
