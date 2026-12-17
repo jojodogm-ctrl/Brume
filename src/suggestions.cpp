@@ -13,6 +13,61 @@ std::wstring destination(const Page& page) {
     if (host.starts_with(L"www.")) host.erase(0,4);
     return host;
 }
+
+std::wstring words(std::wstring text) {
+    if (text.empty()) return {};
+    std::wstring decomposed(text.size()*3,L'\0');
+    int n = FoldStringW(MAP_COMPOSITE,text.data(),int(text.size()),decomposed.data(),int(decomposed.size()));
+    if (n>0) text.assign(decomposed.data(),n);
+    CharLowerBuffW(text.data(),DWORD(text.size()));
+    size_t end = 0;
+    for (auto c : text) {
+        if (c>=0x300 && c<=0x36f) continue;
+        if (IsCharAlphaNumericW(c)) text[end++] = c;
+        else if (end && text[end-1]!=L' ') text[end++] = L' ';
+    }
+    if (end && text[end-1]==L' ') --end;
+    text.resize(end);
+    return text;
+}
+
+bool nearPrefix(std::wstring_view word,std::wstring_view input) {
+    if (input.size()<4 || input.size()>40 || word.size()+1<input.size() || word.front()!=input.front()) return false;
+    size_t i = 0;
+    while (i<word.size() && i<input.size() && word[i]==input[i]) ++i;
+    if (i==input.size()) return true;
+    word.remove_prefix(i);
+    input.remove_prefix(i);
+    return word.starts_with(input.substr(1)) || (!word.empty() &&
+        (word.substr(1).starts_with(input) || word.substr(1).starts_with(input.substr(1)) ||
+         (word.size()>1 && input.size()>1 && word[0]==input[1] && word[1]==input[0] &&
+          word.substr(2).starts_with(input.substr(2)))));
+}
+
+int relevance(std::wstring_view host, std::wstring_view title, std::wstring_view fields,
+              std::wstring_view query) {
+    if (query.empty()) return 0;
+    if (host==query || title==query) return 100;
+    if (host.starts_with(query)) return 90;
+    if (title.starts_with(query)) return 83;
+    if (fields.find(query)!=fields.npos && query.size()>2) return 64;
+    int score = 75;
+    while (!query.empty()) {
+        auto term = query.substr(0,query.find(L' '));
+        auto rest = fields;
+        int best = 0;
+        while (!rest.empty()) {
+            auto word = rest.substr(0,rest.find(L' '));
+            if (word.starts_with(term)) { best = 75; break; }
+            if (nearPrefix(word,term)) best = 35;
+            rest.remove_prefix(std::min(rest.size(),word.size()+1));
+        }
+        if (!best) return 0;
+        score = std::min(score,best);
+        query.remove_prefix(std::min(query.size(),term.size()+1));
+    }
+    return score;
+}
 }
 
 Icon Window::suggestionIcon(const std::wstring& url) const {
@@ -33,62 +88,84 @@ Icon Window::suggestionIcon(const std::wstring& url) const {
 
 void Window::suggest(bool initial) {
     auto& menu = suggestions;
-    std::wstring input;
     if (initial) {
         menu.sources.clear();
+        menu.input.clear();
+        auto add = [&](Page page,int priority) {
+            auto host = page.url.empty() ? std::wstring{} : words(destination(page));
+            auto title = words(page.title);
+            auto url = page.url.substr(0,page.url.find_first_of(L"?#"));
+            auto slash = url.find(L'/',8);
+            auto fields = title+L" "+host;
+            if (slash!=url.npos) fields += L" "+words(url.substr(slash+1,256));
+            menu.sources.push_back({std::move(page),std::move(host),std::move(title),std::move(fields),priority});
+        };
         std::vector<Page> visits;
         if (options[pref::record]) {
-            for (auto& visit : library.search(false,{},0,200)) {
+            for (auto& visit : library.search(false,{},0,1500)) {
                 auto terms = searchTerms(visit.page.url);
-                if (!terms.empty()) menu.sources.push_back({{},std::move(terms)});
+                if (!terms.empty()) add({{},std::move(terms)},6);
                 else visits.push_back(std::move(visit.page));
             }
         }
-        menu.sources.insert(menu.sources.end(),prefs.pins.begin(),prefs.pins.end());
-        for (auto& bookmark : library.search(true,{},0,100)) menu.sources.push_back(std::move(bookmark.page));
-        menu.sources.insert(menu.sources.end(),{
+        for (auto& page : prefs.pins) add(page,8);
+        for (auto& bookmark : library.search(true,{},0,500)) add(std::move(bookmark.page),7);
+        for (auto& t : tabs)
+            if (isWebUrl(t->page.url) && searchTerms(t->page.url).empty()) add(t->page,4);
+        for (const auto& page : std::initializer_list<Page>{
             {L"https://www.youtube.com/",L"YouTube"},{L"https://music.youtube.com/",L"YouTube Music"},
             {L"https://www.google.com/",L"Google"},{L"https://github.com/",L"GitHub"},
             {L"https://fr.wikipedia.org/",L"Wikipédia"},{L"https://www.twitch.tv/",L"Twitch"},
-            {L"https://open.spotify.com/",L"Spotify"},{L"https://www.reddit.com/",L"Reddit"}
-        });
-        menu.sources.insert(menu.sources.end(),visits.begin(),visits.end());
+            {L"https://open.spotify.com/",L"Spotify"},{L"https://www.reddit.com/",L"Reddit"},
+            {L"https://www.deezer.com/",L"Deezer"},{L"https://www.tiktok.com/",L"TikTok"},
+            {L"https://mail.google.com/",L"Gmail"},{L"https://maps.google.com/",L"Google Maps"},
+            {L"https://www.instagram.com/",L"Instagram"},{L"https://www.netflix.com/",L"Netflix"}})
+            add(page,3);
+        for (auto& page : visits) add(std::move(page),2);
     } else {
-        input.resize(GetWindowTextLength(edit)+1);
-        input.resize(GetWindowText(edit,input.data(),int(input.size())));
+        menu.input.resize(GetWindowTextLength(edit)+1);
+        menu.input.resize(GetWindowText(edit,menu.input.data(),int(menu.input.size())));
     }
-
+    const auto& input = menu.input;
+    auto query = words(input);
     menu.rows.clear();
     menu.selected = menu.hover = menu.pressed = -1;
-    std::vector<const Page*> matches[3];
-    for (const auto& page : menu.sources) {
+    struct Match { const Suggestions::Source* source; int score; };
+    std::vector<Match> matches;
+    bool address = isWebUrl(input);
+    for (const auto& source : menu.sources) {
         if (input.empty()) {
-            matches[0].push_back(&page);
+            matches.push_back({&source,0});
             continue;
         }
-        auto name = destination(page);
-        auto prefix = [&](const std::wstring& text) {
-            return !_wcsnicmp(text.c_str(),input.c_str(),input.size());
-        };
-        if (!page.url.empty() && prefix(name)) matches[0].push_back(&page);
-        else if (prefix(page.title) || prefix(page.url)) matches[1].push_back(&page);
-        else if (StrStrIW(page.title.c_str(),input.c_str()) || StrStrIW(page.url.c_str(),input.c_str()))
-            matches[2].push_back(&page);
+        int score = address ? (!_wcsnicmp(source.page.url.c_str(),input.c_str(),input.size()) ? 100 : 0) :
+                              relevance(source.host,source.title,source.words,query);
+        if (!score) continue;
+        auto& url = source.page.url;
+        bool root = !url.empty() && url.find(L'/',8)==url.size()-1;
+        matches.push_back({&source,score+source.priority+(root && source.host.starts_with(query) ? 5 : 0)});
     }
-    for (const auto& group : matches) {
-        for (const auto* page : group) {
-            if (menu.rows.size()==3) break;
-            auto name = destination(*page);
-            if (name.empty()) continue;
-            if (std::none_of(menu.rows.begin(),menu.rows.end(),[&](const Page& row) {
-                    return !_wcsicmp(destination(row).c_str(),name.c_str());
-                })) menu.rows.push_back(*page);
-        }
+    if (!input.empty())
+        std::stable_sort(matches.begin(),matches.end(),[](auto a,auto b){return a.score>b.score;});
+    for (auto [source,score] : matches) {
+        auto& page = source->page;
+        if (std::none_of(menu.rows.begin(),menu.rows.end(),[&](const Page& row) {
+                if (row.url.empty()!=page.url.empty()) return false;
+                if (row.url.empty()) return !_wcsicmp(row.title.c_str(),page.title.c_str());
+                if (query.empty() || source->host.starts_with(query)) return destination(row)==destination(page);
+                return row.url==page.url || row.title==page.title;
+            })) menu.rows.push_back(page);
+        if (menu.rows.size()==3) break;
     }
-    if (!input.empty() && menu.rows.size()<3 && !isWebUrl(input) &&
+    if (!input.empty() && menu.rows.size()<3 && !address &&
         std::none_of(menu.rows.begin(),menu.rows.end(),[&](const Page& row) {
             return row.url.empty() && !_wcsicmp(row.title.c_str(),input.c_str());
         })) menu.rows.push_back({{},input});
+    showSuggestions();
+}
+
+void Window::showSuggestions() {
+    auto& menu = suggestions;
     if (menu.rows.empty()) {
         if (menu.hwnd) DestroyWindow(menu.hwnd);
         return;
@@ -143,8 +220,10 @@ void Window::chooseSuggestion(int index, bool complete) {
     if (index<0 || index>=int(suggestions.rows.size())) return;
     auto page = suggestions.rows[index];
     auto text = page.url.empty() ? page.title : page.url;
+    suggestions.completing = true;
     SetWindowText(edit,text.c_str());
     SendMessage(edit,EM_SETSEL,text.size(),text.size());
+    suggestions.completing = false;
     if (!complete) submit();
 }
 
@@ -153,6 +232,7 @@ bool Window::suggestionKey(UINT key) {
     if (!menu.hwnd || GetKeyState(VK_CONTROL)<0 || GetKeyState(VK_MENU)<0) return false;
     int count = int(menu.rows.size());
     if (key==VK_UP || key==VK_DOWN) {
+        GetCursorPos(&menu.keyboardPoint);
         int next = menu.selected+(key==VK_UP ? -1 : 1);
         menu.selected = next<0 ? count-1 : next%count;
         menu.hover = -1;
@@ -203,6 +283,13 @@ LRESULT CALLBACK Window::suggestionProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UIN
     case WM_MOUSEMOVE:
     case WM_MOUSELEAVE: {
         int index = msg==WM_MOUSELEAVE ? -1 : hit();
+        if (msg==WM_MOUSEMOVE && menu.selected>=0) {
+            POINT cursor{};
+            if (!GetCursorPos(&cursor) || (std::abs(cursor.x-menu.keyboardPoint.x)<=2 &&
+                std::abs(cursor.y-menu.keyboardPoint.y)<=2)) return 0;
+            menu.selected = -1;
+            InvalidateRect(hwnd,nullptr,FALSE);
+        }
         if (menu.hover!=index) {
             menu.hover = index;
             InvalidateRect(hwnd,nullptr,FALSE);
@@ -213,6 +300,7 @@ LRESULT CALLBACK Window::suggestionProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UIN
         return 0;
     }
     case WM_LBUTTONDOWN:
+        menu.selected = -1;
         menu.pressed = hit();
         SetCapture(hwnd);
         return 0;

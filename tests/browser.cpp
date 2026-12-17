@@ -683,6 +683,7 @@ public:
         library.remember({address(L"concert tickets",1),L"Results"},false);
         library.remember({address(L"concert dates"),L"Results"},false);
         library.remember({site.url(37),L"Local example"},true);
+        library.remember({site.url(39),L"Écouter les albums de jazz"},false);
         click({location});
         check(suggestions.hwnd && suggestions.rows.size()==3 && suggestions.rows[0].title==L"concert dates" &&
               suggestions.rows[1].title==L"concert tickets","Show recent searches first");
@@ -692,10 +693,20 @@ public:
         auto expected = pixels(urlBox,scale);
         check(r.left==expected.left && r.right==expected.right && r.top==expected.bottom+std::lround(4*scale) &&
               r.bottom-r.top==std::lround((3*urlBox.Height+8)*scale),"Compact popup aligned with the address bar");
+        auto hovered = MAKELPARAM(std::lround(24*scale),std::lround((4+2.5f*urlBox.Height)*scale));
+        SendMessage(suggestions.hwnd,WM_MOUSEMOVE,0,hovered);
         press(VK_DOWN);
+        SendMessage(suggestions.hwnd,WM_MOUSEMOVE,0,hovered);
+        check(suggestions.selected==0 && suggestions.hover<0,"Ignore synthetic mouse moves during keyboard selection");
         press(VK_DOWN);
         press(VK_TAB);
         check(input()==L"concert tickets" && editing==location,"Complete a recent search without submitting");
+        SetWindowText(edit,L"jazz ecou");
+        check(suggestions.rows[0].url==site.url(39),"Find history by partial words in any order without accents");
+        SetWindowText(edit,L"you mus");
+        check(suggestions.rows[0].url==L"https://music.youtube.com/","Rank a relevant multi-word site first");
+        SetWindowText(edit,L"youtbe");
+        check(suggestions.rows[0].url==L"https://www.youtube.com/","Tolerate a missing letter");
         SetWindowText(edit,L"");
         for (auto c : std::wstring_view(L"you")) SendMessage(edit,WM_CHAR,c,1);
         DWORD start=0,end=0;
@@ -742,7 +753,9 @@ public:
         library.remember({site.url(38),L"Another example"},true);
         key('L');
         SetWindowText(edit,L"another ex");
+        SendMessage(suggestions.hwnd,WM_MOUSEMOVE,0,MAKELPARAM(30,48));
         press(VK_DOWN);
+        SendMessage(suggestions.hwnd,WM_MOUSEMOVE,0,MAKELPARAM(30,48));
         press(VK_RETURN);
         wait(38);
         check(editing==none && !suggestions.hwnd,"Navigate with the keyboard");

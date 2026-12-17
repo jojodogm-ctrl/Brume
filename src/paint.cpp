@@ -1096,7 +1096,7 @@ void Window::drawSuggestions(Graphics& g) {
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     float w = urlBox.Width, h = urlBox.Height;
     float detail = w>=320 ? std::min(w*.37f,220.f) : 0;
-    int active = suggestions.hover<0 ? suggestions.selected : suggestions.hover;
+    int active = suggestions.selected>=0 ? suggestions.selected : suggestions.hover;
     for (int i=0; i<int(suggestions.rows.size()); ++i) {
         const auto& page = suggestions.rows[i];
         float top = 4+i*h, mid = top+h/2;

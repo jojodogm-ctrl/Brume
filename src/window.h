@@ -104,7 +104,15 @@ protected:
     Action editing = Action::none;
     struct Suggestions {
         HWND hwnd = nullptr;
-        std::vector<Page> sources, rows;
+        struct Source {
+            Page page;
+            std::wstring host, title, words;
+            int priority;
+        };
+        std::vector<Source> sources;
+        std::vector<Page> rows;
+        std::wstring input;
+        POINT keyboardPoint{};
         int hover = -1, selected = -1, pressed = -1;
         bool completing = false;
     } suggestions;
@@ -351,6 +359,7 @@ private:
     void resetFont(float factor);
     void positionField();
     void suggest(bool initial);
+    void showSuggestions();
     void completeHost();
     void positionSuggestions();
     void closeSuggestions();
