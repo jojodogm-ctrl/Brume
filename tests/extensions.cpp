@@ -20,16 +20,19 @@ void success(HRESULT hr, const char* operation) {
     throw std::runtime_error(operation);
 }
 
-void pump(const std::function<bool()>& ready) {
-    auto deadline = GetTickCount64() + 15000;
+void pump(const char* operation, const std::function<bool()>& ready) {
+    auto start = GetTickCount64();
     while (!ready()) {
-        check(GetTickCount64() < deadline, "WebView2 timed out");
+        if (GetTickCount64()-start>=15000)
+            throw std::runtime_error(std::string("WebView2 timed out during ")+operation);
         MSG message;
         if (PeekMessage(&message, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&message);
             DispatchMessage(&message);
         } else MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
+    auto elapsed = GetTickCount64()-start;
+    if (elapsed>=2000) std::printf("%s took %llu ms\n",operation,elapsed);
 }
 
 template<class T>
@@ -49,7 +52,7 @@ struct Result {
         };
     }
     T wait(const char* operation, bool fail = false) {
-        pump([&] { return state->done; });
+        pump(operation,[&] { return state->done; });
         if (fail) check(FAILED(state->hr), "Expected extension request to fail");
         else success(state->hr, operation);
         return std::move(state->value);
@@ -96,7 +99,7 @@ struct Runtime {
         web.Reset();
         success(controller->Close(), "Close controller");
         controller.Reset();
-        pump([&] { return WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0; });
+        pump("Browser shutdown",[&] { return WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0; });
     }
 
     std::vector<Extension> added(std::vector<Extension> items) const {
@@ -144,7 +147,7 @@ struct Runtime {
         auto deadline = GetTickCount64()+20000;
         auto actual = pageState();
         while (filtered && actual==L"[true,true,false]" && GetTickCount64()<deadline) {
-            pump([next=GetTickCount64()+500] { return GetTickCount64()>=next; });
+            pump("Filter startup",[next=GetTickCount64()+500] { return GetTickCount64()>=next; });
             actual = pageState();
         }
         std::wstring expected = filtered ? L"[true,false," : L"[true,true,";
