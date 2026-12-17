@@ -8,7 +8,7 @@ using namespace brume::updates;
 
 int main(int argc, char** argv) {
     auto directory = std::filesystem::temp_directory_path()/("Brume-update-"+std::to_string(GetCurrentProcessId()));
-    assert(std::filesystem::create_directory(directory));
+    if (!std::filesystem::create_directory(directory)) return 1;
     std::string json = R"({
         "tag_name":"v1.10.2","draft":false,"prerelease":false,
         "assets":[{"name":"Brume-Setup-x64.exe","state":"uploaded","size":3,
@@ -39,21 +39,50 @@ int main(int argc, char** argv) {
     assert(!verified(package));
     std::ofstream(package.file)<<"abc";
     assert(verified(package));
+    auto alias = directory/"alias";
+    std::filesystem::create_hard_link(package.file,alias);
+    assert(!verified(package) && !verified({*release,alias}));
+    std::filesystem::remove(alias);
+    assert(verified(package));
+    if (CreateSymbolicLinkW(alias.c_str(),package.file.c_str(),SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        assert(!verified({*release,alias}));
+        std::filesystem::remove(alias);
+    } else std::cout<<"File symlink test skipped (Windows error "<<GetLastError()<<")\n";
+    auto cache = directory/"cache";
+    if (!std::filesystem::create_directory(cache)) return 1;
+    std::filesystem::copy_file(package.file,cache/"fixture");
+    if (CreateSymbolicLinkW(alias.c_str(),cache.c_str(),
+                            SYMBOLIC_LINK_FLAG_DIRECTORY|SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        assert(!verified({*release,alias/"fixture"}));
+        std::filesystem::remove(alias);
+    } else std::cout<<"Directory symlink test skipped (Windows error "<<GetLastError()<<")\n";
+    std::filesystem::remove(cache/"fixture");
+    std::filesystem::remove(cache);
+    assert(verified(package));
     std::ofstream(package.file)<<"abd";
     assert(!verified(package));
     std::ofstream(package.file)<<"abcd";
     assert(!verified(package));
     std::filesystem::remove(package.file);
     if (argc==2 && std::string_view(argv[1])=="--online") {
+        auto legacy = directory/"Brume-Setup-x64.part";
+        std::ofstream(legacy)<<"partial";
         auto result = check(directory).get();
         assert(!result.release.version.empty());
         std::cout<<"GitHub stable version "<<result.release.version<<"\n";
         if (result.release.size) {
             assert(verified(result));
+            auto stamp = std::filesystem::last_write_time(result.file);
+            auto cached = check(directory).get();
+            assert(verified(cached) && result.file==cached.file && std::filesystem::last_write_time(result.file)==stamp);
             std::cout<<"Verified release asset "<<result.release.size<<" bytes\n";
             std::filesystem::remove(result.file);
         }
+        std::string retained;
+        std::ifstream(legacy)>>retained;
+        assert(retained=="partial");
+        std::filesystem::remove(legacy);
     }
-    std::filesystem::remove(directory);
+    if (!std::filesystem::remove(directory)) return 1;
     std::cout<<"Stable versions, asset origin, size and digest checks passed\n";
 }

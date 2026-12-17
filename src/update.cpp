@@ -6,7 +6,7 @@
 #include <yyjson.h>
 #include <array>
 #include <charconv>
-#include <fstream>
+#include <cstring>
 #include <memory>
 #include <thread>
 
@@ -17,6 +17,7 @@ using Internet = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
 using File = std::unique_ptr<void, decltype(&CloseHandle)>;
 constexpr auto assetName = "Brume-Setup-x64.exe";
 constexpr auto downloadPath = "/jojodogm-ctrl/Brume/releases/download/v";
+constexpr uint64_t maxPackageSize = 512*1024*1024;
 
 std::optional<Version> version(std::string_view text) {
     Version result{};
@@ -78,16 +79,34 @@ bool fetch(HINTERNET session, std::wstring host, std::wstring path, uint64_t lim
     return false;
 }
 
-File openVerified(const Package& package) {
-    File file(nullptr,CloseHandle);
-    HANDLE handle = CreateFileW(package.file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
-                                FILE_FLAG_SEQUENTIAL_SCAN|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
-    if (handle==INVALID_HANDLE_VALUE) return file;
-    file.reset(handle);
+File openFile(const std::filesystem::path& path,DWORD access,DWORD share,DWORD mode,DWORD flags) {
+    auto handle = CreateFileW(path.c_str(),access,share,nullptr,mode,flags|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    return File(handle==INVALID_HANDLE_VALUE ? nullptr : handle,CloseHandle);
+}
+
+File lockDirectory(const std::filesystem::path& path) {
+    if (!path.is_absolute()) return File(nullptr,CloseHandle);
+    auto directory = openFile(path,FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!directory || !GetFileInformationByHandle(directory.get(),&info) ||
+        !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) || (info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))
+        directory.reset();
+    return directory;
+}
+
+bool regularFile(HANDLE handle) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    return GetFileType(handle)==FILE_TYPE_DISK && GetFileInformationByHandle(handle,&info) &&
+           !(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) && info.nNumberOfLinks==1;
+}
+
+bool matches(HANDLE handle,const Release& release) {
     LARGE_INTEGER size{};
-    if (!GetFileSizeEx(handle,&size) || uint64_t(size.QuadPart)!=package.release.size) return File(nullptr,CloseHandle);
+    if (!release.size || release.size>maxPackageSize || !GetFileSizeEx(handle,&size) ||
+        uint64_t(size.QuadPart)!=release.size || !SetFilePointerEx(handle,{},nullptr,FILE_BEGIN)) return false;
     BCRYPT_HASH_HANDLE hash = nullptr;
-    if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE,&hash,nullptr,0,nullptr,0,0)<0) return File(nullptr,CloseHandle);
+    if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE,&hash,nullptr,0,nullptr,0,0)<0) return false;
     BYTE buffer[65536], digest[32];
     DWORD count = 0;
     bool ok = true;
@@ -97,40 +116,74 @@ File openVerified(const Package& package) {
     } while (ok && count);
     ok = ok && BCryptFinishHash(hash,digest,sizeof(digest),0)>=0;
     BCryptDestroyHash(hash);
-    if (!ok) return File(nullptr,CloseHandle);
+    if (!ok) return false;
     constexpr char hex[] = "0123456789abcdef";
     std::string actual;
     for (auto byte : digest) {
         actual += hex[byte>>4];
         actual += hex[byte&15];
     }
-    if (actual!=package.release.digest) file.reset();
+    return actual==release.digest;
+}
+
+File openVerified(const Package& package) {
+    auto file = openFile(package.file,GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN);
+    if (!file || !regularFile(file.get()) || !matches(file.get(),package.release)) file.reset();
     return file;
+}
+
+bool publish(HANDLE handle,const std::filesystem::path& path,bool replace) {
+    DWORD length = DWORD(path.native().size()*sizeof(wchar_t));
+    DWORD size = sizeof(FILE_RENAME_INFO)+length;
+    auto buffer = std::make_unique<BYTE[]>(size);
+    auto info = reinterpret_cast<FILE_RENAME_INFO*>(buffer.get());
+    info->ReplaceIfExists = replace;
+    info->FileNameLength = length;
+    std::memcpy(info->FileName,path.c_str(),length);
+    return SetFileInformationByHandle(handle,FileRenameInfo,info,size);
 }
 
 Package download(const std::filesystem::path& directory) {
     Internet session(WinHttpOpen(L"Brume/" BRUME_VERSION_W,WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                  nullptr,nullptr,0),WinHttpCloseHandle);
     if (!session) return {};
-    WinHttpSetTimeouts(session.get(),6000,8000,10000,30000);
+    if (!WinHttpSetTimeouts(session.get(),6000,8000,10000,30000)) return {};
     std::string json;
     if (!fetch(session.get(),L"api.github.com",L"/repos/jojodogm-ctrl/Brume/releases/latest",1024*1024,
                [&](const char* data,DWORD n) { json.append(data,n); return true; })) return {};
     auto release = parseRelease(json,BRUME_VERSION);
     if (!release) return {};
     if (!release->size) return {*release,{}};
-    std::filesystem::create_directories(directory);
+    if (!directory.is_absolute()) return {};
+    std::error_code ec;
+    std::filesystem::create_directories(directory,ec);
+    if (ec) return {};
+    auto folder = lockDirectory(directory);
+    if (!folder) return {};
     Package package{*release,directory/assetName};
-    if (verified(package)) return package;
-    auto temp = directory/"Brume-Setup-x64.part";
+    auto cached = openFile(package.file,GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN);
+    bool replace = bool(cached);
+    if (cached) {
+        if (!regularFile(cached.get())) return {};
+        if (matches(cached.get(),*release)) return package;
+        cached.reset();
+    } else if (GetLastError()!=ERROR_FILE_NOT_FOUND) return {};
+    uint64_t nonce = 0;
+    if (BCryptGenRandom(nullptr,reinterpret_cast<BYTE*>(&nonce),sizeof(nonce),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)
+        return {};
+    auto temp = directory/(L"Brume-"+std::to_wstring(nonce)+L".part");
+    auto output = openFile(temp,GENERIC_READ|GENERIC_WRITE|DELETE,0,CREATE_NEW,FILE_FLAG_SEQUENTIAL_SCAN);
+    if (!output) return {};
     auto path = downloadPath+release->version+"/"+assetName;
-    std::ofstream output(temp,std::ios::binary|std::ios::trunc);
-    bool ok = output && fetch(session.get(),L"github.com",std::wstring(path.begin(),path.end()),release->size,
-                              [&](const char* data,DWORD n) { return bool(output.write(data,n)); });
-    output.close();
-    if (ok && output && verified({*release,temp}) &&
-        MoveFileExW(temp.c_str(),package.file.c_str(),MOVEFILE_REPLACE_EXISTING)) return package;
-    std::filesystem::remove(temp);
+    bool ok = fetch(session.get(),L"github.com",std::wstring(path.begin(),path.end()),release->size,
+                    [&](const char* data,DWORD n) {
+                        DWORD written = 0;
+                        return WriteFile(output.get(),data,n,&written,nullptr) && written==n;
+                    });
+    if (ok && regularFile(output.get()) && matches(output.get(),*release) && publish(output.get(),package.file,replace))
+        return package;
+    FILE_DISPOSITION_INFO remove{TRUE};
+    SetFileInformationByHandle(output.get(),FileDispositionInfo,&remove,sizeof(remove));
     return {};
 }
 }
@@ -158,7 +211,7 @@ std::optional<Release> parseRelease(std::string_view json, std::string_view curr
             digest.size()!=71 || !digest.starts_with("sha256:") ||
             digest.find_first_not_of("0123456789abcdef",7)!=digest.npos) return {};
         release.size = yyjson_get_uint(size);
-        if (release.size==0 || release.size>512*1024*1024) return {};
+        if (release.size==0 || release.size>maxPackageSize) return {};
         release.digest = digest.substr(7);
     }
     if (!release.size) return {};
@@ -166,7 +219,8 @@ std::optional<Release> parseRelease(std::string_view json, std::string_view curr
 }
 
 bool verified(const Package& package) {
-    return bool(openVerified(package));
+    auto folder = lockDirectory(package.file.parent_path());
+    return folder && openVerified(package);
 }
 
 std::future<Package> check(const std::filesystem::path& directory) {
@@ -177,6 +231,10 @@ std::future<Package> check(const std::filesystem::path& directory) {
 }
 
 bool install(const Package& package) {
+    auto candidate = version(package.release.version), current = version(BRUME_VERSION);
+    if (!candidate || !current || *candidate<=*current || package.file.filename()!=assetName) return false;
+    auto folder = lockDirectory(package.file.parent_path());
+    if (!folder) return false;
     // Keep the verified file locked against writes and replacement until Windows opens it.
     auto locked = openVerified(package);
     if (!locked) return false;
