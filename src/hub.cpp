@@ -531,6 +531,16 @@ void Window::hubAction(Target target) {
             auto path = choose(window,a==pickFolder,a==pickFolder ? L"Choisir le dossier du profil" :
                                L"Choisir un fichier de favoris, un export Arc ou une base de navigation");
             if (a==pickFile && !_wcsicmp(path.extension().c_str(),L".csv")) return hubAction({accounts});
+            if (a==pickFolder && !path.empty()) {
+                auto profiles = findProfiles(path);
+                if (profiles.size()==1) return preview(std::move(profiles.front()));
+                if (!profiles.empty()) {
+                    hub.sources = std::move(profiles);
+                    hub.offset = 0;
+                    hub.notice = L"Plusieurs profils trouvés. Choisis celui à importer.";
+                    return redraw(true);
+                }
+            }
             if (!path.empty()) return preview({path.filename().wstring(),path});
         }
         if (a==category && i>=0 && i<3) {

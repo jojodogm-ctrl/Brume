@@ -681,16 +681,26 @@ Path environment(const wchar_t* name) {
 
 }
 
+std::vector<Source> findProfiles(const Path& root) {
+    std::vector<Source> result;
+    subfolders(root, [&](const Path& dir) {
+        auto name = dir.filename().wstring();
+        if (name == L"System Profile" || name == L"Guest Profile") return;
+        auto kind = detect(dir);
+        if (kind == SourceKind::chromium || kind == SourceKind::firefox)
+            result.push_back({std::move(name),dir,kind});
+    });
+    std::sort(result.begin(),result.end(),[](auto& a,auto& b) { return a.name < b.name; });
+    return result;
+}
+
 std::vector<Source> findSources() {
     std::vector<Source> result;
     auto profiles = [&](const wchar_t* browser, const Path& root, SourceKind kind) {
         if (detect(root) == kind) result.push_back({browser, root, kind});
-        subfolders(root, [&](const Path& dir) {
-            auto name = dir.filename().wstring();
-            if (name == L"System Profile" || name == L"Guest Profile") return;
-            if (detect(dir) == kind)
-                result.push_back({browser + wstring(L" · ") + name, dir, kind});
-        });
+        for (auto& profile : findProfiles(root))
+            if (profile.kind == kind)
+                result.push_back({browser + wstring(L" · ") + profile.name,profile.path,kind});
     };
     auto arc = [&](const Path& root) {
         if (file(root / L"StorableSidebar.json"))

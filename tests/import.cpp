@@ -285,6 +285,12 @@ int main() {
     chromium(local / L"Google/Chrome/User Data/Profile 2");
     chromeSession(local / L"BraveSoftware/Brave-Browser/User Data/Default");
     brave(local / L"BraveSoftware/Brave-Browser/User Data/Profile 2");
+    auto rootBrave = local / L"BraveSoftware/Brave-Browser/User Data";
+    write(rootBrave / L"Guest Profile/Bookmarks", "{}");
+    write(rootBrave / L"System Profile/Bookmarks", "{}");
+    auto profiles = findProfiles(rootBrave);
+    assert(profiles.size()==2 && profiles[0].name==L"Default" && profiles[1].name==L"Profile 2");
+    assert(readSource(profiles[0]).bookmarks.empty() && readSource(profiles[1]).bookmarks.size()==4);
     write(local / L"BraveSoftware/Brave-Browser-Beta/User Data/Default/Bookmarks.bak", "{}");
     write(local / L"BraveSoftware/Brave-Browser-Nightly/User Data/Default/AccountBookmarks", "{}");
     firefox(roaming / L"zen/Profiles/été");

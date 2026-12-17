@@ -36,6 +36,7 @@ struct ImportData {
 };
 
 std::vector<Source> findSources();
+std::vector<Source> findProfiles(const std::filesystem::path& folder);
 ImportData readSource(const Source& source);
 std::filesystem::path extensionIcon(const std::filesystem::path& folder);
 
