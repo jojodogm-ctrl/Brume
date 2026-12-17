@@ -1,0 +1,120 @@
+#include "browser.h"
+#include <wincrypt.h>
+#include <yyjson.h>
+
+namespace brume {
+namespace {
+std::wstring label(yyjson_val* state,const char* key) {
+    auto value = yyjson_obj_get(state,key);
+    if (!yyjson_is_str(value) || yyjson_get_len(value)>800) return {};
+    wchar_t text[320];
+    int n = MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,yyjson_get_str(value),int(yyjson_get_len(value)),text,320);
+    for (int i=0;i<n;++i) if (text[i]<32) text[i] = L' ';
+    return {text,size_t(n)};
+}
+
+int number(yyjson_val* state,const char* key,int limit) {
+    auto value = yyjson_obj_get(state,key);
+    auto n = yyjson_get_sint(value);
+    return yyjson_is_int(value) && n>=0 && n<=limit ? int(n) : -1;
+}
+
+Icon frame(std::wstring_view data) {
+    constexpr int width = 128, height = 72;
+    BYTE pixels[width*height*4];
+    DWORD length = sizeof(pixels);
+    if (data.size()!=sizeof(pixels)*4/3 ||
+        !CryptStringToBinaryW(data.data(),DWORD(data.size()),CRYPT_STRING_BASE64,pixels,&length,nullptr,nullptr) ||
+        length!=sizeof(pixels)) return {};
+    auto image = std::make_shared<Gdiplus::Bitmap>(width,height,PixelFormat32bppARGB);
+    Gdiplus::Rect area(0,0,width,height);
+    Gdiplus::BitmapData target{};
+    if (image->LockBits(&area,Gdiplus::ImageLockModeWrite,PixelFormat32bppARGB,&target)!=Gdiplus::Ok) return {};
+    for (int y=0;y<height;++y) {
+        auto* row = static_cast<BYTE*>(target.Scan0)+y*target.Stride;
+        auto* source = pixels+y*width*4;
+        for (int x=0;x<width*4;x+=4) {
+            row[x] = source[x+2];
+            row[x+1] = source[x+1];
+            row[x+2] = source[x];
+            row[x+3] = 255;
+        }
+    }
+    image->UnlockBits(&target);
+    return image;
+}
+}
+
+std::wstring mediaScript() {
+    auto resource = FindResource(nullptr,MAKEINTRESOURCE(3),RT_RCDATA);
+    auto bytes = static_cast<const char*>(LockResource(LoadResource(nullptr,resource)));
+    if (!bytes) return {};
+    return std::wstring(bytes,bytes+SizeofResource(nullptr,resource));
+}
+
+int Browser::playingTab() const {
+    int selected = -1;
+    for (int i=0;i<int(tabs.size());++i) {
+        const auto& media = tabs[i]->media;
+        if (!media.visible() || !tabs[i]->web) continue;
+        if (selected<0) selected = i;
+        else {
+            const auto& other = tabs[selected]->media;
+            if (bool(other.pausedAt)!=bool(media.pausedAt) ? !media.pausedAt : media.order>other.order)
+                selected = i;
+        }
+    }
+    return selected;
+}
+
+void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
+    auto& media = tab.media;
+    if (data.starts_with(L"frame:")) {
+        if (media.watching && media.visible()) {
+            if (auto picture = frame(data.substr(6))) {
+                media.preview = std::move(picture);
+                mediaChanged(tab,false);
+            }
+        }
+        return;
+    }
+    if (data==L"media:blocked") return notify(L"Reprends la lecture depuis la page");
+    if (data==L"media:end") {
+        media = {};
+        scheduleEco(tab);
+        return mediaChanged(tab,true);
+    }
+    if (data.size()>2048) return;
+    data.remove_prefix(6);
+    char json[8192];
+    int n = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,data.data(),int(data.size()),json,sizeof(json),nullptr,nullptr);
+    if (!n) return;
+    std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(yyjson_read(json,n,0),yyjson_doc_free);
+    if (!doc) return;
+    auto state = yyjson_doc_get_root(doc.get());
+    auto paused = yyjson_obj_get(state,"paused");
+    if (!yyjson_is_bool(paused) || (!media.order && yyjson_is_true(paused))) return;
+    auto title = label(state,"title"), artist = label(state,"artist");
+    bool changed = title!=media.title || artist!=media.artist;
+    bool transition = bool(media.pausedAt)!=yyjson_is_true(paused);
+    if (!media.order || (transition && !yyjson_is_true(paused))) {
+        media.order = ++mediaOrder;
+        media.dismissed = false;
+        changed = true;
+    }
+    if (changed) media.preview.reset();
+    if (transition) media.pausedAt = yyjson_is_true(paused) ? GetTickCount64() : 0;
+    media.title = std::move(title);
+    media.artist = std::move(artist);
+    int volume = number(state,"volume",100);
+    bool previous = yyjson_is_true(yyjson_obj_get(state,"previous"));
+    bool next = yyjson_is_true(yyjson_obj_get(state,"next"));
+    bool controls = previous!=media.previous || next!=media.next || (media.volume<0)!=(volume<0);
+    media.volume = volume;
+    media.previous = previous;
+    media.next = next;
+    media.progress = number(state,"progress",1000);
+    if (transition || changed) scheduleEco(tab);
+    mediaChanged(tab,transition || controls || changed);
+}
+}

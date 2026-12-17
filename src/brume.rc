@@ -1,6 +1,7 @@
 #include "brume-version.h"
 1 24 "brume.app.manifest"
 2 10 "alpine.bgra"
+3 10 "media.js"
 1 ICON "brume.ico"
 1 VERSIONINFO
 FILEVERSION BRUME_VERSION_RES

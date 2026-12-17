@@ -12,6 +12,16 @@ Press Ctrl+L to enter a web address or search. Ctrl+T opens a tab, Ctrl+W closes
 
 Use Ctrl+Shift+O for bookmarks, Ctrl+H for history and Ctrl+J for downloads. Drag a completed download to the desktop to copy it. Use **Importer mes données** to review bookmarks, history and open tabs from a supported profile before importing. Sign in to sites separately.
 
+## Background playback
+
+The mini player appears above the sidebar footer when a page plays media. Click the preview to return to its tab, drag the volume bar or use the mouse wheel, and use the center button to pause or resume. Skip buttons depend on the page's playback controls. The compact sidebar keeps the play button.
+
+The newest playing tab takes priority. Paused sessions stay accessible for up to ten minutes. Closing the card leaves playback running. When video frames are unavailable, the player can use cover art or the site icon. Protected content still requires support from the provider and WebView2.
+
+## Signing in with another site
+
+Allow user-initiated windows in the permissions settings. Brume keeps the originating tab alive while the sign-in tab is connected. The provider can return the result and close its window. Restrictions set by the provider, including opener isolation, still apply.
+
 ## Extensions and memory
 
 Open **Paramètres → Extensions** to review and install individual extensions. Some browser APIs and sign-in flows depend on WebView2. For SecurePass, select **Connectez-vous avec Bitdefender** to open the provider's sign-in page.

@@ -31,6 +31,17 @@ struct WindowRequest {
     ~WindowRequest() { if (wait) wait->Complete(); }
 };
 
+struct MediaSession {
+    std::wstring title, artist;
+    Icon preview;
+    ULONGLONG order = 0, pausedAt = 0;
+    int progress = -1, volume = -1, restoreVolume = 75;
+    bool previous = false, next = false, dismissed = false, watching = false;
+    bool visible() const { return order && !dismissed; }
+};
+
+std::wstring mediaScript();
+
 struct Tab {
     Page page;
     std::wstring pinUrl;
@@ -47,12 +58,13 @@ struct Tab {
     bool popup = false;
     std::shared_ptr<WindowRequest> request;
     int volume = 100;
+    MediaSession media;
     int scrollY = 0, lastTrimY = 0;
     bool restoreScroll = false;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
 
-    bool protectedPage() const { return audio || edited || keep || downloads > 0 || opener || children; }
+    bool protectedPage() const { return audio || edited || keep || downloads > 0 || opener || children || media.visible(); }
     bool live() const { return creating || controller; }
 };
 
@@ -95,6 +107,8 @@ protected:
     void startEngine(std::function<void(HRESULT,ICoreWebView2Environment*)> done);
     void recoverPage(Tab& source, bool browserExited);
     void retryPage();
+    int playingTab() const;
+    virtual void mediaChanged(Tab& tab, bool refresh) = 0;
     void resumeStarts();
     void scheduleEco(Tab& tab);
     void setEco(bool enabled);
@@ -150,6 +164,8 @@ private:
     void finishDownload(Download& item, unsigned long long view);
     void discard(Tab& tab);
     void unlinkPopup(Tab& tab);
+    void mediaMessage(Tab& tab, std::wstring_view data);
+    ULONGLONG mediaOrder = 0;
     void fail(Tab& tab);
     void suspend(Tab& tab);
     int viewportHeight() const;

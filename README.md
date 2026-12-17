@@ -1,6 +1,6 @@
 # Brume
 
-Brume is a Windows browser built with C++20, Win32 and Microsoft Edge WebView2. It has a French interface, a vertical tab strip, pinned sites and a catalog of optional extensions. Background tabs can release their WebView while keeping their place in the sidebar.
+Brume is a Windows browser built with C++20, Win32 and Microsoft Edge WebView2. It has a French interface, a vertical tab strip, pinned sites, a media player and a catalog of optional extensions. Background tabs can release their WebView while keeping their place in the sidebar.
 
 [User guide](GUIDE.md) · [Windows releases](https://github.com/jojodogm-ctrl/Brume/releases)
 
@@ -26,6 +26,8 @@ Brume checks this repository's latest stable release after startup and every six
 ## Tests
 
 The test harness uses temporary profiles and a local HTTP server. It exercises session restore, importers, controller lifetime, page loading, pinned tabs, extensions, downloads, keyboard shortcuts and window layout. Set `$env:BRUME_HTTPS_TEST = '1'` to include live website checks. These tests do not sign into personal accounts.
+
+The sign-in test uses two origins to exercise popup redirection, return messages, cancellation, background tabs and opener isolation. The media test uses an in-memory video stream to check previews, pause, resume, volume and track changes without a subscription or external account.
 
 The optional `-BenchmarkMsn` switch runs a separate online memory benchmark. Test output, native dependencies, browser profiles and build products stay outside the source tree tracked by Git.
 

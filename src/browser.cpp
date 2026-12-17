@@ -428,6 +428,7 @@ void Browser::discard(Tab& t) {
     }
     t.popup = false;
     t.request.reset();
+    t.media = {};
     if (&t==&current()) KillTimer(window,ecoTimer);
     t.nextTrim = 0;
     if (trimming && trimming==t.view) finishTrim();
@@ -518,6 +519,10 @@ void Browser::maintain(bool release) {
     std::vector<Tab*> candidates;
     for (auto& t : tabs) {
         if (!t->live()) continue;
+        if (t->media.visible() && t->media.pausedAt && now-t->media.pausedAt>=600000) {
+            t->media.dismissed = true;
+            redraw();
+        }
         ++count;
         if (!t->hiddenAt) continue;
         if (t->protectedPage()) {
@@ -755,6 +760,7 @@ void Browser::attach(Tab& tab) {
             }
             t->page.url = url;
             if (fresh) {
+                t->media = {};
                 t->icon.reset();
                 t->page.title = hostName(url);
                 t->edited = false;
@@ -915,7 +921,7 @@ void Browser::attach(Tab& tab) {
             } else if (FAILED(t->web->Navigate(t->page.url.c_str()))) fail(*t);
         }
     };
-    auto registration = web->AddScriptToExecuteOnDocumentCreated(
+    static const std::wstring init = mediaScript() +
         LR"JS((() => {
             if (window !== window.top) return;
             const paint = new PerformanceObserver(entries => {
@@ -942,7 +948,9 @@ void Browser::attach(Tab& tab) {
             window.addEventListener('scrollend', () => {
                 window.chrome.webview.postMessage('scroll:' + Math.round(window.scrollY));
             }, { passive: true });
-        })())JS", HANDLER(ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,navigate));
+        })())JS";
+    auto registration = web->AddScriptToExecuteOnDocumentCreated(init.c_str(),
+        HANDLER(ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,navigate));
     if (FAILED(registration)) navigate(registration, nullptr);
     web->add_WebMessageReceived(HANDLER(ICoreWebView2WebMessageReceivedEventHandler,
         [this, activeView](auto*, auto* args) {
@@ -953,7 +961,9 @@ void Browser::attach(Tab& tab) {
                 raw = nullptr;
                 args->get_Source(&raw);
                 if (take(raw) != t->page.url) return;
-                if (data == L"paint" && t->navigation && t->loading) {
+                if (data.starts_with(L"media:") || data.starts_with(L"frame:")) {
+                    mediaMessage(*t,data);
+                } else if (data == L"paint" && t->navigation && t->loading) {
                     reveal(*t);
                 } else if (data == L"activity") {
                     if (prefs.eco) scheduleEco(*t);
@@ -977,6 +987,7 @@ void Browser::attach(Tab& tab) {
                     BOOL playing = false;
                     audio->get_IsDocumentPlayingAudio(&playing);
                     t->audio = playing;
+                    t->web->PostWebMessageAsString(playing ? L"brume:media:audible" : L"brume:media:silent");
                     scheduleEco(*t);
                     if (playing && t->sleeping) resume(*t);
                     redraw();

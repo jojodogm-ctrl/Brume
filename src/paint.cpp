@@ -621,6 +621,62 @@ void Window::drawDropTargets(Graphics& g) {
     }
 }
 
+void Window::drawPlayer(Graphics& g) {
+    if (player<0 || player>=int(tabs.size())) return;
+    auto& t = *tabs[player];
+    auto& m = t.media;
+    auto r = mediaPanel;
+    auto over = [&](Action a) { return hot==Target{a,int(t.view)}; };
+    bool compact = r.Height<50;
+    float x = r.X+r.Width/2, y = compact ? r.Y+r.Height/2 : r.Y+75;
+    auto triangle = [&](float cx,float cy,float direction,Color color) {
+        PointF points[] = {{cx-4*direction,cy-6},{cx+6*direction,cy},{cx-4*direction,cy+6}};
+        SolidBrush brush(color);
+        g.FillPolygon(&brush,points,3);
+    };
+    box(g,r,12,Color(0xe0313234),Color(0x24ffffff));
+    circle(g,x,y,over(mediaToggle) ? 16.5f : 15.5f,m.pausedAt ? peach : mint);
+    if (m.pausedAt) triangle(x+1,y,1,focusColor);
+    else for (float dx : {-3.f,3.f}) box(g,{x+dx-1.6f,y-5.5f,3.2f,11},1,focusColor);
+    if (compact) return;
+
+    RectF preview{r.X+9,r.Y+9,60,35};
+    box(g,preview,6,Color(0xff202123));
+    if (m.preview) {
+        GraphicsPath clip;
+        rounded(clip,preview,6);
+        auto state = g.Save();
+        g.SetClip(&clip,CombineModeIntersect);
+        g.DrawImage(m.preview.get(),preview);
+        g.Restore(state);
+    } else siteIcon(g,t.page,t.icon,preview.X+30,preview.Y+17.5f,20);
+    text(g,m.title.empty() ? t.page.title : m.title,{r.X+77,r.Y+7,r.Width-103,19},12.5f,
+         over(mediaOpen) ? mint : light,bold);
+    text(g,m.artist.empty() ? hostName(t.page.url) : m.artist,{r.X+77,r.Y+26,r.Width-87,18},11.4f,faint);
+    glyph(g,closeTab,r.GetRight()-14,r.Y+15,over(mediaDismiss) ? light : faint);
+    float span = r.Width-24;
+    box(g,{r.X+12,r.Y+51,span,2.5f},1.25f,edge);
+    if (m.progress>0) box(g,{r.X+12,r.Y+51,span*m.progress/1000.f,2.5f},1.25f,mint);
+    for (float direction : {-1.f,1.f}) {
+        float cx = x+direction*50;
+        bool enabled = direction>0 ? m.next : m.previous;
+        bool hover = over(direction>0 ? mediaNext : mediaPrevious);
+        if (hover) circle(g,cx,y,15,highlight);
+        Color ink = !enabled ? Color(0x45ffffff) : hover ? mint : light;
+        triangle(cx-2*direction,y,direction,ink);
+        line(g,ink,cx+5*direction,y-5,cx+5*direction,y+5,2);
+    }
+    if (m.volume<0) return;
+    float baseline = r.Y+106, left = r.X+32, length = r.Width-74;
+    text(g,m.volume ? L"\ue767" : L"\ue74f",{r.X+4,baseline-12,26,24},13,over(mediaMute) ? mint : muted,
+         L"Segoe Fluent Icons",StringAlignmentCenter);
+    float filled = length*m.volume/100;
+    box(g,{left,baseline-1.7f,length,3.4f},1.7f,Color(0x36ffffff));
+    if (filled>0) box(g,{left,baseline-1.7f,filled,3.4f},1.7f,mint);
+    circle(g,left+filled,baseline,over(mediaVolume) ? 5.f : 3.8f,light);
+    text(g,std::to_wstring(m.volume)+L"%",{r.GetRight()-38,baseline-11,31,22},10.8f,muted,body,StringAlignmentFar);
+}
+
 void Window::draw(Graphics& g) {
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
@@ -676,9 +732,10 @@ void Window::draw(Graphics& g) {
     for (auto& c : controls) {
         auto [a,i] = c.target;
         auto r = c.box;
+        if (a>=mediaOpen && a<=mediaVolume) continue;
         if (a==tab || a==closeTab) {
             r = tabBounds(c);
-            if (r.GetBottom()>height-38) continue;
+            if (r.GetBottom()>tabBottom) continue;
             if (dragging) r.Y += std::round(dragOffset(i)*scale)/scale;
         }
         if (dragging && a==barEntry) {
@@ -788,6 +845,7 @@ void Window::draw(Graphics& g) {
     };
     bar(pinsY,pinStep(),pinTop,pinRows,prefs.compact ? int(prefs.pins.size()) : int(prefs.pins.size()+2)/3);
     bar(tabsY,tabHeight,tabTop,tabRows,int(tabOrder.size()));
+    if (player>=0 && visible.IntersectsWith(mediaPanel)) drawPlayer(g);
     if (landed.action!=none) {
         if (auto* at = control(landed)) {
             float t = std::min(1.f,(GetTickCount64()-landedAt)/360.f);

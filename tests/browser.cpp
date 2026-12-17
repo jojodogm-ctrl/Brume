@@ -736,6 +736,79 @@ public:
         std::puts("Download history restore, missing files and clear passed");
     }
 
+    void checkMedia(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        prefs.limit = 1;
+        visit(site.url(85));
+        wait(85);
+        auto play = [&](Tab& source) {
+            scriptResult(source.web.Get(),LR"JS((() => {
+                const canvas = document.createElement('canvas');
+                canvas.width = 320;
+                canvas.height = 180;
+                const c = canvas.getContext('2d');
+                const render = () => {
+                    c.fillStyle = '#294258';
+                    c.fillRect(0,0,320,180);
+                    c.fillStyle = '#ffc097';
+                    c.beginPath();
+                    c.arc(160,84,38,0,2*Math.PI);
+                    c.fill();
+                };
+                const video = document.body.appendChild(document.createElement('video'));
+                video.muted = true;
+                video.srcObject = canvas.captureStream(10);
+                navigator.mediaSession.metadata = new MediaMetadata({title:'Afterglow', artist:'North Coast'});
+                navigator.mediaSession.setActionHandler('nexttrack',() => {
+                    navigator.mediaSession.metadata.title = 'Second track';
+                });
+                setInterval(render,150);
+                render();
+                video.play();
+            })())JS");
+            check(pump(7000,[&] { return source.media.title==L"Afterglow" && source.media.preview &&
+                                         has({mediaToggle,int(source.view)}); }),"Show the live preview and title");
+        };
+        auto& original = current();
+        int id = int(original.view);
+        play(original);
+        open({site.url(86),{}});
+        wait(86);
+        check(loaded()==2 && playingTab()==0,"Keep background media alive");
+        screenshot(1280,820,1,L".deps/player.png");
+        screenshot(955,598,1.25f,L".deps/player-small.png");
+        click({mediaVolume,id});
+        check(pump(2000,[&] {
+            return scriptResult(original.web.Get(),L"Math.round(document.querySelector('video').volume*100)")==L"50";
+        }),"Set volume on the background element");
+        click({mediaMute,id});
+        check(pump(3000,[&]{return original.media.volume==0;}),"Mute the player");
+        click({mediaToggle,id});
+        check(pump(3000,[&]{return original.media.pausedAt!=0;}),"Pause in the background");
+        maintain(true);
+        check(original.live() && has({mediaToggle,id}) && current().page.url==site.url(86),"Keep paused controls and focus");
+        click({mediaToggle,id});
+        check(pump(3000,[&]{return !original.media.pausedAt;}),"Resume in the background");
+        click({mediaNext,id});
+        check(pump(4000,[&]{return original.media.title==L"Second track";}),"Dispatch the next media session action");
+        play(current());
+        check(playingTab()==1,"Prefer the newest playing session");
+        close(prefs.active);
+        check(playingTab()==0 && has({mediaToggle,id}),"Return to the remaining media session");
+        key('B');
+        pump(350);
+        check(has({mediaToggle,id}) && !has({mediaOpen,id}),"Compact playback control");
+        key('B');
+        pump(350);
+        click({mediaDismiss,id});
+        check(!has({mediaToggle,id}) && !original.media.visible(),"Dismiss the card without leaving the tab");
+        visit(site.url(87));
+        wait(87);
+        check(playingTab()==-1 && !original.media.order,"Forget playback after navigation");
+        std::puts("Background playback, preview, skip, volume, focus and competing sessions passed");
+    }
+
     void checkSignIn(TestSite& site) {
         TestSite provider;
         prefs.limit = 1;
@@ -1585,6 +1658,9 @@ public:
                 wait(13);
                 check(current().view==original && scriptResult(current().web.Get(),
                       L"document.querySelector('video').volume")==L"0.5","Preserve the level on the live tab");
+                scriptResult(current().web.Get(),LR"(const clip=document.querySelector('video');
+                    clip.removeAttribute('src');clip.load())");
+                check(pump(3000,[&]{return !current().protectedPage();}),"Release the tab after playback stops");
                 prefs.limit = 1;
                 open({site.url(14),{}});
                 wait(14);
@@ -2217,6 +2293,13 @@ int run() {
         check(legacy.addToBar(old),"Restore legacy bookmark to bar");
         legacy.separatePins({old});
         check(!legacy.hiddenFromBar(old.url),"Migrate pins only once");
+    }
+    {
+        auto media = folder / "media";
+        check(std::filesystem::create_directory(media),"Media profile");
+        Harness app(media);
+        check(app.create(),"Create media window");
+        app.checkMedia(site);
     }
     {
         auto signin = folder / "signin";
