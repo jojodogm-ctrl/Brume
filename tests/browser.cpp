@@ -1098,6 +1098,13 @@ public:
         SendMessage(hwnd,WM_LBUTTONUP,0,MAKELPARAM(dest.x,dest.y));
         check(pump(1000,[&]{return !IsWindow(hwnd) && has({mediaToggle,id});}) &&
               current().view==active && !source.media.dismissed,"Drop the player back without switching tabs");
+        auto handle = center({mediaGrip,id});
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,handle);
+        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-120,HIWORD(handle)));
+        check(floating.active() && floating.moving,"Pull the resize handle sideways to detach");
+        ReleaseCapture();
+        check(pump(1000,[&]{return !floating.hwnd && has({mediaGrip,id});}),
+              "Cancel a detached drag cleanly after losing capture");
     }
 
     void checkPlayerMotion(int id, int initial) {
@@ -1335,6 +1342,14 @@ public:
         key('B');
         pump(350);
         check(has({mediaToggle,id}) && !has({mediaOpen,id}),"Compact playback control");
+        auto small = center({mediaToggle,id});
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,small);
+        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-160,200));
+        SendMessage(window,WM_LBUTTONUP,0,MAKELPARAM(-160,200));
+        check(floating.active() && floating.extent.Width==38 && floating.extent.Height==38 &&
+              !original.media.pausedAt,"Detach the compact button without toggling playback");
+        playerClick({mediaDismiss,id});
+        check(pump(800,[&]{return !floating.hwnd && has({mediaToggle,id});}),"Return to compact playback");
         key('B');
         pump(350);
         click({mediaDismiss,id});
@@ -1403,14 +1418,19 @@ public:
             original.web->PostWebMessageAsString(L"brume:media:silent");
             click({mediaToggle,int(original.view)});
             check(pump(3000,[&]{return playingTab()==0 && !original.media.pausedAt;}),"Resume the music service");
+            pullPlayer(int(original.view));
+            command({settings});
+            check(floating.active(),"Keep the detached controls in Settings");
             pageValue(L"stopMusic()");
             original.web->PostWebMessageAsString(L"brume:media:silent");
-            check(pump(3000,[&]{return playingTab()==-1;}),"Release an ended music session");
+            check(pump(3000,[&]{return playingTab()==-1 && !floating.hwnd;}),"Release an ended music session in Settings");
+            command({back});
         }
         std::puts("Spotify and Deezer media session playback and controls passed");
     }
 
     void checkSavedVolume(TestSite& site) {
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
         int saved = options.mediaVolume;
         check(std::abs(saved-67)<=1,"Remember the last media volume after restarting");
         visit(site.url(88));
@@ -1429,6 +1449,10 @@ public:
               "Keep later site adjustments independent of the saved preference");
         click({Action::mediaMute,int(current().view)});
         check(options.mediaVolume==0,"Persist an explicit mute");
+        pullPlayer(int(current().view));
+        auto playerWindow = floating.hwnd;
+        SendMessage(window,WM_CLOSE,0,0);
+        check(!IsWindow(playerWindow) && !floating.hwnd,"Close the independent player with Brume");
         std::puts("Volume smoothing and persistence passed");
     }
 
