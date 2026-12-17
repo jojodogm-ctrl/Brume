@@ -1023,6 +1023,83 @@ public:
         std::puts("Download history restore, missing files and clear passed");
     }
 
+    LPARAM playerPoint(Target target) {
+        for (auto& c : floating.controls) if (c.target==target) {
+            auto b = pixels(c.box,floating.factor);
+            return MAKELPARAM((b.left+b.right)/2,(b.top+b.bottom)/2);
+        }
+        throw std::runtime_error("Missing floating control");
+    }
+
+    void playerClick(Target target) {
+        auto point = playerPoint(target);
+        auto hwnd = floating.hwnd;
+        SendMessage(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        SendMessage(hwnd,WM_LBUTTONUP,0,point);
+    }
+
+    void pullPlayer(int id) {
+        using enum Action;
+        auto start = center({mediaOpen,id});
+        auto outside = MAKELPARAM(-220,260);
+        int height = HIWORD(center({mediaToggle,id}))-HIWORD(center({mediaGrip,id}));
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,start);
+        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,outside);
+        SendMessage(window,WM_LBUTTONUP,0,outside);
+        check(floating.active() && !floating.moving && !has({mediaOpen,id}) && IsWindowVisible(floating.hwnd) &&
+              !GetWindow(floating.hwnd,GW_OWNER) && GetCapture()!=window,"Detach one independent player by dragging its cover");
+        check(std::abs(int(HIWORD(playerPoint({mediaToggle,id})))-int(HIWORD(playerPoint({mediaGrip,id})))-height)<=1,
+              "Preserve the player layout");
+        RECT area{};
+        GetWindowRect(floating.hwnd,&area);
+        check(area.right-area.left==floating.size.cx && area.bottom-area.top==floating.size.cy &&
+              floating.size.cx>100 && floating.size.cy>100,"Show the floating player at its original size");
+    }
+
+    void checkFloatingPlayer(Tab& source,int id) {
+        using enum Action;
+        auto active = current().view;
+        pullPlayer(id);
+        auto size = floating.size;
+        auto hwnd = floating.hwnd;
+        RECT area{};
+        GetWindowRect(hwnd,&area);
+        auto dpi = GetDpiForWindow(hwnd);
+        auto larger = MulDiv(dpi,3,2);
+        SendMessage(hwnd,WM_DPICHANGED,MAKEWPARAM(larger,larger),LPARAM(&area));
+        check(pump(550,[&]{return std::abs(floating.size.cx-size.cx*1.5f)<=1 &&
+                                      std::abs(floating.size.cy-size.cy*1.5f)<=1;}),
+              "Preserve the logical footprint on a denser display");
+        SendMessage(hwnd,WM_DPICHANGED,MAKEWPARAM(dpi,dpi),LPARAM(&area));
+        check(pump(550,[&]{return floating.size.cx==size.cx && floating.size.cy==size.cy;}),
+              "Restore the original pixel dimensions on return");
+        SendMessage(window,WM_SIZE,SIZE_MINIMIZED,0);
+        playerClick({mediaToggle,id});
+        check(pump(3000,[&]{return source.media.pausedAt && floating.active();}),"Pause from the desktop while minimized");
+        playerClick({mediaToggle,id});
+        check(pump(3000,[&]{return !source.media.pausedAt;}),"Resume from the floating controls");
+        SendMessage(window,WM_SIZE,SIZE_RESTORED,0);
+        click({togglePane});
+        check(pump(600,[&]{return sidebar==0;}) && floating.active() && floating.size.cx==size.cx &&
+              floating.size.cy==size.cy,"Keep the detached size when hiding the sidebar");
+        playerClick({mediaDismiss,id});
+        check(pump(1000,[&]{return !floating.hwnd && has({mediaToggle,id}) && has({sidebarGrip});}) &&
+              !source.media.dismissed && !source.media.pausedAt,"Return to the hidden sidebar without stopping playback");
+        pullPlayer(id);
+        hwnd = floating.hwnd;
+        auto grip = playerPoint({mediaGrip,id});
+        SendMessage(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,grip);
+        POINT dest{375,310};
+        ClientToScreen(window,&dest);
+        auto move = dest;
+        ScreenToClient(hwnd,&move);
+        SendMessage(hwnd,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(move.x,move.y));
+        ScreenToClient(hwnd,&dest);
+        SendMessage(hwnd,WM_LBUTTONUP,0,MAKELPARAM(dest.x,dest.y));
+        check(pump(1000,[&]{return !IsWindow(hwnd) && has({mediaToggle,id});}) &&
+              current().view==active && !source.media.dismissed,"Drop the player back without switching tabs");
+    }
+
     void checkPlayerMotion(int id, int initial) {
         using enum Action;
         auto start = center({mediaGrip,id});
@@ -1155,6 +1232,7 @@ public:
         current().web->PostWebMessageAsString(L"brume:media:silent");
         pageValue(L"banner.pause(); banner.remove(); chime.remove(); navigator.mediaSession.metadata=null");
         std::puts("Decorative video, notification audio and unrelated media metadata ignored");
+        checkFloatingPlayer(original,id);
         checkPlayerMotion(id,130);
         screenshot(1280,820,1,L".deps/player.png");
         screenshot(955,598,1.25f,L".deps/player-small.png");
@@ -1516,6 +1594,14 @@ public:
               "Start at upcoming tracks and preserve earlier tracks and the playlist name");
         pump(360);
         screenshot(1280,820,1,L".deps/music.png");
+        pullPlayer(id);
+        POINT row{LOWORD(playerPoint({mediaQueue,id,2})),HIWORD(playerPoint({mediaQueue,id,2}))};
+        ClientToScreen(floating.hwnd,&row);
+        SendMessage(floating.hwnd,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(row.x,row.y));
+        check(music.media.queueTop==1,"Scroll the floating playlist independently");
+        SendMessage(floating.hwnd,WM_CLOSE,0,0);
+        check(pump(1000,[&]{return !floating.hwnd && has({mediaQueue,id,2});}) && music.media.queueTop==1,
+              "Keep the playlist position when docking from the window close button");
         open({site.url(90),{}});
         wait(90);
         auto stale = L"brume:media:queue:"+std::to_wstring(music.media.queueVersion)+L":2";

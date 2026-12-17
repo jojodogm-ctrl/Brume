@@ -185,7 +185,7 @@ if ($LASTEXITCODE) { throw 'lz4 compilation failed' }
 & "$bin\windres.exe" -I src -I .deps src/brume.rc -O coff -o .deps/brume.res
 if ($LASTEXITCODE) { throw 'Resource build failed' }
 $core = @('.deps/brume.res','.deps/lz4.o','.deps/yyjson.o')
-foreach ($unit in 'profile','processes','browser','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools','update','media','defaults','suggestions') {
+foreach ($unit in 'profile','processes','browser','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools','update','media','player','defaults','suggestions') {
     & $Compiler @flags -c "src/$unit.cpp" -o ".deps/$unit.o"
     if ($LASTEXITCODE) { throw "Failed to compile $unit" }
     $core += ".deps/$unit.o"

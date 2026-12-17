@@ -87,6 +87,7 @@ protected:
         BYTE opacity = 0;
         ULONGLONG start = 0;
 
+        bool render(float scale, SIZE dimensions, const std::function<void(Gdiplus::Graphics&)>& draw);
         void create(HWND owner, float scale, SIZE dimensions, const std::function<void(Gdiplus::Graphics&)>& draw);
         void present(POINT pt, BYTE alpha);
         void close();
@@ -95,6 +96,16 @@ protected:
         POINT grip{}, pointer{};
     } pill;
     Overlay tooltip;
+    struct FloatingPlayer : Overlay {
+        std::vector<Control> controls;
+        Gdiplus::SizeF extent;
+        Gdiplus::PointF grip;
+        POINT position{}, press{}, origin{};
+        Target hover;
+        float factor = 1, density = 1;
+        bool moving = false, drawPending = false;
+        bool active() const { return hwnd && !start; }
+    } floating;
     struct PageFade {
         HWND layer = nullptr;
         ULONGLONG start = 0;
@@ -202,6 +213,15 @@ private:
     } playerLayout;
     float tabBottom = 0;
     void layoutPlayer();
+    void invalidatePlayer();
+    float playerScale() const { return floating.active() ? floating.factor : scale; }
+    void playerWheel(float y, int delta);
+    void detachPlayer(POINT cursor);
+    void positionPlayer(POINT cursor, bool drop);
+    void paintFloatingPlayer();
+    void dockPlayer();
+    void closePlayer();
+    static LRESULT CALLBACK playerProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data);
     void drawPlayer(Gdiplus::Graphics& g);
     void paintPlayer(Gdiplus::Graphics& g);
     void mediaChanged(Tab& tab, bool refresh) override;

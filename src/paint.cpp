@@ -482,6 +482,7 @@ void softShadow(Graphics& g,RectF face) {
 }
 
 Window::~Window() {
+    closePlayer();
     siteLogos.clear();
     renderer.reset();
 }
@@ -677,9 +678,10 @@ void Window::drawPlayer(Graphics& g) {
         if (motion.previous) layer(g,*motion.previous,int(at.X),int(at.Y),motion.opacity);
         return;
     }
-    if (!animations || slideDuration || pressed.action==mediaGrip || pressed.action==sidebarGrip)
+    if (!animations || (!floating.active() && (slideDuration || pressed.action==mediaGrip || pressed.action==sidebarGrip)))
         return paintPlayer(g);
-    int w = std::lround(r.Width*scale), h = std::lround(r.Height*scale);
+    auto factor = playerScale();
+    int w = std::lround(r.Width*factor), h = std::lround(r.Height*factor);
     auto& frame = motion.frame;
     if (!frame || int(frame->GetWidth())!=w || int(frame->GetHeight())!=h)
         frame = std::make_shared<Bitmap>(w,h,PixelFormat32bppPARGB);
@@ -689,7 +691,7 @@ void Window::drawPlayer(Graphics& g) {
         card.Clear(Color(0u));
         card.SetSmoothingMode(SmoothingModeAntiAlias);
         card.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-        card.ScaleTransform(scale,scale);
+        card.ScaleTransform(factor,factor);
         card.TranslateTransform(-r.X,-r.Y);
         if (!motion.previous || motion.progress>0) paintPlayer(card);
         if (motion.previous) layer(card,*motion.previous,0,0,1-motion.progress);
@@ -702,7 +704,8 @@ void Window::paintPlayer(Graphics& g) {
     auto& t = *tabs[player];
     auto& m = t.media;
     auto r = mediaPanel;
-    auto over = [&](Action a) { return hot==Target{a,int(t.view)}; };
+    auto hoverTarget = floating.active() ? floating.hover : hot;
+    auto over = [&](Action a) { return hoverTarget==Target{a,int(t.view)}; };
     const auto& p = playerLayout;
     bool narrow = r.Height<50;
     float center = r.X+r.Width/2;
@@ -712,12 +715,18 @@ void Window::paintPlayer(Graphics& g) {
         SolidBrush brush(color);
         g.FillPolygon(&brush,points,3);
     };
-    box(g,r,13,Color(0xe1292a2d),Color(0x20ffffff));
+    box(g,r,13,Color(floating.active() ? 0xfa292a2d : 0xe1292a2d),Color(0x20ffffff));
     if (over(mediaToggle)) circle(g,x,y,16,Color(0x32ffffff));
     else if (!narrow) circle(g,x,y,15,Color(0x17ffffff));
     if (m.pausedAt) triangle(x+1,y,1,light);
     else for (float dx : {-3.f,3.f}) box(g,{x+dx-1.6f,y-5.5f,3.2f,11},1,light);
-    if (narrow) return;
+    if (narrow) {
+        if (floating.active() && floating.hover.action!=none) {
+            circle(g,r.GetRight()-8,8,7,focusColor);
+            glyph(g,closeTab,r.GetRight()-8,8,light);
+        }
+        return;
+    }
 
     if (m.loadingTrack() || ((m.queueUntil || m.moreUntil) && p.rows>0)) requestFrame(45);
     bool grip = over(mediaGrip) || pressed.action==mediaGrip;
@@ -799,7 +808,7 @@ void Window::paintPlayer(Graphics& g) {
         if (button) {
             auto area = button->box;
             bool overlay = area.Height<24;
-            bool hover = hot==button->target;
+            bool hover = hoverTarget==button->target;
             float w = overlay ? area.Width-4 : 42;
             RectF thumb{area.X+(overlay ? 2 : 5),area.Y+(overlay ? 2 : 6),w,overlay ? 15.f : 24.f};
             box(g,area,7,overlay ? Color(0xff292a2d) : hover ? highlight : Color(0x10ffffff));
@@ -876,7 +885,7 @@ void Window::paintPlayer(Graphics& g) {
                     float h = j==0 ? 11 : j>0 ? 7 : 5;
                     box(g,{r.X+18+4*j,center-h/2,2,h},1,fade(light,amount));
                 }
-            } else if (hot==row->target) {
+            } else if (hoverTarget==row->target) {
                 box(g,rect,7,fade(highlight,amount));
                 triangle(r.X+19,center,1,fade(light,amount));
             } else text(g,std::to_wstring(i+1),{r.X+4,center-15,28,30},i>=999 ? 9 : 11,
@@ -1085,7 +1094,7 @@ void Window::draw(Graphics& g) {
     };
     bar(pinsY,pinStep(),pinTop,pinRows,prefs.compact ? int(prefs.pins.size()) : int(prefs.pins.size()+2)/3);
     bar(tabsY,tabHeight,tabTop,tabRows,int(tabOrder.size()));
-    if ((player>=0 || playerMotion.previous) && visible.IntersectsWith(mediaPanel)) drawPlayer(g);
+    if (!floating.active() && (player>=0 || playerMotion.previous) && visible.IntersectsWith(mediaPanel)) drawPlayer(g);
     if (landed.action!=none) {
         if (auto* at = control(landed)) {
             float t = std::min(1.f,(GetTickCount64()-landedAt)/360.f);

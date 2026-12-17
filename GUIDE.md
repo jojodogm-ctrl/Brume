@@ -40,6 +40,8 @@ On YouTube, hovering over a thumbnail does not open the player. On YouTube Music
 
 The player holds its size while the queue refreshes. Scroll above the list to adjust the volume. Drag the top handle to reveal or hide controls and tracks gradually. Brume remembers the height when you release the handle. Double-click it to let the player shrink automatically when tabs need more room.
 
+Drag the cover or title outside Brume to place the player on another screen. You can also pull the top handle sideways. In icon mode, drag the play button. The floating player keeps its size and stays above other windows even when Brume is minimized. Move it by its top handle, cover or title. Drop it back inside Brume or close the floating window to return it to the sidebar without interrupting playback. This also restores a hidden sidebar.
+
 ## Signing in with another site
 
 Allow user-initiated windows in the permissions settings. Brume keeps the originating tab alive while the sign-in tab is connected. The provider can return the result and close its window. Restrictions set by the provider, including opener isolation, still apply.
