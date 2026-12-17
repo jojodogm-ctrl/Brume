@@ -90,10 +90,15 @@ void sessions() {
     options.mediaVolume=0;
     options.homepage=L"https://example.org/";
     options.destination=fs::absolute(dir/L"Téléchargements").wstring();
+    options.wallpaper=fs::absolute(dir/L"Été à la mer.mp4").wstring();
     assert(savePreferences(file,options));
     auto prefs = loadPreferences(file);
     assert(prefs.value==options.value && prefs.homepage==options.homepage && prefs.destination==options.destination);
     assert(prefs.sidebarWidth==315 && prefs.playerHeight==210 && prefs.mediaVolume==0);
+    assert(prefs.wallpaper==options.wallpaper);
+    fs::resize_file(file,fs::file_size(file)-fs::path(options.wallpaper).u8string().size()-1);
+    auto oldOptions = loadPreferences(file);
+    assert(oldOptions.wallpaper.empty() && oldOptions.mediaVolume==0 && oldOptions.destination==options.destination);
     options[pref::zoom]=800;
     options[pref::engine]=-1;
     assert(savePreferences(file,options));

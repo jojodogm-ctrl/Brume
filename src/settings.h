@@ -40,7 +40,7 @@ enum Key {
     autofill, autosave, clearAutofill, clearPasswords, vaults,
     eco, limit, showRam, discard, folder, systemFolder, askPath, showDownloads, clearDownloads,
     language, translation, spelling, motion, statusBar, tools, dialogs, accelerator, reset, sitePermissions,
-    autoUpdate, checkUpdate, defaultBrowser, googleSuggestions, hideSidebar, showImport, count
+    autoUpdate, checkUpdate, defaultBrowser, googleSuggestions, hideSidebar, showImport, wallpaper, count
 };
 
 struct Item {
@@ -66,12 +66,13 @@ inline constexpr Item items[] = {
     {bookmarksList,general,L"Favoris",L"Organise tes favoris et tes raccourcis.",nullptr},
     {engine,search,L"Moteur par défaut",L"Les adresses de sites s’ouvrent directement.",engines},
     {glass,appearance,L"Fond de la fenêtre",L"Choisis la transparence du cadre de Brume.",L"Opaque|Flouté|Transparent",1},
+    {wallpaper,appearance,L"Fond de l’accueil",L"Logo Brume · Choisir une image ou une vidéo MP4.",nullptr},
+    {landscape,appearance,L"Horloge et recherche",L"Afficher la date, l’heure et la recherche sur l’accueil."},
     {density,appearance,L"Taille de l’interface",L"Adapte le texte, les boutons et le volet.",L"90 %|100 %|115 %|130 %",1},
     {compact,appearance,L"Volet réduit",L"Afficher uniquement les icônes des onglets."},
     {hideSidebar,appearance,L"Masquer le volet",L"Utilise le bouton en haut à gauche pour le réafficher."},
     {bookmarks,appearance,L"Barre de favoris",L"Afficher les favoris sous la barre d’adresse.",L"",1},
     {showImport,appearance,L"Bouton d’importation",L"Afficher « Importer mes données » dans la barre de favoris.",L"",1},
-    {landscape,appearance,L"Paysage et horloge",L"Afficher la montagne et la recherche sur un nouvel onglet."},
     {scheme,appearance,L"Thème des sites",L"Couleur demandée aux sites compatibles.",L"Système|Clair|Sombre"},
     {tracking,privacy,L"Prévention du suivi",L"Le mode strict peut gêner le fonctionnement de certains sites.",L"Désactivée|Simple|Équilibrée|Stricte",2},
     {record,privacy,L"Enregistrer les visites",L"Ajouter les pages à l’historique de Brume. La session reste distincte.",L"",1},
@@ -154,7 +155,7 @@ inline constexpr const wchar_t* locales[] = {L"",L"fr-FR",L"en-US",L"de-DE",L"es
 
 struct Preferences {
     std::array<int,count> value{};
-    std::wstring homepage, destination;
+    std::wstring homepage, destination, wallpaper;
     int sidebarWidth = 0, playerHeight = 0, mediaVolume = -1;
     Preferences() { for (auto& item : items) value[item.key]=item.initial; }
     int& operator[](Key key) { return value[key]; }

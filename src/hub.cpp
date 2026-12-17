@@ -11,7 +11,7 @@ namespace brume {
 using enum Action;
 using Gdiplus::RectF;
 namespace {
-std::filesystem::path choose(HWND owner, bool directory, const wchar_t* name) {
+std::filesystem::path choose(HWND owner, bool directory, const wchar_t* name, const COMDLG_FILTERSPEC* filter = nullptr) {
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&dialog)))) return {};
@@ -22,7 +22,8 @@ std::filesystem::path choose(HWND owner, bool directory, const wchar_t* name) {
     if (!directory) {
         COMDLG_FILTERSPEC types[] = {{L"Favoris ou export Arc",L"*.htm;*.html;*.md"},
                                      {L"Fichiers de navigateur",L"*.*"}};
-        dialog->SetFileTypes(2,types);
+        if (filter) dialog->SetFileTypes(1,filter);
+        else dialog->SetFileTypes(2,types);
     }
     dialog->SetTitle(name);
     if (FAILED(dialog->Show(owner))) return {};
@@ -648,6 +649,37 @@ void Window::chooseFolder() {
     if (path.empty()) return;
     options.destination = path.wstring();
     setPreference(pref::folder,0);
+}
+
+void Window::setWallpaper(const std::wstring& path) {
+    wallpaper.update(window,{},false,false);
+    options.wallpaper = path;
+    saveOptions();
+    invalidate(page);
+}
+
+void Window::chooseWallpaper(Target target) {
+    auto* c = control(target);
+    if (!c) return;
+    auto list = CreatePopupMenu();
+    AppendMenu(list,MF_STRING | (options.wallpaper.empty() ? MF_CHECKED : 0),1,L"Fond Brume");
+    AppendMenu(list,MF_STRING,2,L"Choisir une image…");
+    AppendMenu(list,MF_STRING,3,L"Choisir une vidéo MP4…");
+    if (target.action==customize) {
+        AppendMenu(list,MF_SEPARATOR,0,nullptr);
+        AppendMenu(list,MF_STRING | (prefs.landscape ? MF_CHECKED : 0),4,L"Horloge et recherche");
+    }
+    auto r = pixels(c->box,scale);
+    POINT pt{r.right-LONG(236*scale),target.action==customize ? r.top-LONG(158*scale) : r.bottom};
+    ClientToScreen(window,&pt);
+    auto pick = showMenu(list,pt,target);
+    if (!pick || !ready) return;
+    if (pick==1) return setWallpaper({});
+    if (pick==4) return command({artwork});
+    COMDLG_FILTERSPEC images{L"Images",L"*.jpg;*.jpeg;*.png;*.bmp"};
+    COMDLG_FILTERSPEC videos{L"Vidéos MP4",L"*.mp4"};
+    auto file = choose(window,false,L"Choisir le fond de l’accueil",pick==3 ? &videos : &images);
+    if (!file.empty()) setWallpaper(file.wstring());
 }
 
 void Window::storeControls() {

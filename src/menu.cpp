@@ -25,6 +25,10 @@ constexpr UINT selectAll = 700, firstWebCommand = 1000;
 
 wchar_t iconForCommand(UINT id, Target context, std::wstring_view label) {
     using enum Action;
+    if (context.action==customize || context==Target{preference,pref::wallpaper}) {
+        constexpr wchar_t icons[] = {0,0xe80f,0xeb9f,0xe714,0xe823};
+        return id<std::size(icons) ? icons[id] : 0;
+    }
     switch (id) {
     case WM_COPY: return 0xe8c8;
     case WM_CUT: return 0xe8c6;
@@ -377,7 +381,8 @@ UINT Window::showMenu(HMENU list, POINT pt, Target target, const Icon& icon) {
     UINT pick = trackMenu(list,pt);
     shownMenu = previous;
     DestroyMenu(list);
-    if (!pick && (target.action==Action::menu || target.action==Action::glass || target.action==Action::memory)) {
+    if (!pick && (target.action==Action::menu || target.action==Action::glass || target.action==Action::memory ||
+                  target.action==Action::customize || target.action==Action::preference)) {
         // TrackPopupMenu can leave the dismissing click in the owner's queue.
         MSG next{};
         if (PeekMessage(&next,window,WM_MOUSEFIRST,WM_MOUSELAST,PM_NOREMOVE) && next.hwnd==window &&

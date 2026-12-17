@@ -333,6 +333,7 @@ void Window::settingsAction(Target target) {
     case pref::bookmarksList: return showHub(favorites);
     case pref::discard: return command({release});
     case pref::folder: return chooseFolder();
+    case pref::wallpaper: return chooseWallpaper(target);
     case pref::systemFolder: return setPreference(key,0);
     case pref::translation: case pref::spelling: case pref::vaults: {
         auto install = key==pref::translation ? installDeepL : key==pref::spelling ? installLanguage : installBitwarden;

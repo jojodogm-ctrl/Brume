@@ -163,20 +163,11 @@ if ($end -like '*default-manifest.o*') {
     $flags += '-specs=.deps/app.specs'
 }
 $libs = @("$sdk\Lib\$($kit.Name)\um\x64\winsqlite3.lib",'dist/WebView2Loader.dll','-lgdiplus','-lgdi32','-ldwmapi','-lcomctl32','-lole32',
-          '-ldwrite','-ld2d1','-lwindowscodecs','-lbcrypt','-lcrypt32','-luuid','-lshell32','-lshlwapi','-lnormaliz','-lws2_32','-lpsapi','-lwinhttp')
+          '-ldwrite','-ld2d1','-lwindowscodecs','-lmfuuid','-lbcrypt','-lcrypt32','-luuid','-lshell32','-lshlwapi','-lnormaliz','-lws2_32','-lpsapi','-lwinhttp')
 function Build-Binary([string]$target, [string[]]$sources) {
     & $Compiler @flags @sources @libs -o $target
     if ($LASTEXITCODE) { throw "Failed to build $target" }
 }
-Add-Type -AssemblyName System.Drawing
-$photo = [Drawing.Bitmap]::new((Resolve-Path src/alpine.png).Path)
-$rect = [Drawing.Rectangle]::new(0,0,$photo.Width,$photo.Height)
-$data = $photo.LockBits($rect,'ReadOnly','Format32bppPArgb')
-$bytes = New-Object byte[] ($data.Stride * $data.Height)
-[Runtime.InteropServices.Marshal]::Copy($data.Scan0,$bytes,0,$bytes.Length)
-[IO.File]::WriteAllBytes("$PSScriptRoot\.deps\alpine.bgra",$bytes)
-$photo.UnlockBits($data)
-$photo.Dispose()
 
 & "$bin\gcc.exe" -O2 -ffunction-sections -fdata-sections -c .deps/yyjson-0.13.0/src/yyjson.c -DYYJSON_DISABLE_WRITER=1 -DYYJSON_DISABLE_UTILS=1 -DYYJSON_DISABLE_FILE=1 -DYYJSON_READER_DEPTH_LIMIT=128 -o .deps/yyjson.o
 if ($LASTEXITCODE) { throw 'yyjson compilation failed' }
@@ -205,6 +196,12 @@ if ($Test) {
     Build-Binary '.deps/extensions-tests.exe' @('.deps/extensions.o','tests/extensions.cpp')
     & .\.deps\extensions-tests.exe
     if ($LASTEXITCODE) { throw 'Extension tests failed' }
+    if (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue) {
+        & ffmpeg.exe -nostdin -loglevel error -y -f lavfi -i 'color=c=red:s=320x180:r=24:d=0.5' -f lavfi -i 'sine=duration=0.5' `
+            -vf "drawbox=x=0:y=90:w=320:h=90:color=blue:t=fill,drawbox=x=128:y=0:w=64:h=180:color=white:t=fill:enable='gte(t,0.25)'" `
+            -codec:v libx264 -pix_fmt yuv420p -codec:a aac .deps/wallpaper-test.mp4
+        if ($LASTEXITCODE) { throw 'Could not create the video wallpaper test clip' }
+    }
     Build-Binary '.deps/browser-tests.exe' ($core + @('tests/metrics.cpp','tests/browser.cpp'))
     & .\.deps\browser-tests.exe
     if ($LASTEXITCODE) { throw 'Browser tests failed' }

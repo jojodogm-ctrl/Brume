@@ -231,13 +231,16 @@ wstring address(const wstring& input, int provider) {
 bool savePreferences(const std::filesystem::path& file,const pref::Preferences& prefs) {
     std::string data = "BrumePrefs/1";
     for (int v : prefs.value) data += " "+std::to_string(v);
-    for (auto line : {&prefs.homepage,&prefs.destination}) {
-        if (line->size()>32767 || std::any_of(line->begin(),line->end(),control)) return false;
-        auto encoded = utf8(*line);
-        if (encoded.empty() && !line->empty()) return false;
+    auto writeText = [&](const std::wstring& line) {
+        if (line.size()>32767 || std::any_of(line.begin(),line.end(),control)) return false;
+        auto encoded = utf8(line);
+        if (encoded.empty() && !line.empty()) return false;
         data += "\n"+encoded;
-    }
+        return true;
+    };
+    if (!writeText(prefs.homepage) || !writeText(prefs.destination)) return false;
     data += "\n"+std::to_string(prefs.sidebarWidth)+" "+std::to_string(prefs.playerHeight)+" "+std::to_string(prefs.mediaVolume);
+    if (!writeText(prefs.wallpaper)) return false;
     return replaceFile(file,data+"\n");
 }
 
@@ -259,15 +262,16 @@ pref::Preferences loadPreferences(const std::filesystem::path& file) {
         if (v<0 || item.button() || (item.toggle() ? v>1 : pref::choice(item.choices,v).empty()))
             result[item.key]=item.initial;
     }
-    for (auto text : {&result.homepage,&result.destination}) {
-        if (!std::getline(input,line)) return {};
-        if (line.empty()) continue;
+    auto readText = [&](std::wstring& text) {
+        if (!std::getline(input,line)) return false;
+        if (line.empty()) return true;
         int n = MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,line.data(),int(line.size()),nullptr,0);
-        if (!n || n>32767) return {};
-        text->resize(n);
-        MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,line.data(),int(line.size()),text->data(),n);
-        if (std::any_of(text->begin(),text->end(),control)) return {};
-    }
+        if (!n || n>32767) return false;
+        text.resize(n);
+        MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,line.data(),int(line.size()),text.data(),n);
+        return std::none_of(text.begin(),text.end(),control);
+    };
+    if (!readText(result.homepage) || !readText(result.destination)) return {};
     if (!isWebUrl(result.homepage)) result.homepage.clear();
     if (!std::filesystem::path(result.destination).is_absolute()) result.destination.clear();
     int width, height;
@@ -276,6 +280,9 @@ pref::Preferences loadPreferences(const std::filesystem::path& file) {
         if (height>=54 && height<=420) result.playerHeight = height;
         int volume;
         if (input>>volume && volume>=0 && volume<=100) result.mediaVolume = volume;
+        std::getline(input,line);
+        if (!readText(result.wallpaper) || !std::filesystem::path(result.wallpaper).is_absolute())
+            result.wallpaper.clear();
     }
     return result;
 }

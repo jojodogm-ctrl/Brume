@@ -8,6 +8,12 @@ The interface is in French. Open **Paramètres** from the three-dot menu to chan
 
 To use Brume as your default browser, open **Paramètres → Général → Navigateur par défaut** and choose Brume in Windows. The button also registers a portable copy. Windows can send HTTP and HTTPS links and local HTML files to a running instance. Local documents are excluded from session restore.
 
+## New tab background
+
+Use the pencil in the lower right of an empty tab or open **Paramètres → Apparence → Fond de l’accueil**. Choose a local PNG, JPEG, BMP or MP4. Brume saves the file location, so keep the original in place. Choose **Fond Brume** to restore the soft gray logo. **Horloge et recherche** toggles the clock and search box independently.
+
+MP4 backgrounds loop silently while the new tab is visible. Brume pauses them when you switch pages, open settings or minimize the window. Playback uses the video codecs available in Windows. With animations disabled, the first frame stays still.
+
 ## Tabs and bookmarks
 
 Pages fade in as their first content becomes available. When switching or closing tabs, Brume blends the previous view into the next page. The outgoing frame is held in memory only for the transition. Extension cards and import previews have their own loading placeholders. Turn off animations in Brume or Windows for instant transitions.

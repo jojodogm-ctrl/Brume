@@ -85,7 +85,7 @@ public:
             surface.GetPixel(2,h/2,&sample);
             bool glass = backdrop!=Backdrop::solid && panel!=Action::settings && panel!=Action::addons;
             check(glass ? sample.GetAlpha()<255 && sample.GetAlpha()>0 : sample.GetAlpha()==255,"Sidebar alpha");
-            surface.GetPixel(w-35,h-40,&sample);
+            surface.GetPixel(w-85,h/2,&sample);
             bool loading = !current().pageReady && !current().page.url.empty();
             if (loading && !current().failed && !current().slow && panel==Action::none) {
                 auto bounds = pixels(page,scale);
@@ -96,7 +96,7 @@ public:
                         check(pixel.GetValue()==0xff2c2c2c,"Keep the loading surface free of placeholder content");
                     }
             }
-            check((sample.GetAlpha()==255)==(panel!=Action::none || loading || prefs.landscape || backdrop==Backdrop::solid),
+            check((sample.GetAlpha()==255)==(panel!=Action::none || loading || wallpaper.frame() || backdrop==Backdrop::solid),
                   "Keep the loading page opaque and respect the home backdrop");
             Bitmap view(previewW ? previewW : w,previewH ? previewH : h,PixelFormat32bppPARGB);
             Graphics g(&view);
@@ -315,6 +315,66 @@ public:
         std::printf("%-23s %zu loaded, %u processes, %.1f MiB private resident, %.1f MiB total WS, %.1f MiB commit\n",
                     label,loaded(),m.processes,m.privateMiB,m.workingMiB,m.committedMiB);
         return m;
+    }
+
+    void checkWallpaper(TestSite& site) {
+        using enum Action;
+        check(has({customize}) && !has({search}) && !current().web,"Default home without an engine");
+        screenshot(1280,820,1,L".deps/home-logo.png");
+        auto picture = std::filesystem::absolute("src/alpine.png");
+        setWallpaper(picture.wstring());
+        check(pump(3000,[&]{return wallpaper.frame()!=nullptr;}),"Decode a local image");
+        check(loadPreferences(profileDirectory()/"preferences.dat").wallpaper==picture,"Persist the selected background");
+        command({artwork});
+        check(has({search}) && wallpaper.frame(),"Keep the clock independent from the image");
+        screenshot(1260,810,1.25f,L".deps/home-picture.png");
+        command({artwork});
+        setWallpaper((testDirectory()/"missing.png").wstring());
+        check(pump(3000,[&]{return options.wallpaper.empty();}) && !wallpaper.frame(),"Recover from a missing image");
+        auto broken = testDirectory()/"broken.mp4";
+        std::ofstream(broken) << "Not a movie";
+        setWallpaper(broken.wstring());
+        check(pump(5000,[&]{return options.wallpaper.empty();}) && !wallpaper.frame(),"Recover from a broken MP4");
+        auto movie = std::filesystem::absolute(".deps/wallpaper-test.mp4");
+        if (std::filesystem::exists(movie)) {
+            setWallpaper(movie.wstring());
+            check(pump(5000,[&]{return wallpaper.frame()!=nullptr;}),"Decode an MP4 without a web view");
+            check(wallpaper.frame()->GetWidth()==320 && wallpaper.frame()->GetHeight()==180,
+                  "Exclude codec padding from the displayed frame");
+            auto color = [&](int x,int y) {
+                Color pixel;
+                wallpaper.frame()->GetPixel(x,y,&pixel);
+                return pixel;
+            };
+            check(color(40,20).GetRed()>200 && color(40,160).GetBlue()>200,"Keep the video upright");
+            check(pump(2000,[&]{return color(160,20).GetGreen()>200;}) &&
+                  pump(2000,[&]{return color(160,20).GetGreen()<50;}),"Loop the wallpaper");
+            screenshot(1280,820,1,L".deps/home-video.png");
+            SendMessage(window,WM_SIZE,SIZE_MINIMIZED,0);
+            auto paused = wallpaper.frame();
+            pump(220);
+            check(paused==wallpaper.frame(),"Suspend the wallpaper while minimized");
+            SendMessage(window,WM_SIZE,SIZE_RESTORED,0);
+            check(pump(1500,[&]{return paused!=wallpaper.frame();}),"Resume on restore");
+            command({settings});
+            paused = wallpaper.frame();
+            pump(220);
+            check(paused==wallpaper.frame() && !current().web,"Pause in settings without starting WebView2");
+            click({leaveHub});
+            visit(site.url(3));
+            wait(3);
+            paused = wallpaper.frame();
+            pump(220);
+            check(paused==wallpaper.frame() && !has({customize}),"Suspend behind a web page");
+            key('W');
+            check(pump(1500,[&]{return paused!=wallpaper.frame();}),"Resume when home is visible");
+        }
+        menuPick = Action(1);
+        click({customize});
+        menuPick = none;
+        check(picked && !wallpaper.frame() && loadPreferences(profileDirectory()/"preferences.dat").wallpaper.empty(),
+              "Restore the built-in background");
+        std::puts("Home background and customization passed");
     }
 
     void run(TestSite& site) {
@@ -3548,6 +3608,13 @@ int run() {
         check(app.create(),"Reopen window");
         app.restoreSession(site);
         app.checkLibrary(folder);
+    }
+    {
+        auto home = folder / "home";
+        check(std::filesystem::create_directory(home),"Wallpaper profile");
+        Harness app(home);
+        check(app.create(),"Create home window");
+        app.checkWallpaper(site);
     }
     {
         auto icons = folder / "toolbar-icons";

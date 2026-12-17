@@ -3,6 +3,7 @@
 #include "browser.h"
 #include <commctrl.h>
 #include "extensions.h"
+#include "landscape.h"
 #include "update.h"
 #include <chrono>
 #include <future>
@@ -21,7 +22,7 @@ inline constexpr float densityScale[] = {.9f,1.f,1.15f,1.3f};
 inline constexpr wchar_t windowClass[] = L"Brume.MainWindow";
 enum class Action {
     none, collapse, togglePane, hideImport, back, forward, reload, location, bookmark, downloads, menu,
-    minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, search, go, installUpdate,
+    minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, customize, search, go, installUpdate,
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
     sidebarGrip, mediaGrip, mediaOpen, mediaPreview, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaSeek, mediaPlaylist, mediaQueue,
     previous, first, last, zoomIn, zoomOut, zoomReset,
@@ -72,12 +73,14 @@ protected:
     void recalculate();
     void previewSnap(POINT cursor);
     void updateBackdrop(bool force = true);
+    void setWallpaper(const std::wstring& path);
     virtual UINT trackMenu(HMENU list, POINT pt);
     virtual std::filesystem::path extensionsDirectory() const;
 
     std::vector<Control> controls;
     float width = 0, height = 0, scale = 1, sidebar = 0;
     Gdiplus::RectF page, urlBox, searchBox;
+    Wallpaper wallpaper;
     HWND edit = nullptr;
     struct Overlay {
         HWND hwnd = nullptr;
@@ -352,6 +355,7 @@ private:
     int settingValue(pref::Key key) const;
     void setPreference(pref::Key key, int value);
     void chooseFolder();
+    void chooseWallpaper(Target target);
     void sitePermissions();
     void openHomePage();
     void runPageTool(Action action);

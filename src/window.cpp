@@ -530,6 +530,7 @@ void Window::mediaVolumeAt(int x) {
 
 void Window::recalculate() {
     controls.clear();
+    wallpaper.update(window,options.wallpaper,!minimized && panel==none && current().page.url.empty(),animations);
     if (hub.waitAt && (panel==addons ? !hub.firstLoad && !hub.loading : !hub.reading.valid() && !hub.writing.valid())) {
         hub.skeleton = progressSince(hub.waitAt+115,145);
         hub.revealAt = animations ? GetTickCount64() : 0;
@@ -660,9 +661,12 @@ void Window::recalculate() {
     if (panel!=none) return hubControls();
     float sw = std::min(490.f, page.Width-66);
     searchBox = {page.X + (page.Width-sw)/2,page.Y + page.Height*.388f,sw,54};
-    if (current().page.url.empty() && prefs.landscape) {
-        addControl(search, searchBox);
-        addControl(go, {searchBox.GetRight()-47,searchBox.Y+7,40,40}, L"Rechercher");
+    if (current().page.url.empty()) {
+        addControl(customize,{page.GetRight()-54,page.GetBottom()-54,36,36},L"Personnaliser l’accueil");
+        if (prefs.landscape) {
+            addControl(search, searchBox);
+            addControl(go, {searchBox.GetRight()-47,searchBox.Y+7,40,40}, L"Rechercher");
+        }
     } else if (current().failed || current().slow) {
         addControl(retry, {page.X+page.Width/2-70,page.Y+page.Height/2+30,140,38}, L"Réessayer");
     }
@@ -1158,7 +1162,7 @@ void Window::setHot(Target target) {
     auto animate = [](Target t) {
         return t.action==pin || t.action==tab || t.action==add || t.action==barEntry ||
                t.action==extensionButton || t.index==-2 || t.action==collapse || t.action==togglePane || t.action==menu ||
-               t.action==glass || t.action==memory || t.action==back || t.action==forward ||
+               t.action==glass || t.action==memory || t.action==customize || t.action==back || t.action==forward ||
                t.action==reload || t.action==bookmark || t.action==downloads || t.action==installUpdate ||
                t.action==section || t.action==preference || t.action==chooseEngine || t.action==mediaSeek;
     };
@@ -1565,7 +1569,7 @@ void Window::popup(Target t, POINT pt) {
         }
         line();
         item(bookmarks, L"Barre de favoris\tCtrl+Maj+B", prefs.bookmarkBar);
-        item(artwork, L"Paysage et horloge", prefs.landscape);
+        item(artwork, L"Horloge et recherche", prefs.landscape);
     } else if (t.action == memory) {
         refreshMemory(true);
         AppendMenu(list, MF_STRING | MF_DISABLED, 0, (L"Brume · RAM privée\t"+memoryTotal).c_str());
@@ -1739,6 +1743,7 @@ void Window::command(Target t) {
     }
     case collapse: toggleSidebar(); break;
     case togglePane: togglePaneVisibility(); break;
+    case customize: return chooseWallpaper(t);
     case hideImport: setPreference(pref::showImport,0); break;
     case bookmarks:
         prefs.bookmarkBar = !prefs.bookmarkBar;
@@ -1929,6 +1934,21 @@ LRESULT CALLBACK Window::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     switch (msg) {
+    case wallpaperMessage: {
+        constexpr auto error = L"Fond indisponible. Choisis une image ou une vidéo MP4 compatible avec Windows.";
+        if (!ready || options.wallpaper.empty()) return 0;
+        if (wallpaper.unavailable()) {
+            setWallpaper({});
+            notify(error);
+        } else {
+            if (message==error) {
+                message.clear();
+                invalidate(urlBox);
+            }
+            if (!minimized && panel==none && current().page.url.empty()) invalidate(page);
+        }
+        return 0;
+    }
     case WM_COPYDATA: {
         auto* data = reinterpret_cast<const COPYDATASTRUCT*>(l);
         if (!ready || !data || data->dwData!=openLinkMessage || !data->lpData || !data->cbData ||
@@ -2040,7 +2060,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             if (w==SIZE_MINIMIZED) closeExtension();
             if (w==SIZE_MINIMIZED && editing==location) hideField();
             visibility(w == SIZE_MINIMIZED);
-            if (minimized) stopPageFade();
+            if (minimized) {
+                wallpaper.update(window,options.wallpaper,false,animations);
+                stopPageFade();
+            }
             if (w != SIZE_MINIMIZED) {
                 layout();
                 UpdateWindow(window);
@@ -2475,6 +2498,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_ENDSESSION: if (w) save(); break;
     case WM_DESTROY:
+        wallpaper.update(window,{},false,false);
         closePlayer();
         stopPageFade();
         hideTooltip();

@@ -1,6 +1,5 @@
 #include "window.h"
 #include "catalog.h"
-#include "landscape.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
@@ -435,12 +434,7 @@ void siteIcon(Graphics& g, const Page& page, const Icon& icon, float x, float y,
     g.Restore(state);
 }
 
-void home(Graphics& g, RectF page, RectF searchBox, bool hover, bool typing, bool send, int engine) {
-    auto state = g.Save();
-    GraphicsPath mask;
-    rounded(mask,page,pageRadius);
-    g.SetClip(&mask,CombineModeIntersect);
-    landscape(g,page);
+void homeClock(Graphics& g, RectF page, RectF searchBox, bool hover, bool typing, bool send, int engine) {
     float center = page.X + page.Width/2;
     float clockSize = std::clamp(page.Height*.13f,48.f,112.f);
     SYSTEMTIME now{};
@@ -455,21 +449,18 @@ void home(Graphics& g, RectF page, RectF searchBox, bool hover, bool typing, boo
         day += c;
         day += wchar_t(0x200a);
     }
-    text(g,day,{center-225,dateY-7,450,27},13,Color(0xfff8ebe4),bold,StringAlignmentCenter);
+    text(g,day,{center-225,dateY-7,450,27},13,light,bold,StringAlignmentCenter);
     auto clockRect = RectF{page.X,dateY+5,page.Width,clockSize*1.4f};
     text(g,time,clockRect,clockSize,Color(0xfffdfbfc),L"Segoe UI Light",StringAlignmentCenter);
     auto b = searchBox;
     box(g,{b.X,b.Y+4,b.Width,b.Height},26,Color(0x14101010));
     box(g,b,26,typing ? focusColor : hover ? Color(0xe0303030) : Color(0xba252525),
-        typing ? peach : Color(0x68ffffff));
+        typing ? light : Color(0x68ffffff));
     magnifier(g,b.X+25,b.Y+27,muted);
     if (!typing) text(g,L"Rechercher sur "+pref::choice(pref::engines,engine),{b.X+46,b.Y-1,b.Width-100,54},
                       15,Color(0xffededed));
-    circle(g,b.GetRight()-27,b.Y+27,18,send ? Color(0xffffd6b7) : Color(0xffffd9c4));
+    circle(g,b.GetRight()-27,b.Y+27,18,send ? light : muted);
     glyph(g,go,b.GetRight()-27,b.Y+27,Color(0xff282828));
-    g.Restore(state);
-    Pen rim(edge,1);
-    g.DrawPath(&rim,&mask);
 }
 
 void softShadow(Graphics& g,RectF face) {
@@ -933,8 +924,17 @@ void Window::draw(Graphics& g) {
     if (visible.IntersectsWith(page) && panel!=none) drawHub(g);
     if (visible.IntersectsWith(page) && panel==none && !active.pageReady) {
         if (active.page.url.empty()) {
-            if (prefs.landscape) home(g,page,searchBox,hot.action==search,editing==search,hot.action==go,options[pref::engine]);
-            else box(g,page,pageRadius,Color(0x1bffffff));
+            auto state = g.Save();
+            GraphicsPath mask;
+            rounded(mask,page,pageRadius);
+            g.SetClip(&mask,CombineModeIntersect);
+            SolidBrush tint(Color(0x10ffffff));
+            g.FillRectangle(&tint,page);
+            wallpaper.draw(g,page,prefs.landscape);
+            if (prefs.landscape) homeClock(g,page,searchBox,hot.action==search,editing==search,hot.action==go,options[pref::engine]);
+            g.Restore(state);
+            Pen rim(edge,1);
+            g.DrawPath(&rim,&mask);
         } else {
             box(g,page,pageRadius,Color(0xff2c2c2c),edge);
             if (active.failed || active.slow) {
@@ -1002,7 +1002,10 @@ void Window::draw(Graphics& g) {
                        fading==c.target ? fadeFrom*(1-hoverProgress) : 0;
         bool lifted = dragging && c.target==pressed;
         Color hoverFill(BYTE(24*amount),255,255,255);
-        if (a==importer || a==barEntry) {
+        if (a==customize) {
+            circle(g,x,y,18,Color(BYTE(110+68*amount),32,32,34));
+            text(g,L"\ue70f",r,15,light,L"Segoe MDL2 Assets",StringAlignmentCenter);
+        } else if (a==importer || a==barEntry) {
             if (amount || a==panel) box(g,r,5,a==panel ? highlight : hoverFill);
             if (a==importer) glyph(g,a,r.X+13,y,light);
             else {
@@ -1424,6 +1427,8 @@ void Window::drawSettings(Graphics& g) {
             if (key==pref::checkUpdate) detail = updateDetail();
             if (key==pref::home) detail = options.homepage.empty() ? L"Nouvel onglet de Brume" : options.homepage;
             if (key==pref::folder) detail = options.destination.empty() ? L"Dossier Téléchargements de Windows" : options.destination;
+            if (key==pref::wallpaper && !options.wallpaper.empty())
+                detail = std::filesystem::path(options.wallpaper).filename().wstring();
             float room = item.toggle() ? 91.f : item.button() ? 74.f : 218.f;
             bool danger = key==pref::reset || key==pref::clearPasswords || key==pref::eraseHistory ||
                           key==pref::siteData || key==pref::cookies || key==pref::clearAutofill || key==pref::clearDownloads;
