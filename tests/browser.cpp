@@ -2132,6 +2132,20 @@ public:
         check(library.search(true,L"alpine",0,10).empty(),"Remove imported favorite");
         click({leaveHub});
         check(panel==none,"Return from library");
+        auto brave = folder/"brave";
+        std::filesystem::create_directory(brave);
+        std::ofstream(brave/"Bookmarks") << R"({"roots":{"bookmark_bar":{"children":[
+            {"type":"folder","name":"Reading","children":[{"type":"url","url":"https://one.test/","name":"First"}]},
+            {"type":"url","url":"https://two.test/","name":"Second"}]}}})";
+        auto data = readSource({L"Brave",brave});
+        check(library.merge(data,true,false).bookmarks==2 && !library.merge(data,true,false).bookmarks,
+              "Import each Brave bookmark once");
+        auto ordered = library.search(true,L"",0,2,true);
+        check(ordered.size()==2 && ordered[0].page.title==L"First" && ordered[1].page.title==L"Second" &&
+              ordered[0].folder==L"Reading" && library.search(true,L"reading",0,10).size()==1,
+              "Keep toolbar order and searchable folder names");
+        check(library.erase(true,ordered.front().page.url) && library.erase(true,ordered.back().page.url),
+              "Remove imported Brave bookmarks");
         key('H');
         check(!library.search(false,L"127.0.0.1",0,24).empty(),"Visited pages persisted");
         screenshot(1100,750,1,L".deps/history.png");

@@ -135,6 +135,34 @@ void chromeSession(const fs::path& profile) {
 }
 
 
+void brave(const fs::path& profile) {
+    write(profile / L"Bookmarks", "{");
+    write(profile / L"Bookmarks.bak", R"({"roots":{"bookmark_bar":{"children":[
+        {"type":"url","url":"https://rescue.test/","name":"Saved"}]}}})");
+    auto recovery = readSource({L"Brave", profile});
+    assert(!recovery.warnings.empty() && recovery.bookmarks.size()==1);
+    write(profile / L"Bookmarks", R"({"roots":{
+        "other":{"children":[{"type":"url","url":"https://other.test/","name":"Other"}]},
+        "bookmark_bar":{"children":[{"type":"folder","name":"Voyage","children":[
+            {"type":"folder","name":"Rome","children":[{"type":"url","url":"https://city.test/","name":"Rome"}]}]},
+            {"type":"url","url":"https://music.test/","name":"Music"}]}}})");
+    write(profile / L"AccountBookmarks", R"({"roots":{"synced":{"children":[
+        {"type":"url","url":"https://music.test/","name":"Duplicate"},
+        {"type":"url","url":"https://synced.test/","name":"Synced"}]}}})");
+    auto db = create(profile / L"History",
+        "PRAGMA journal_mode=WAL;"
+        "CREATE TABLE urls(url TEXT, title TEXT, last_visit_time INTEGER);"
+        "INSERT INTO urls VALUES ('https://recent.test/', 'First', 13344473600000000);"
+        "INSERT INTO urls VALUES ('https://recent.test/', 'Latest', 13344473601000000);"
+        "INSERT INTO urls VALUES ('brave://settings/', 'Internal', 13344473602000000);");
+    auto data = readSource({L"Brave", profile});
+    assert(data.warnings.empty() && data.bookmarks.size()==4 && data.history.size()==1);
+    assert(data.bookmarks[0].folder==L"Voyage › Rome" && data.bookmarks[1].title==L"Music");
+    assert(data.bookmarks[2].title==L"Other" && data.bookmarks[3].title==L"Synced");
+    assert(data.history.front().page.title==L"Latest" && data.history.front().time==1700000001);
+    assert(sqlite3_close(db)==SQLITE_OK);
+}
+
 void firefox(const fs::path& profile) {
     auto db = create(profile / L"places.sqlite",
         "PRAGMA journal_mode=WAL;"
@@ -256,6 +284,9 @@ int main() {
     assert(findSources().empty());
     chromium(local / L"Google/Chrome/User Data/Profile 2");
     chromeSession(local / L"BraveSoftware/Brave-Browser/User Data/Default");
+    brave(local / L"BraveSoftware/Brave-Browser/User Data/Profile 2");
+    write(local / L"BraveSoftware/Brave-Browser-Beta/User Data/Default/Bookmarks.bak", "{}");
+    write(local / L"BraveSoftware/Brave-Browser-Nightly/User Data/Default/AccountBookmarks", "{}");
     firefox(roaming / L"zen/Profiles/été");
     arc(local / L"Packages/TheBrowserCompany.Arc_test/LocalCache/Local/Arc");
     exports(root);
@@ -273,7 +304,10 @@ int main() {
     assert(extensionIcon(module)==module / L"icon.png");
 
     auto sources = findSources();
-    assert(sources.size() == 5);
+    assert(sources.size() == 8);
+    assert(std::count_if(sources.begin(),sources.end(),[](auto& source) {
+        return source.name.starts_with(L"Brave");
+    })==4);
     assert(std::count_if(sources.begin(), sources.end(), [](const Source& s) {
         return s.kind == SourceKind::arc;
     }) == 1);

@@ -21,6 +21,9 @@ struct Database {
              "title TEXT,visited INTEGER,PRIMARY KEY(kind,url));"
              "CREATE INDEX IF NOT EXISTS recent ON pages(kind,visited DESC);"
              "CREATE TABLE IF NOT EXISTS hidden_bookmarks (url TEXT PRIMARY KEY);"
+             "CREATE TABLE IF NOT EXISTS bookmark_folders (url TEXT PRIMARY KEY,folder TEXT NOT NULL);"
+             "CREATE TRIGGER IF NOT EXISTS remove_bookmark_folder AFTER DELETE ON pages WHEN OLD.kind=1 "
+             "BEGIN DELETE FROM bookmark_folders WHERE url=OLD.url; END;"
              "CREATE TRIGGER IF NOT EXISTS remove_hidden_bookmark AFTER DELETE ON pages WHEN OLD.kind=1 "
              "BEGIN DELETE FROM hidden_bookmarks WHERE url=OLD.url; END;"
              "CREATE TABLE IF NOT EXISTS extension_pages (id TEXT PRIMARY KEY,popup TEXT,options TEXT);"
@@ -92,10 +95,23 @@ Added Library::merge(const ImportData& data, bool bookmarks, bool history) const
         count += sqlite3_changes(connection.db);
         return true;
     };
-    if (bookmarks) for (auto& page : data.bookmarks)
-        if (!write(page,1,std::time(nullptr),result.bookmarks)) return {};
+    if (bookmarks) {
+        auto imported = std::time(nullptr);
+        for (auto it=data.bookmarks.rbegin(); it!=data.bookmarks.rend(); ++it)
+            if (!write(*it,1,imported,result.bookmarks)) return {};
+    }
     if (history) for (auto& entry : data.history)
         if (!write(entry.page,0,entry.time,result.history)) return {};
+    if (bookmarks && !data.bookmarks.empty()) {
+        if (!connection.prepare("INSERT OR IGNORE INTO bookmark_folders(url,folder) VALUES(?,?)")) return {};
+        for (auto& page : data.bookmarks) {
+            if (page.folder.empty() || !isWebUrl(page.url)) continue;
+            sqlite3_reset(connection.statement);
+            connection.bind(1,page.url);
+            connection.bind(2,page.folder);
+            if (sqlite3_step(connection.statement)!=SQLITE_DONE) return {};
+        }
+    }
     if (!connection.exec("COMMIT")) return {};
     result.ok = true;
     return result;
@@ -103,7 +119,7 @@ Added Library::merge(const ImportData& data, bool bookmarks, bool history) const
 
 void Library::remember(const Page& page, bool bookmark) const {
     ImportData data;
-    if (bookmark) data.bookmarks.push_back(page);
+    if (bookmark) data.bookmarks.push_back({page,{}});
     else data.history.push_back({page,std::time(nullptr)});
     merge(data,bookmark,!bookmark);
 }
@@ -144,10 +160,11 @@ std::vector<Visit> Library::search(bool bookmarks, const std::wstring& query, in
     std::vector<Visit> result;
     Database connection(path);
     if (!connection.prepare(
-        "SELECT url,title,visited FROM pages WHERE kind=?1 AND "
-        "(?2='' OR instr(lower(url),lower(?2)) OR instr(lower(title),lower(?2))) "
+        "SELECT pages.url,title,visited,folder FROM pages LEFT JOIN bookmark_folders f "
+        "ON pages.kind=1 AND f.url=pages.url WHERE kind=?1 AND "
+        "(?2='' OR instr(lower(pages.url),lower(?2)) OR instr(lower(title),lower(?2)) OR instr(lower(folder),lower(?2))) "
         "AND (?5=0 OR NOT EXISTS(SELECT 1 FROM hidden_bookmarks h WHERE h.url=pages.url)) "
-        "ORDER BY visited DESC,rowid DESC LIMIT ?3 OFFSET ?4")) return result;
+        "ORDER BY visited DESC,pages.rowid DESC LIMIT ?3 OFFSET ?4")) return result;
     auto stmt = connection.statement;
     sqlite3_bind_int(stmt,1,bookmarks);
     connection.bind(2,query);
@@ -156,7 +173,7 @@ std::vector<Visit> Library::search(bool bookmarks, const std::wstring& query, in
     sqlite3_bind_int(stmt,5,barOnly);
     while (sqlite3_step(stmt)==SQLITE_ROW) {
         Page page{connection.string(0),connection.string(1)};
-        if (isWebUrl(page.url)) result.push_back({std::move(page),sqlite3_column_int64(stmt,2)});
+        if (isWebUrl(page.url)) result.push_back({std::move(page),sqlite3_column_int64(stmt,2),connection.string(3)});
     }
     return result;
 }

@@ -21,10 +21,15 @@ ExtensionPages extensionPages(const std::filesystem::path& folder);
 struct Visit {
     Page page;
     long long time = 0;
+    std::wstring folder = {};
+};
+
+struct Bookmark : Page {
+    std::wstring folder = {};
 };
 
 struct ImportData {
-    std::vector<Page> bookmarks;
+    std::vector<Bookmark> bookmarks;
     std::vector<Visit> history;
     std::vector<Page> tabs;
     std::vector<std::wstring> warnings;

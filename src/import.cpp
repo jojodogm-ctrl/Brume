@@ -115,7 +115,7 @@ struct Import {
             data.warnings.emplace_back(message);
     }
 
-    bool add(Group group, Page page, long long timestamp = 0) {
+    bool add(Group group, Page page, long long timestamp = 0, wstring folder = {}) {
         auto& urls = seen[group];
         if (!isWebUrl(page.url) || urls.contains(page.url)) return true;
         if (urls.size() >= (group == tab ? size_t(maxPages) : maxRows)) {
@@ -130,7 +130,7 @@ struct Import {
             if (c < 32 || (c >= 127 && c <= 159) || (c >= 0x2028 && c <= 0x202e)
                 || (c >= 0x2066 && c <= 0x2069)) c = L' ';
         if (title.empty()) title = hostName(page.url);
-        size_t size = page.url.size() + title.size();
+        size_t size = page.url.size() + title.size() + folder.size();
         if (size > remaining) {
             warn(L"Import partiel, volume de texte trop important.");
             return false;
@@ -138,7 +138,7 @@ struct Import {
         remaining -= size;
         urls.insert(page.url);
         if (group == tab) data.tabs.push_back(std::move(page));
-        else if (group == bookmark) data.bookmarks.push_back(std::move(page));
+        else if (group == bookmark) data.bookmarks.push_back({std::move(page),std::move(folder)});
         else data.history.push_back({std::move(page), timestamp});
         return true;
     }
@@ -247,15 +247,45 @@ void database(const Path& path, Import& out, bool firefox) {
     sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
 }
 
-void chromeBookmarks(Json node, Import& out, int depth = 0) {
+void chromeBookmarks(Json node, Import& out, wstring folder = {}, int depth = 0) {
     if (depth > 100) {
         out.warn(L"Certains dossiers de favoris sont trop imbriqués.");
         return;
     }
-    if (str(get(node, "type")) == "url")
-        out.add(bookmark, {wide(str(get(node, "url"))), wide(str(get(node, "name")))});
-    else
-        each(get(node, "children"), [&](Json child) { chromeBookmarks(child, out, depth + 1); });
+    auto name = wide(str(get(node, "name")));
+    if (str(get(node, "type")) == "url") {
+        out.add(bookmark, {wide(str(get(node, "url"))), std::move(name)}, 0, std::move(folder));
+        return;
+    }
+    if (depth && !name.empty() && folder.size()+name.size()<510) {
+        for (auto& c : name) if (c<32 || (c>=0x202a && c<=0x202e)) c = L' ';
+        if (!folder.empty()) folder += L" › ";
+        folder += name;
+    }
+    each(get(node, "children"), [&](Json child) { chromeBookmarks(child, out, folder, depth + 1); });
+}
+
+bool bookmarkRoots(Json roots, Import& out) {
+    if (!yyjson_is_obj(roots)) return false;
+    auto bar = get(roots,"bookmark_bar");
+    if (bar) chromeBookmarks(bar,out);
+    each(roots,[&](Json tree) { if (tree!=bar) chromeBookmarks(tree,out); });
+    return true;
+}
+
+void chromiumBookmarks(const Path& profile, Import& out) {
+    auto read = [&](const Path& path) {
+        return jsonFile(path,[&](Json root) { return bookmarkRoots(get(root,"roots"),out); });
+    };
+    for (auto name : {L"Bookmarks",L"AccountBookmarks"}) {
+        auto current = profile / name;
+        auto backup = profile / (wstring(name)+L".bak");
+        if (!file(current) && !file(backup)) continue;
+        if (read(current)) continue;
+        if (read(backup))
+            out.warn(L"Fichier de favoris indisponible. Vérifie les favoris de la copie de secours avant l’import.");
+        else out.warn(L"Favoris illisibles. Tu peux aussi importer un export HTML.");
+    }
 }
 
 template<class T>
@@ -610,10 +640,7 @@ void importFile(const Path& path, SourceKind kind, Import& out) {
         else html(bytes, out);
     } else {
         bool ok = jsonFile(path, [&](Json root) {
-            if (auto roots = get(root, "roots")) {
-                each(roots, [&](Json tree) { chromeBookmarks(tree, out); });
-                return true;
-            }
+            if (auto roots = get(root, "roots")) return bookmarkRoots(roots,out);
             if (get(root, "sidebar")) return arcSidebar(root, out);
             return session(root, out);
         });
@@ -626,7 +653,8 @@ SourceKind detect(const Path& profile) {
         || file(profile / L"sessionstore.jsonlz4") || file(profile / L"sessionstore-backups/recovery.jsonlz4"))
         return SourceKind::firefox;
     if (file(profile / L"StorableSidebar.json")) return SourceKind::arc;
-    if (file(profile / L"History") || file(profile / L"Bookmarks") || folder(profile / L"Sessions"))
+    if (file(profile / L"History") || file(profile / L"Bookmarks") || file(profile / L"Bookmarks.bak") ||
+        file(profile / L"AccountBookmarks") || folder(profile / L"Sessions") || folder(profile / L"Sessions_Encrypted"))
         return SourceKind::chromium;
     return SourceKind::autoDetect;
 }
@@ -685,6 +713,8 @@ std::vector<Source> findSources() {
         profiles(L"Chrome Beta", local / L"Google/Chrome Beta/User Data", SourceKind::chromium);
         profiles(L"Chromium", local / L"Chromium/User Data", SourceKind::chromium);
         profiles(L"Brave", local / L"BraveSoftware/Brave-Browser/User Data", SourceKind::chromium);
+        profiles(L"Brave Beta", local / L"BraveSoftware/Brave-Browser-Beta/User Data", SourceKind::chromium);
+        profiles(L"Brave Nightly", local / L"BraveSoftware/Brave-Browser-Nightly/User Data", SourceKind::chromium);
         profiles(L"Edge", local / L"Microsoft/Edge/User Data", SourceKind::chromium);
         profiles(L"Vivaldi", local / L"Vivaldi/User Data", SourceKind::chromium);
         arc(local / L"Arc");
@@ -771,7 +801,8 @@ ImportData readSource(const Source& source) {
             if (file(path / L"places.sqlite")) database(path / L"places.sqlite", out, true);
             firefoxSessions(path, out);
         } else if (kind == SourceKind::chromium || kind == SourceKind::arc) {
-            for (auto part : {L"Bookmarks", L"History", L"StorableSidebar.json"})
+            chromiumBookmarks(path,out);
+            for (auto part : {L"History", L"StorableSidebar.json"})
                 if (file(path / part)) importFile(path / part, kind, out);
             chromeTabs(path, out);
         }

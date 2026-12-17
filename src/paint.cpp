@@ -1628,7 +1628,8 @@ void Window::drawHub(Graphics& g) {
             if (hover) box(g,r,10,highlight);
             siteIcon(g,v.page,iconFor(v.page.url),r.X+22,cy);
             text(g,v.page.title.empty()?domain:v.page.title,{r.X+44,cy-21,r.Width-52,22},14,light,bold);
-            text(g,v.page.url,{r.X+44,cy,r.Width-141,20},12,muted);
+            auto detail = v.folder.empty() ? v.page.url : domain+L"  ·  "+v.folder;
+            text(g,detail,{r.X+44,cy,r.Width-141,20},12,muted);
             if (panel==history && v.time>0 && v.time<32503680000LL) {
                 ULARGE_INTEGER stamp{};
                 stamp.QuadPart=(v.time+11644473600LL)*10000000LL;
