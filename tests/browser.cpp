@@ -1603,6 +1603,22 @@ public:
         click({retry});
         wait(71);
         check(current().view!=old && !has({retry}),"Replace only the stalled controller");
+        click({pin,1});
+        wait(68);
+        prefs.limit = 1;
+        maintain(true);
+        open({site.url(44),{}});
+        wait(44);
+        check(pump(2500,[&]{return !outgoing && !pageFade.layer && loaded()==1;}) &&
+              !tabs[1]->live(),"Discard the pinned page under memory pressure");
+        close(prefs.active);
+        wait(68);
+        check(!current().failed && current().pinUrl==site.url(68),"Return to a discarded pin after closing");
+        open({site.url(45),{}});
+        close(prefs.active);
+        wait(68);
+        check(pump(2500,[&]{return !outgoing && !pageFade.layer && IsWindowVisible(content);}),
+              "Finish a close during a switch back to a pin");
         std::puts("First paint, stalled page retry and pinned-tab process recovery passed");
     }
 
