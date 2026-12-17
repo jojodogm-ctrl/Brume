@@ -460,6 +460,12 @@ public:
         std::puts("Windows link forwarding and HTML file launch passed");
     }
 
+    void checkViewport() {
+        auto script = L"Math.abs(innerWidth*devicePixelRatio-"+std::to_wstring(bounds.right)+
+            L")<=2 && Math.abs(innerHeight*devicePixelRatio-"+std::to_wstring(bounds.bottom)+L")<=2";
+        check(pump(2500,[&] { return pageValue(script.c_str())==L"true"; }),"Page matches the visible viewport");
+    }
+
     void checkSidebar(TestSite& site) {
         using enum Action;
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -514,6 +520,27 @@ public:
         pump(300);
         check(!prefs.compact && pageValue(L"innerWidth")==initial && current().view==original,
               "Rapid reversal restores viewport");
+        auto drag = [&](int target) {
+            auto start = center({sidebarGrip});
+            auto end = MAKELPARAM(std::lround((target-4)*scale),HIWORD(start));
+            SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,start);
+            check(GetCapture()==window,"Capture the sidebar divider");
+            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,end);
+            SendMessage(window,WM_LBUTTONUP,0,end);
+            checkViewport();
+        };
+        drag(318);
+        check(std::abs(sidebar-318)<=1 && loadPreferences(profileDirectory()/"preferences.dat").sidebarWidth==sidebar,
+              "Remember a custom sidebar width");
+        drag(72);
+        check(prefs.compact && sidebar==54,"Fold the sidebar from the divider");
+        drag(300);
+        check(!prefs.compact && std::abs(sidebar-300)<=1,"Expand a collapsed sidebar by dragging");
+        screenshot(960,598,1.25f,L".deps/sidebar-custom.png");
+        SendMessage(window,WM_LBUTTONDBLCLK,MK_LBUTTON,center({sidebarGrip}));
+        checkViewport();
+        check(!options.sidebarWidth && pageValue(L"innerWidth")==initial && current().view==original,
+              "Reset the divider without reloading");
         close(prefs.active);
         check(pump(12000,engineStopped),"Stop sidebar test renderer");
     }
@@ -557,6 +584,7 @@ public:
                   "WebView uses final geometry on entry to WM_SIZE");
             check(std::lround(width*scale)==client.right && std::lround(height*scale)==client.bottom &&
                   backdrop==mode && !GetUpdateRect(window,nullptr,FALSE),"Paint the final size synchronously");
+            checkViewport();
             for (auto hwnd : {window,content}) {
                 auto& color = *static_cast<DWORD*>(data);
                 color = 0;
@@ -1019,6 +1047,7 @@ public:
             check(SUCCEEDED(current().controller->get_Bounds(&actual)) && EqualRect(&actual,&bounds) &&
                   current().view==id && backdrop==mode && IsWindowVisible(content) &&
                   !GetUpdateRect(window,nullptr,FALSE),"Paint a resized frame before returning");
+            checkViewport();
         }
         key('B');
         pump(240);

@@ -710,21 +710,23 @@ void Window::draw(Graphics& g) {
         float fade = std::clamp((openness-.3f)/.7f,0.f,1.f);
         return Color(BYTE(255*fade),color.GetRed(),color.GetGreen(),color.GetBlue());
     };
-    if (openness>.45f) {
+    if (openness>.45f && visible.IntersectsWith(RectF{0,splitY,sidebar,32})) {
         text(g,L"Espace",{16,splitY+2,sidebar-32,26},12,labelInk(muted),bold);
         line(g,Color(BYTE(25*openness),255,255,255),70,splitY+16,sidebar-14,splitY+16,1);
     }
     auto& b = urlBox;
     bool empty = active.page.url.empty();
     bool typing = editing==location;
-    box(g,b,7,typing ? focusColor : hot.action==location ? Color(0x2bffffff) : Color(0x20ffffff),
-        typing ? Color(0x8ddedede) : Color(0u));
-    if (empty) magnifier(g,b.X+15,b.Y+15,Color(0xffc6c6c6));
-    else glyph(g,location,b.X+15,b.Y+15,muted);
-    if (!typing) {
-        auto label = empty ? (b.Width<330 ? L"Rechercher" : L"Saisir un terme à rechercher ou une adresse")
-                           : active.page.url;
-        text(g,label,{b.X+31,b.Y,b.Width-(empty ? 40 : 64),b.Height},14,empty ? muted : light);
+    if (visible.IntersectsWith(b)) {
+        box(g,b,7,typing ? focusColor : hot.action==location ? Color(0x2bffffff) : Color(0x20ffffff),
+            typing ? Color(0x8ddedede) : Color(0u));
+        if (empty) magnifier(g,b.X+15,b.Y+15,Color(0xffc6c6c6));
+        else glyph(g,location,b.X+15,b.Y+15,muted);
+        if (!typing) {
+            auto label = empty ? (b.Width<330 ? L"Rechercher" : L"Saisir un terme à rechercher ou une adresse")
+                               : active.page.url;
+            text(g,label,{b.X+31,b.Y,b.Width-(empty ? 40 : 64),b.Height},14,empty ? muted : light);
+        }
     }
     if (active.loading && panel==none)
         line(g,Color(0xffeaeaea),b.X+7,b.GetBottom(),b.X+b.Width*.65f,b.GetBottom(),1.5f);
@@ -732,6 +734,11 @@ void Window::draw(Graphics& g) {
     for (auto& c : controls) {
         auto [a,i] = c.target;
         auto r = c.box;
+        if (a==sidebarGrip) {
+            if (pressed.action==a || hot.action==a)
+                box(g,{r.X+3,r.Y+4,2,r.Height-8},1,pressed.action==a ? mint : Color(0x779fdfc3));
+            continue;
+        }
         if (a>=mediaOpen && a<=mediaVolume) continue;
         if (a==tab || a==closeTab) {
             r = tabBounds(c);

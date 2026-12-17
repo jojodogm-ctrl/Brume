@@ -19,7 +19,7 @@ enum class Action {
     none, collapse, back, forward, reload, location, bookmark, downloads, menu,
     minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, search, go, installUpdate,
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
-    mediaOpen, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume,
+    sidebarGrip, mediaOpen, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume,
     previous, first, last, zoomIn, zoomOut, zoomReset,
     bookmarks, barEntry, extensionButton, density, eco, showMemory, addBookmark,
     favorites, history, importer, addons, leaveHub, filter, openEntry, saveEntry,
@@ -163,6 +163,7 @@ private:
     int pinTop = 0, tabTop = 0, pinRows = 0, tabRows = 0;
     std::vector<int> tabOrder;
     float splitY = 0, tabsY = 0;
+    float gripStart = 0;
     float openness = 1, slideFrom = 1;
     ULONGLONG slideStart = 0;
     UINT slideDuration = 0;
@@ -275,6 +276,8 @@ private:
     static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
     LRESULT handleMessage(UINT msg, WPARAM w, LPARAM l);
     void layout();
+    void sizeViewport(int w, int h);
+    void dragSidebar(int x);
     void toggleSidebar();
     void animateSidebar();
     void placeContent();

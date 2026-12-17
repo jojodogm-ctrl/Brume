@@ -207,6 +207,7 @@ bool savePreferences(const std::filesystem::path& file,const pref::Preferences& 
         if (encoded.empty() && !line->empty()) return false;
         data += "\n"+encoded;
     }
+    data += "\n"+std::to_string(prefs.sidebarWidth)+" "+std::to_string(prefs.playerHeight);
     return replaceFile(file,data+"\n");
 }
 
@@ -239,6 +240,11 @@ pref::Preferences loadPreferences(const std::filesystem::path& file) {
     }
     if (!isWebUrl(result.homepage)) result.homepage.clear();
     if (!std::filesystem::path(result.destination).is_absolute()) result.destination.clear();
+    int width, height;
+    if (input>>width>>height) {
+        if (width>=184 && width<=440) result.sidebarWidth = width;
+        if (height>=54 && height<=420) result.playerHeight = height;
+    }
     return result;
 }
 

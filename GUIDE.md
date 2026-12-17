@@ -10,6 +10,8 @@ To use Brume as your default browser, open **Paramètres → Général → Navig
 
 ## Tabs and bookmarks
 
+Drag the divider at the right edge of the sidebar to adjust its width. Drag it to the left to fold the sidebar, or double-click it to restore automatic sizing. Brume remembers the preferred width and limits it when the window is narrow.
+
 Press Ctrl+L to enter a web address or search. Ctrl+T opens a tab, Ctrl+W closes it, and Ctrl+Shift+T reopens a closed tab. Ctrl+D pins or unpins the current site. A dot under a pinned site means its tab is open. Click a pin again to return to the same tab.
 
 Use Ctrl+Shift+O for bookmarks, Ctrl+H for history and Ctrl+J for downloads. Drag a completed download to the desktop to copy it. Use **Importer mes données** to review bookmarks, history and open tabs from a supported profile before importing. Sign in to sites separately.

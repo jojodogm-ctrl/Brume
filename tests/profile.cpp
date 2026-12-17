@@ -80,11 +80,14 @@ void sessions() {
     options[pref::engine]=4;
     options[pref::language]=1;
     options[pref::motion]=0;
+    options.sidebarWidth=315;
+    options.playerHeight=210;
     options.homepage=L"https://example.org/";
     options.destination=fs::absolute(dir/L"Téléchargements").wstring();
     assert(savePreferences(file,options));
     auto prefs = loadPreferences(file);
     assert(prefs.value==options.value && prefs.homepage==options.homepage && prefs.destination==options.destination);
+    assert(prefs.sidebarWidth==315 && prefs.playerHeight==210);
     options[pref::zoom]=800;
     options[pref::engine]=-1;
     assert(savePreferences(file,options));

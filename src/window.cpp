@@ -43,13 +43,14 @@ float layoutScale(HWND hwnd, int density, int w, int h) {
     return std::min({GetDpiForWindow(hwnd)/96.f * densityScale[density],w/764.f,h/478.f});
 }
 
-float expandedWidth(float w) {
-    return std::clamp(std::round(w*.185f),188.f,234.f);
+float expandedWidth(float w, int preferred) {
+    if (!preferred) return std::clamp(std::round(w*.185f),188.f,234.f);
+    return std::clamp(float(preferred),184.f,std::clamp(w-538.f,184.f,440.f));
 }
 
-RectF pageBounds(float w, float h, float openness, bool bar, bool full) {
+RectF pageBounds(float w, float h, float openness, bool bar, bool full, int preferred) {
     if (full) return {0,0,w,h};
-    float left = std::round(std::lerp(54.f,expandedWidth(w),openness));
+    float left = std::round(std::lerp(54.f,expandedWidth(w,preferred),openness));
     float top = bar ? 68.f : 40.f;
     return {left,top,w-left-9,h-top-9};
 }
@@ -116,8 +117,6 @@ bool Window::create(const std::wstring& url) {
     SendMessage(tips, TTM_ADDTOOL, 0, LPARAM(&tool));
     SendMessage(tips, TTM_SETMAXTIPWIDTH, 0, 410);
     SendMessage(tips, TTM_SETDELAYTIME, TTDT_INITIAL, 550);
-    BOOL instant = TRUE;
-    DwmSetWindowAttribute(window,DWMWA_TRANSITIONS_FORCEDISABLED,&instant,sizeof(instant));
     begin(window, url);
     shortcuts = library.shortcuts();
     readBookmarks();
@@ -136,6 +135,8 @@ void Window::updateBackdrop(bool force) {
     SendMessage(tips,TTM_ACTIVATE,nativeTips && !dragging,0);
     SystemParametersInfo(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
     if (!options[pref::motion]) animations = FALSE;
+    BOOL instant = !animations;
+    DwmSetWindowAttribute(window,DWMWA_TRANSITIONS_FORCEDISABLED,&instant,sizeof(instant));
     if (!force && backdrop==prefs.backdrop) return;
     BOOL dark = TRUE;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
@@ -249,7 +250,7 @@ void Window::recalculate() {
         controls.push_back({{a,i},b,std::move(text)});
     };
     if (!slideDuration) openness = prefs.compact ? 0.f : 1.f;
-    page = pageBounds(width,height,openness,prefs.bookmarkBar,full);
+    page = pageBounds(width,height,openness,prefs.bookmarkBar,full,options.sidebarWidth);
     sidebar = page.X;
     layoutPlayer();
     if (inSettings()) return settingsControls();
@@ -302,7 +303,7 @@ void Window::recalculate() {
         int wideRows = std::min((countPins+2)/3,std::max(1,int((tabBottom-pinsY-156)/54)));
         pinRows = prefs.compact ? smallRows : wideRows;
         pinTop = std::clamp(pinTop,0,(prefs.compact ? countPins : (countPins+2)/3)-pinRows);
-        float tile = (expandedWidth(width)-32)/3;
+        float tile = (expandedWidth(width,options.sidebarWidth)-32)/3;
         splitY = pinsY+std::lerp(smallRows*40.f,wideRows*54.f,openness);
         for (int j=0; j<pinRows*(prefs.compact ? 1 : 3); ++j) {
             int i = pinTop*(prefs.compact ? 1 : 3)+j;
@@ -344,6 +345,7 @@ void Window::recalculate() {
             addControl(memory,{sidebar-68-extra,height-35,28+extra,28},L"Économie de mémoire");
         }
         addControl(glass,{sidebar-37-4*(1-openness),height-35,28,28},L"Paramètres d’apparence");
+        addControl(sidebarGrip,{sidebar-8,page.Y,8,page.Height},L"Glisser pour régler la largeur · Double-clic pour réinitialiser");
     }
     if (panel!=none) return hubControls();
     float sw = std::min(490.f, page.Width-66);
@@ -372,7 +374,14 @@ void Window::layout() {
     ensureVisible();
     if (top!=tabTop || pins!=pinTop) recalculate();
     placeContent();
-    redraw(true);
+    InvalidateRect(window,nullptr,FALSE);
+}
+
+void Window::sizeViewport(int w, int h) {
+    if (!ready || w<=0 || h<=0) return;
+    float dpi = layoutScale(window,prefs.density,w,h);
+    auto area = pixels(pageBounds(w/dpi,h/dpi,prefs.compact ? 0.f : 1.f,prefs.bookmarkBar,full,options.sidebarWidth),dpi);
+    resize({0,0,area.right-area.left,area.bottom-area.top});
 }
 
 void Window::placeContent() {
@@ -382,12 +391,25 @@ void Window::placeContent() {
     int viewport = slideDuration ? rect.right-std::lround(54*scale) : w;
     int inset = (viewport-w)/2;
     resize({0,0,viewport,h});
-    SetWindowPos(content,nullptr,rect.left-inset,rect.top,viewport,h,SWP_NOACTIVATE | SWP_NOZORDER);
+    SetWindowPos(content,nullptr,rect.left-inset,rect.top,viewport,h,SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS);
     int radius = std::lround(scale*2*pageRadius);
     HRGN clip = full ? nullptr : CreateRoundRectRgn(inset,0,inset+w+1,h+1,radius,radius);
     if (!SetWindowRgn(content,clip,TRUE) && clip) DeleteObject(clip);
     if (flyout && !flyout->settings) positionExtension();
     positionField();
+}
+
+void Window::dragSidebar(int x) {
+    int desired = std::lround((x-pressPoint.x)/scale+gripStart);
+    bool compact = desired<120;
+    int size = compact ? options.sidebarWidth : int(expandedWidth(width,desired));
+    if (prefs.compact==compact && (compact || size==std::lround(sidebar))) return;
+    if (prefs.compact!=compact) {
+        pinTop = compact ? pinTop*3 : pinTop/3;
+        prefs.compact = compact;
+    }
+    options.sidebarWidth = size;
+    layout();
 }
 
 void Window::toggleSidebar() {
@@ -418,7 +440,7 @@ void Window::animateSidebar() {
     placeContent();
     if (panel!=none || (!current().controller && prefs.landscape)) InvalidateRect(window,nullptr,FALSE);
     else {
-        invalidate({0,0,240,height});
+        invalidate({0,0,expandedWidth(width,options.sidebarWidth)+6,height});
         invalidate({0,0,width,page.Y});
     }
 }
@@ -899,6 +921,7 @@ Target Window::dropTarget(POINT pt) const {
 
 void Window::cancelDrag() {
     bool active = dragging;
+    bool resized = pressed.action==sidebarGrip;
     if (active) {
         KillTimer(window,dragTimer);
         pill.close();
@@ -911,6 +934,7 @@ void Window::cancelDrag() {
     dragging = false;
     drop = {};
     if (GetCapture()==window) ReleaseCapture();
+    if (resized && ready) saveOptions();
     if (active && ready) {
         if (nativeTips) SendMessage(tips,TTM_ACTIVATE,TRUE,0);
         setHot({});
@@ -1194,7 +1218,7 @@ void Window::command(Target t) {
         changed();
         break;
     case minimize: ShowWindow(window, SW_MINIMIZE); break;
-    case maximize: ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE); break;
+    case maximize: SendMessage(window,WM_SYSCOMMAND,IsZoomed(window) ? SC_RESTORE : SC_MAXIMIZE,0); break;
     case exit: PostMessage(window, WM_CLOSE, 0, 0); break;
     case fullscreen: setFull(!full); break;
     case back: if (active.web && active.back) active.web->GoBack(); break;
@@ -1272,7 +1296,7 @@ bool Window::shortcut(UINT key, bool async) {
 
 bool Window::dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool alt) {
     hideTooltip();
-    if (dragging && (ctrl || alt || key==VK_ESCAPE || key==VK_F11)) {
+    if ((dragging || pressed.action==sidebarGrip) && (ctrl || alt || key==VK_ESCAPE || key==VK_F11)) {
         cancelDrag();
         if (key==VK_ESCAPE) return true;
     }
@@ -1373,6 +1397,21 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         queue([this,url] { if (ready) openLaunch(url); });
         return TRUE;
     }
+    case WM_SYSCOMMAND:
+        if ((w & 0xfff0)==SC_MAXIMIZE && !full) {
+            MONITORINFO info{sizeof(info),{},{},0};
+            if (GetMonitorInfo(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&info))
+                sizeViewport(info.rcWork.right-info.rcWork.left,info.rcWork.bottom-info.rcWork.top);
+        }
+        break;
+    case WM_SIZING: {
+        const auto& rect = *reinterpret_cast<RECT*>(l);
+        sizeViewport(rect.right-rect.left,rect.bottom-rect.top);
+        return TRUE;
+    }
+    case WM_EXITSIZEMOVE:
+        if (ready && !minimized) placeContent();
+        break;
     case WM_NCCALCSIZE:
         if (w && !IsIconic(window)) {
             auto& target = reinterpret_cast<NCCALCSIZE_PARAMS*>(l)->rgrc[0];
@@ -1383,12 +1422,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
                     target = info.rcWork;
             }
             int cx = target.right-target.left, cy = target.bottom-target.top;
-            if (ready && cx>0 && cy>0 && (cx!=std::lround(width*scale) || cy!=std::lround(height*scale))) {
-                // Give the renderer the final viewport before Windows exposes the new client area.
-                float dpi = layoutScale(window,prefs.density,cx,cy);
-                auto rect = pixels(pageBounds(cx/dpi,cy/dpi,prefs.compact ? 0.f : 1.f,prefs.bookmarkBar,full),dpi);
-                resize({0,0,rect.right-rect.left,rect.bottom-rect.top});
-            }
+            if (cx!=std::lround(width*scale) || cy!=std::lround(height*scale)) sizeViewport(cx,cy);
         }
         return 0;
     case WM_GETMINMAXINFO: {
@@ -1411,6 +1445,12 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (hit(pt).action == none && (inSettings() ? y<40 : (y<page.Y || x<sidebar))) return HTCAPTION;
         return HTCLIENT;
     }
+    case WM_SETCURSOR:
+        if (LOWORD(l)==HTCLIENT && (hot.action==sidebarGrip || pressed.action==sidebarGrip)) {
+            SetCursor(LoadCursor(nullptr,IDC_SIZEWE));
+            return TRUE;
+        }
+        break;
     case WM_KILLFOCUS:
     case WM_ACTIVATE:
         if (msg==WM_KILLFOCUS || LOWORD(w)==WA_INACTIVE) hideTooltip();
@@ -1501,6 +1541,11 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_MOUSEMOVE: {
+        if (pressed.action==sidebarGrip && GetCapture()==window) {
+            SetCursor(LoadCursor(nullptr,IDC_SIZEWE));
+            dragSidebar(pt.x);
+            return 0;
+        }
         if (pressed.action==mediaVolume && GetCapture()==window) {
             mediaVolumeAt(pt.x);
             return 0;
@@ -1519,6 +1564,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         auto target = hit(pt);
         setHot(target);
         SetCursor(LoadCursor(nullptr,target.action==location || target.action==search ? IDC_IBEAM :
+                            target.action==sidebarGrip ? IDC_SIZEWE :
                             target.action==none ? IDC_ARROW : IDC_HAND));
         return 0;
     }
@@ -1559,6 +1605,19 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         if (dragging) cancelDrag();
         pressed = hit(pt);
+        if (pressed.action==sidebarGrip) {
+            if (msg==WM_LBUTTONDBLCLK) {
+                pressed = {};
+                options.sidebarWidth = 0;
+                if (prefs.compact) pinTop /= 3;
+                prefs.compact = false;
+                layout();
+                saveOptions();
+                return 0;
+            }
+            stopTabMotion();
+            gripStart = sidebar;
+        }
         if (pressed.action==mediaVolume) mediaVolumeAt(pt.x);
         dragSource = pressed.action==tab ? tabs[pressed.index].get() : nullptr;
         if (flyout && !flyout->settings && pressed.action!=extensionButton) closeExtension();
@@ -1577,6 +1636,11 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         cancelDrag();
         return 0;
     case WM_LBUTTONUP: {
+        if (pressed.action==sidebarGrip) {
+            dragSidebar(pt.x);
+            cancelDrag();
+            return 0;
+        }
         if (dragging) {
             finishDrag(dropTarget(pt));
             return 0;

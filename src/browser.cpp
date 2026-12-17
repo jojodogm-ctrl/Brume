@@ -333,7 +333,9 @@ void Browser::openPin(int index, bool background) {
 void Browser::resize(RECT area) {
     if (EqualRect(&bounds,&area)) return;
     bounds = area;
-    if (ready && current().controller && !current().hiddenAt) current().controller->put_Bounds(bounds);
+    if (!ready || !current().controller || current().hiddenAt) return;
+    if (trimming==current().view) finishTrim();
+    current().controller->put_Bounds(bounds);
 }
 
 int Browser::viewportHeight() const {
