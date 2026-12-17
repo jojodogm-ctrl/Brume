@@ -785,6 +785,20 @@ public:
             GetWindowText(edit,value,std::size(value));
             return std::wstring(value);
         };
+        click({location});
+        SetWindowText(edit,L"https://www.youtube.com/vidéo   ");
+        SendMessage(edit,EM_SETSEL,GetWindowTextLength(edit),-1);
+        check(dispatchShortcut(VK_BACK,false,true,false,false),"Handle Ctrl+Backspace in the address bar");
+        SendMessage(edit,WM_CHAR,0x7f,0);
+        check(input()==L"https://www.youtube.com/","Erase one word without inserting a control character");
+        SendMessage(edit,WM_UNDO,0,0);
+        check(input()==L"https://www.youtube.com/vidéo   ","Word deletion supports undo");
+        SendMessage(edit,EM_SETSEL,8,12);
+        check(dispatchShortcut(VK_BACK,false,true,false,false) && input()==L"https://youtube.com/vidéo   ",
+              "Erase only the selection");
+        check(dispatchShortcut(VK_DELETE,false,true,false,false) && input()==L"https://.com/vidéo   ",
+              "Ctrl+Delete erases the following word up to punctuation");
+        command({focus});
         options[pref::record] = 1;
         library.remember({address(L"concert tickets",1),L"Results"},false);
         library.remember({address(L"concert dates"),L"Results"},false);

@@ -395,6 +395,7 @@ UINT Window::showMenu(HMENU list, POINT pt, Target target, const Icon& icon) {
 
 LRESULT CALLBACK Window::editProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
     auto owner = reinterpret_cast<Window*>(data);
+    if (msg==WM_CHAR && w==0x7f) return 0;
     if (msg==WM_CHAR && w>32 && owner->editing==Action::location && GetKeyState(VK_CONTROL)>=0) {
         auto result = DefSubclassProc(hwnd,msg,w,l);
         owner->completeHost();

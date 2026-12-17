@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cwctype>
 
 namespace brume {
 using namespace Gdiplus;
@@ -17,6 +18,30 @@ constexpr UINT commandMessage = WM_APP + 2;
 constexpr UINT volumeTimer = 15, gripTimer = 17, mediaWaitTimer = 18, effectsTimer = 19;
 constexpr UINT housekeeping = 2, dismiss = 3, hoverTimer = 5, slideTimer = 9, landingTimer = 10, dragTimer = 11, rowsTimer = 12;
 constexpr COLORREF fieldColor = RGB(48, 48, 48);
+
+void eraseWord(HWND edit,bool forward) {
+    DWORD first = 0, last = 0;
+    SendMessage(edit,EM_GETSEL,WPARAM(&first),LPARAM(&last));
+    if (first==last) {
+        std::wstring text(GetWindowTextLength(edit)+1,L'\0');
+        text.resize(GetWindowText(edit,text.data(),int(text.size())));
+        auto kind = [](wchar_t ch) {
+            if (std::iswspace(ch)) return 0;
+            return ch>=128 || std::iswalnum(ch) || ch==L'_' ? 1 : 2;
+        };
+        auto next = [&] {
+            if (forward) return last<text.size() ? kind(text[last]) : -1;
+            return first ? kind(text[first-1]) : -1;
+        };
+        auto advance = [&] { if (forward) ++last; else --first; };
+        while (next()==0) advance();
+        int group = next();
+        while (group>=0 && next()==group) advance();
+        if (first==last) return;
+        SendMessage(edit,EM_SETSEL,first,last);
+    }
+    SendMessage(edit,EM_REPLACESEL,TRUE,LPARAM(L""));
+}
 
 void fillGlass(HDC dc, DWORD pixel) {
     RECT rect{};
@@ -1844,6 +1869,10 @@ bool Window::dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool 
     Target t;
     if (inSettings() && !async && !ctrl && !alt && editing==none && settingsKey(key,shift)) return true;
     if (ctrl && !alt) {
+        if (!async && editing!=none && (key==VK_BACK || key==VK_DELETE)) {
+            eraseWord(edit,key==VK_DELETE);
+            return true;
+        }
         switch (key) {
         case VK_OEM_COMMA: t = {settings}; break;
         case 'F': if (inSettings()) t = {filter}; break;
