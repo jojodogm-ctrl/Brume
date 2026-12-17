@@ -1175,21 +1175,30 @@ public:
         })())JS");
         original.web->PostWebMessageAsString(L"brume:media:watch");
         check(pump(3000,[&]{return has({mediaSeek,id});}),"Enable seeking for a timed video");
-        auto seek = center({mediaSeek,id});
-        auto at = [&](int dx){return MAKELPARAM(LOWORD(seek)+std::lround(dx*scale),HIWORD(seek));};
-        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,seek);
-        for (int i=1;i<=48;++i) SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,at(i));
-        check(scriptResult(original.web.Get(),L"seeks.length")==L"0","Preview a seek without jumping on every mouse move");
-        SendMessage(window,WM_LBUTTONUP,0,at(48));
-        check(pump(3000,[&]{return original.media.progress>720 && original.media.progress<780;}) &&
-              scriptResult(original.web.Get(),L"seeks.length")==L"1","Commit a forward seek once");
-        click({mediaSeek,id});
-        check(pump(3000,[&]{return std::abs(original.media.progress-500)<10;}) &&
-              scriptResult(original.web.Get(),L"seeks.length")==L"2","Seek backwards by clicking");
-        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,seek);
-        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,at(-40));
-        ReleaseCapture();
-        check(scriptResult(original.web.Get(),L"seeks.length")==L"2","Cancel a scrub on capture loss");
+        for (int width : {192,318,0}) {
+            options.sidebarWidth = width;
+            recalculate();
+            scriptResult(original.web.Get(),L"seeks.length=0");
+            auto seek = center({mediaSeek,id});
+            auto bar = std::find_if(controls.begin(),controls.end(),[&](auto& c){return c.target==Target{mediaSeek,id};});
+            auto area = pixels(bar->box,scale);
+            int quarter = (area.right-area.left)/4;
+            auto at = [&](int dx){return MAKELPARAM(LOWORD(seek)+dx,HIWORD(seek));};
+            SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,seek);
+            for (int i=1;i<=quarter;++i) SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,at(i));
+            check(scriptResult(original.web.Get(),L"seeks.length")==L"0","Preview a seek without jumping on every mouse move");
+            SendMessage(window,WM_LBUTTONUP,0,at(quarter));
+            check(pump(3000,[&]{return std::abs(original.media.progress-750)<15 &&
+                  scriptResult(original.web.Get(),L"seeks.length===1 && Math.abs(seeks[0]-150)<3")==L"true";}),
+                  "Commit a forward seek once");
+            click({mediaSeek,id});
+            check(pump(3000,[&]{return std::abs(original.media.progress-500)<10 &&
+                  scriptResult(original.web.Get(),L"seeks.length")==L"2";}),"Seek backwards by clicking");
+            SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,seek);
+            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,at(-quarter));
+            ReleaseCapture();
+            check(scriptResult(original.web.Get(),L"seeks.length")==L"2","Cancel a scrub on capture loss");
+        }
         click({mediaToggle,id});
         check(pump(3000,[&]{return original.media.pausedAt!=0;}),"Pause in the background");
         maintain(true);
