@@ -83,6 +83,8 @@ void Browser::shutdown() {
     save();
     ready = false;
     outgoing = 0;
+    if (closingController) closingController->Close();
+    closingController.Reset();
     lifetime.reset();
     transfers.clear();
     pending.clear();
@@ -157,6 +159,7 @@ void Browser::select(int index) {
     if (index != prefs.active) {
         webFullscreen(false);
         previous = &current();
+        previous->frameUntil = 0;
         previous->awaitingPaint = false;
         if (!outgoing && previous->pageReady && fadeOutPage(true)) outgoing = previous->view;
         prefs.active = index;
@@ -205,6 +208,11 @@ void Browser::close(int index) {
     }
     bool active = index == prefs.active;
     if (active) webFullscreen(false);
+    if (t.controller && t.pageReady && !opener && !closingController &&
+        (outgoing==t.view || (active && !outgoing && tabs.size()>1 && fadeOutPage(true)))) {
+        outgoing = t.view;
+        closingController = std::move(t.controller);
+    }
     discard(t);
     tabs.erase(tabs.begin() + index);
     // A discarded successor must wait for the last WebView's process to exit.
@@ -431,6 +439,10 @@ void Browser::finishPageSwitch() {
     if (!ready) return;
     display(current(),!minimized);
     if (previous && previous!=&current()) display(*previous,false);
+    if (closingController) {
+        closingController->Close();
+        closingController.Reset();
+    }
     if (GetFocus()==window && current().pageReady) focusPage();
     maintain();
     redraw(true);
@@ -479,7 +491,7 @@ void Browser::discard(Tab& t) {
     t.web.Reset();
     t.loading = t.creating = t.sleeping = t.suspending = t.pageReady = false;
     t.slow = t.awaitingPaint = false;
-    t.openingAt = 0;
+    t.openingAt = t.frameUntil = 0;
     t.audio = t.back = t.forward = t.edited = false;
     t.downloads = 0;
     t.navigation = 0;
@@ -1012,6 +1024,8 @@ void Browser::attach(Tab& tab) {
                 if (take(raw) != t->page.url) return;
                 if (data.starts_with(L"media:") || data.starts_with(L"artwork:")) {
                     mediaMessage(*t,data);
+                } else if (t->frameUntil && data==L"frame:"+std::to_wstring(t->frameUntil)) {
+                    t->frameUntil = 0;
                 } else if (data==L"paint" && t->navigation && t->loading && (!t->pageReady || t->awaitingPaint)) {
                     reveal(*t);
                 } else if (data == L"activity") {

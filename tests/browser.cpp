@@ -86,7 +86,9 @@ public:
             bool glass = backdrop!=Backdrop::solid && panel!=Action::settings && panel!=Action::addons;
             check(glass ? sample.GetAlpha()<255 && sample.GetAlpha()>0 : sample.GetAlpha()==255,"Sidebar alpha");
             surface.GetPixel(w-35,h-40,&sample);
-            check((sample.GetAlpha() == 255) == (panel!=Action::none || prefs.landscape || backdrop == Backdrop::solid), "Start page alpha");
+            bool loading = !current().pageReady && !current().page.url.empty();
+            check((sample.GetAlpha()==255)==(panel!=Action::none || loading || prefs.landscape || backdrop==Backdrop::solid),
+                  "Keep the loading page opaque and respect the home backdrop");
             Bitmap view(previewW ? previewW : w,previewH ? previewH : h,PixelFormat32bppPARGB);
             Graphics g(&view);
             // Composite the real window over a synthetic desktop, never over personal windows.
@@ -1553,6 +1555,9 @@ public:
         check(current().pinUrl==site.url(68) && tabs.size()==4 && current().pageReady,"Recover a background pin");
         open({site.url(71),{}});
         check(pump(5000,[&] {return current().navigation && current().loading && !current().pageReady;}),"Start slow page");
+        pump(440);
+        screenshot(1280,820,1,L".deps/loading-page.png");
+        check(!current().pageReady && pageFade.skeleton>0 && !has({retry}),"Show a placeholder during a slow first paint");
         current().openingAt = GetTickCount64()-13000;
         maintain();
         check(has({retry}),"A stalled navigation can be retried");
@@ -1633,6 +1638,10 @@ public:
             check(!outgoing && pageFade.layer==layer && pageFade.from==255 && !pageFade.to,
                   "Switch views behind a fully opaque layer");
             checkVisible();
+            current().frameUntil = GetTickCount64()+65;
+            SendMessage(window,WM_TIMER,pageTimer,0);
+            check(pageFade.opacity==255,"Cover the resumed view until its next paint");
+            check(pump(550,[&]{return !current().frameUntil;}),"Bound the wait for a hidden renderer");
             pageFade.start = GetTickCount64()-pageFade.duration/2;
             SendMessage(window,WM_TIMER,pageTimer,0);
             BYTE alpha = 255;
@@ -1667,6 +1676,31 @@ public:
         checkVisible();
         RemoveWindowSubclass(content,observe,2);
         check(!changes && tabs.size()==4 && tabs[0]->view==firstView,"Keep the host visible across warm switches");
+        auto pinView = current().view;
+        prefs.limit = 4;
+        open({site.url(44),{}});
+        wait(44);
+        check(pump(1500,[&]{return !outgoing && !pageFade.layer;}),"Settle before closing");
+        auto closing = current().view;
+        close(prefs.active);
+        check(current().view==pinView && IsWindowVisible(content),"Close directly back to a live pin");
+        if (motion) {
+            check(outgoing==closing && pageFade.layer && pageFade.to==255,"Keep the closing frame through fade out");
+            auto layer = pageFade.layer;
+            int previous = 255;
+            check(pump(1400,[&]{
+                check(IsWindowVisible(content),"Never hide the warm host while closing");
+                if (!pageFade.layer) return true;
+                check(pageFade.layer==layer,"Keep a single layer for the return to a pin");
+                if (!outgoing) {
+                    check(pageFade.opacity<=previous,"Reveal the pinned page without a second flash");
+                    previous = pageFade.opacity;
+                }
+                return false;
+            }),"Finish the return to a pin");
+        }
+        checkVisible();
+        prefs.limit = 3;
         auto mode = backdrop;
         auto id = current().view;
         for (int i=0;i<6;++i) {

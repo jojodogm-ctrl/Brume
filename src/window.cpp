@@ -31,15 +31,6 @@ void fillGlass(HDC dc, DWORD pixel) {
     }
 }
 
-LRESULT CALLBACK contentProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
-    if (msg!=WM_PAINT && msg!=WM_PRINTCLIENT && msg!=WM_ERASEBKGND) return DefSubclassProc(hwnd,msg,w,l);
-    PAINTSTRUCT ps{};
-    HDC dc = msg==WM_PAINT ? BeginPaint(hwnd,&ps) : HDC(w);
-    fillGlass(dc,0xff2c2c2c);
-    if (msg==WM_PAINT) EndPaint(hwnd,&ps);
-    return msg==WM_ERASEBKGND;
-}
-
 float layoutScale(HWND hwnd, int density, int w, int h) {
     return std::min({GetDpiForWindow(hwnd)/96.f * densityScale[density],w/764.f,h/478.f});
 }
@@ -79,6 +70,23 @@ namespace {
 std::wstring title(const Page& page) {
     return page.url.empty() ? L"Accueil" : page.title.empty() ? hostName(page.url) : page.title;
 }
+}
+
+LRESULT CALLBACK Window::contentProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
+    if (msg!=WM_PAINT && msg!=WM_PRINTCLIENT && msg!=WM_ERASEBKGND) return DefSubclassProc(hwnd,msg,w,l);
+    PAINTSTRUCT ps{};
+    HDC dc = msg==WM_PAINT ? BeginPaint(hwnd,&ps) : HDC(w);
+    fillGlass(dc,0xff2c2c2c);
+    auto* self = reinterpret_cast<Window*>(data);
+    if (self && self->pageFade.skeleton>0 && msg!=WM_ERASEBKGND) {
+        Graphics g(dc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.ScaleTransform(self->scale,self->scale);
+        g.TranslateTransform(-self->page.X,-self->page.Y);
+        self->drawPageSkeleton(g,self->pageSkeletonBounds(),self->pageFade.skeleton);
+    }
+    if (msg==WM_PAINT) EndPaint(hwnd,&ps);
+    return msg==WM_ERASEBKGND;
 }
 
 bool Window::create(const std::wstring& url) {
@@ -243,6 +251,8 @@ void Window::advanceEffects() {
     KillTimer(window,effectsTimer);
     frameDelay = 0;
     if (!ready || minimized) return;
+    if (panel==none && !current().pageReady && current().openingAt && !current().failed && !current().slow)
+        invalidate(pageSkeletonBounds());
     auto& motion = playerMotion;
     if (motion.start) {
         motion.progress = progressSince(motion.start,205);
@@ -740,7 +750,7 @@ bool Window::animatePage(int from, int to, int duration) {
         fade.layer = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE,L"STATIC",L"",
             WS_CHILD | SS_NOTIFY,0,0,0,0,window,nullptr,GetModuleHandle(nullptr),nullptr);
         if (!fade.layer) return false;
-        if (!SetWindowSubclass(fade.layer,contentProc,1,0)) {
+        if (!SetWindowSubclass(fade.layer,contentProc,1,DWORD_PTR(this))) {
             stopPageFade();
             return false;
         }
@@ -757,11 +767,13 @@ bool Window::animatePage(int from, int to, int duration) {
         return false;
     }
     positionPageFade();
+    InvalidateRect(fade.layer,nullptr,FALSE);
     UpdateWindow(fade.layer);
     return true;
 }
 
 bool Window::fadeOutPage(bool switching) {
+    pageFade.skeleton = 0;
     return animatePage(pageFade.opacity,switching ? 255 : 160,switching ? 80 : 135);
 }
 
@@ -772,13 +784,29 @@ void Window::fadeInPage(bool entering) {
     auto delay = start ? GetTickCount64()-start : 0;
     int duration = 140+int(std::min<ULONGLONG>(90,delay/10));
     int opacity = entering ? 255 : pageFade.opacity;
-    if (!opacity || !animatePage(opacity,0,duration)) stopPageFade();
+    if (!entering || !current().openingAt) pageFade.skeleton = 0;
+    if (!opacity || !animatePage(opacity,0,duration)) return stopPageFade();
+    auto& t = current();
+    if (t.pageReady && t.web && opacity==255) {
+        t.frameUntil = GetTickCount64()+220;
+        auto script = L"requestAnimationFrame(()=>requestAnimationFrame(()=>window.chrome.webview.postMessage('frame:"+
+                      std::to_wstring(t.frameUntil)+L"')))";
+        if (FAILED(t.web->ExecuteScript(script.c_str(),nullptr))) t.frameUntil = 0;
+    }
 }
 
 void Window::advancePageFade() {
     auto& fade = pageFade;
     if (!fade.layer) return;
-    auto elapsed = GetTickCount64()-fade.start;
+    auto now = GetTickCount64();
+    if (!fade.to && current().frameUntil) {
+        if (now<current().frameUntil) {
+            fade.start = now;
+            return;
+        }
+        current().frameUntil = 0;
+    }
+    auto elapsed = now-fade.start;
     float t = std::min(1.f,float(elapsed)/fade.duration);
     float eased = t*t*(3-2*t);
     int alpha = std::lround(std::lerp(float(fade.from),float(fade.to),eased));
@@ -796,7 +824,10 @@ void Window::advancePageFade() {
 
 void Window::stopPageFade() {
     if (pageFade.layer) {
-        if (ready) current().awaitingPaint = false;
+        if (ready) {
+            current().awaitingPaint = false;
+            current().frameUntil = 0;
+        }
         KillTimer(window,pageTimer);
         DestroyWindow(pageFade.layer);
         pageFade = {};
@@ -816,15 +847,16 @@ void Window::redraw(bool pageChanged) {
     if (panel!=none || full || minimized) stopPageFade();
     bool visible = panel == none && (current().pageReady || outgoing);
     bool switching = visible != bool(GetWindowLongPtr(content, GWL_STYLE) & WS_VISIBLE);
-    if (panel==none) fadeInPage(switching && visible);
-    if (switching)
-        ShowWindow(content, visible ? SW_SHOWNA : SW_HIDE);
+    if (switching && !visible) ShowWindow(content,SW_HIDE);
+    if (panel==none && visible) fadeInPage(switching);
+    if (switching && visible) ShowWindow(content,SW_SHOWNA);
     if (pageChanged || switching || panel!=none) InvalidateRect(window, nullptr, FALSE);
     else {
         invalidate({0,0,sidebar,height});
         invalidate({sidebar,0,width-sidebar,page.Y});
     }
     if (switching && !visible && !minimized) UpdateWindow(window);
+    if (panel==none && !visible && pageFade.layer) fadeInPage(false);
 }
 
 void Window::notify(const std::wstring& text) {

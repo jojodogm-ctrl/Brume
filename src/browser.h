@@ -60,7 +60,7 @@ struct Tab {
     std::wstring pinUrl;
     Icon icon;
     unsigned long long view = 0, hiddenAt = 0, navigation = 0, lastActive = 0, nextTrim = 0;
-    ULONGLONG openingAt = 0;
+    ULONGLONG openingAt = 0, frameUntil = 0;
     bool creating = false, loading = false, failed = false, pageReady = false;
     bool slow = false, awaitingPaint = false;
     bool back = false, forward = false, audio = false, edited = false;
@@ -165,6 +165,7 @@ protected:
 private:
     std::filesystem::path directory;
     bool volumePending = false;
+    ComPtr<ICoreWebView2Controller> closingController;
     void flushOptions();
     ComPtr<ICoreWebView2Environment> environment;
     bool initializing = false;
