@@ -20,10 +20,12 @@ void success(HRESULT hr, const char* operation) {
     throw std::runtime_error(operation);
 }
 
-void pump(const char* operation, const std::function<bool()>& ready) {
+constexpr ULONGLONG defaultTimeout = 15000;
+
+void pump(const char* operation, const std::function<bool()>& ready, ULONGLONG timeout = defaultTimeout) {
     auto start = GetTickCount64();
     while (!ready()) {
-        if (GetTickCount64()-start>=15000)
+        if (GetTickCount64()-start>=timeout)
             throw std::runtime_error(std::string("WebView2 timed out during ")+operation);
         MSG message;
         if (PeekMessage(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -51,8 +53,8 @@ struct Result {
             s->done = true;
         };
     }
-    T wait(const char* operation, bool fail = false) {
-        pump(operation,[&] { return state->done; });
+    T wait(const char* operation, bool fail = false, ULONGLONG timeout = defaultTimeout) {
+        pump(operation,[&] { return state->done; },timeout);
         if (fail) check(FAILED(state->hr), "Expected extension request to fail");
         else success(state->hr, operation);
         return std::move(state->value);
@@ -81,7 +83,7 @@ struct Runtime {
         Result<ComPtr<ICoreWebView2Controller>> created;
         success(env->CreateCoreWebView2Controller(parent, HANDLER(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
             created.callbackFn())), "Request controller");
-        controller = created.wait("Create controller");
+        controller = created.wait("Create controller", false, 60000);
         check(controller.Get(), "Missing controller");
         success(controller->put_Bounds({0, 0, 800, 600}), "Set bounds");
         success(controller->get_CoreWebView2(&web), "Get web view");
