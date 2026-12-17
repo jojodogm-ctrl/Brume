@@ -48,6 +48,8 @@ jobs:
           $path = ".deps\installer\$name"
           $hash = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
           "$hash  $name" | Set-Content -Encoding Ascii -LiteralPath "$path.sha256"
+      - name: Test Windows setup and updates
+        run: .\tests\installer.ps1
       - name: Publish stable Windows release
         if: github.ref_type == 'tag'
         env:

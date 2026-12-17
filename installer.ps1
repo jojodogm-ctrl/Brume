@@ -28,6 +28,18 @@ foreach ($name in $catalog) {
     if (-not (Test-Path -LiteralPath "dist\Extensions\$name\manifest.json")) { throw "Missing $name manifest" }
 }
 
+$root = (Resolve-Path dist).Path
+$files = 'Brume.exe','WebView2Loader.dll','GUIDE.md','lz4-LICENSE.txt','yyjson-LICENSE.txt',
+         'WebView2-LICENSE.txt','WebView2-NOTICE.txt' | ForEach-Object { Join-Path $root $_ }
+$files += Get-ChildItem -LiteralPath "$root\Extensions" -Recurse -File -Force |
+    Select-Object -ExpandProperty FullName | Sort-Object
+Get-FileHash -Algorithm SHA256 -LiteralPath $files | ForEach-Object {
+    $name = $_.Path.Substring($root.Length + 1)
+    $dir = [IO.Path]::GetDirectoryName($name).Replace('{','{{')
+    if ($dir) { $dir = '\' + $dir }
+    'Source: "dist\' + $name + '"; DestDir: "{app}' + $dir + '"; Flags: ignoreversion; Check: NeedsFile(''' + $_.Hash + ''')'
+} | Set-Content -LiteralPath "$out\payload.iss" -Encoding UTF8
+
 $icon = [IO.File]::ReadAllBytes("$PSScriptRoot\src\brume.ico")
 # A 256px PNG frame has zero in both size bytes of its ICO directory entry.
 $frames = [BitConverter]::ToUInt16($icon, 4)

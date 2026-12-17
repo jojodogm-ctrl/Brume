@@ -41,35 +41,116 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Check: CanCreateShor
 
 [Files]
 Source: ".deps\installer\{#Bootstrapper}"; Flags: dontcopy
-Source: "dist\Brume.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\GUIDE.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\lz4-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\yyjson-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\WebView2-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\WebView2-NOTICE.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\Extensions\*"; DestDir: "{app}\Extensions"; Flags: ignoreversion recursesubdirs
+#include ".deps\installer\payload.iss"
 
 [Icons]
-Name: "{userprograms}\Brume"; Filename: "{app}\Brume.exe"; WorkingDir: "{app}"; Check: not PortableUpdate
+Name: "{userprograms}\Brume"; Filename: "{app}\Brume.exe"; WorkingDir: "{app}"; Check: FirstInstall
 Name: "{userdesktop}\Brume"; Filename: "{app}\Brume.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: CanCreateShortcut
 
 [Run]
-Filename: "{app}\Brume.exe"; Parameters: "--register-browser"; Flags: runhidden waituntilterminated
+Filename: "{app}\Brume.exe"; Parameters: "--register-browser"; Flags: runhidden waituntilterminated; Check: not PortableUpdate
 Filename: "{app}\Brume.exe"; Description: "Ouvrir Brume"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 Filename: "{app}\Brume.exe"; Parameters: "--unregister-browser"; Flags: runhidden waituntilterminated; RunOnceId: "BrumeBrowser"
 
 [Code]
+var
+  Existing, Repair: Boolean;
+  Heading, Description, Button: String;
+  Unchanged: TStringList;
+
 function PortableUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:PORTABLE|0}') = '1';
 end;
 
+function FirstInstall: Boolean;
+begin
+  Result := not Existing and not PortableUpdate;
+end;
+
 function CanCreateShortcut: Boolean;
 begin
-  Result := not PortableUpdate and not FileExists(ExpandConstant('{userdesktop}\Brume.lnk'));
+  Result := FirstInstall and not FileExists(ExpandConstant('{userdesktop}\Brume.lnk'));
+end;
+
+procedure InitializeWizard;
+var
+  Exe, Previous: String;
+  Installed, Target: Int64;
+begin
+  Exe := AddBackslash(WizardDirValue) + 'Brume.exe';
+  Existing := FileExists(Exe) or FileExists(AddBackslash(WizardDirValue) + 'unins000.dat');
+  if not Existing then begin
+    Log('Brume: fresh install');
+    exit;
+  end;
+  Repair := not GetPackedVersion(Exe, Installed);
+  if not Repair then begin
+    Previous := VersionToStr(Installed);
+    if Copy(Previous, Length(Previous) - 1, 2) = '.0' then Delete(Previous, Length(Previous) - 1, 2);
+    Repair := StrToVersion('{#Version}', Target) and SamePackedVersion(Installed, Target);
+  end;
+  if Repair then begin
+    Heading := 'Réparation de Brume';
+    Description := 'Vérifier et réparer Brume {#Version}';
+    Button := '&Réparer';
+    Log('Brume: repair {#Version}');
+  end else begin
+    Heading := 'Mise à jour de Brume';
+    Description := 'Brume ' + Previous + ' → {#Version}';
+    Button := 'Mettre à &jour';
+    Log('Brume: update ' + Previous + ' to {#Version}');
+  end;
+  WizardForm.Caption := Heading;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if not Existing then exit;
+  if (CurPageID = wpReady) or (CurPageID = wpInstalling) then begin
+    WizardForm.PageNameLabel.Caption := Heading;
+    WizardForm.PageDescriptionLabel.Caption := Description;
+  end;
+  if CurPageID = wpReady then begin
+    WizardForm.ReadyLabel.Caption := 'Seuls les fichiers modifiés ou manquants seront remplacés.'#13#10 +
+      'Tes favoris, tes connexions et tes réglages sont conservés.';
+    WizardForm.NextButton.Caption := Button;
+  end;
+  if CurPageID = wpFinished then begin
+    if Repair then WizardForm.FinishedHeadingLabel.Caption := 'Réparation terminée'
+    else WizardForm.FinishedHeadingLabel.Caption := 'Mise à jour terminée';
+    WizardForm.FinishedLabel.Caption := 'Brume {#Version} est prêt.';
+  end;
+end;
+
+function NeedsFile(Hash: String): Boolean;
+var
+  Path: String;
+begin
+  Result := True;
+  Path := CurrentFilename;
+  if not FileExists(Path) then exit;
+  if Unchanged = nil then begin
+    Unchanged := TStringList.Create;
+    Unchanged.Sorted := True;
+  end;
+  if Unchanged.IndexOf(Path) >= 0 then begin
+    Result := False;
+    exit;
+  end;
+  try
+    Result := CompareText(GetSHA256OfFile(Path), Hash) <> 0;
+    if not Result then Unchanged.Add(Path);
+  except
+    Log('Could not compare ' + Path);
+  end;
+end;
+
+procedure DeinitializeSetup;
+begin
+  if Unchanged <> nil then Unchanged.Free;
 end;
 
 function HasRuntime(Root: Integer): Boolean;
