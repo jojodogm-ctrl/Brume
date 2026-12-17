@@ -22,6 +22,8 @@ Suggestions are local by default. Turn on Google suggestions in the privacy sett
 
 Use Ctrl+Shift+O for bookmarks, Ctrl+H for history and Ctrl+J for downloads. Drag a completed download to the desktop to copy it. Use **Importer mes données** to review bookmarks, history and open tabs from a supported profile before importing. Sign in to sites separately.
 
+When importing from Brave, select the profile you use. Brume also detects Beta and Nightly profiles. Bookmarks keep their original order and you can search by folder name in the bookmarks view. If the main bookmarks file cannot be read, the preview tells you when it uses a backup. History keeps the latest visit to each address. If Brave is writing its history database, close it and repeat the import. Repeating an import skips duplicate entries.
+
 ## Background playback
 
 The mini player appears above the sidebar footer for the main YouTube player and music services such as YouTube Music, Spotify and Deezer. On other sites, Brume looks for sustained audio and music details or playback controls that identify a track. A background video or notification alone cannot open the player. Sites that provide no track information may be left out.
@@ -30,9 +32,11 @@ Click the preview to return to its tab, drag the volume bar or use the mouse whe
 
 Brume saves the last volume set in the mini player, including zero, and applies it to new playback sessions after a restart. Adjustments to an individual site's own controls leave the saved level unchanged.
 
-The newest playing tab takes priority. Paused sessions stay accessible for up to ten minutes. Closing the card leaves playback running. The picture stays fixed for each YouTube video or song. Brume uses the video thumbnail or album art when available and falls back to the site icon. Protected content still requires support from the provider and WebView2.
+Music keeps the controls when a video starts in another tab. Click the second preview to visit that tab. Paused sessions stay accessible for up to ten minutes. Closing the card leaves playback running. The picture stays fixed for each YouTube video or song. Brume uses the video thumbnail or album art when available and falls back to the site icon. Protected content still requires support from the provider and WebView2.
 
-On YouTube, hovering over a thumbnail does not open the player. On YouTube Music, **À suivre** shows up to six rows at a time. Scroll down to request more tracks from the site and click a song to play it in the background. The player holds its size while the queue refreshes. Scroll above the list to adjust the volume. Drag the top handle to reveal or hide controls and tracks gradually. Brume remembers the height when you release the handle. Double-click it to let the player shrink automatically when tabs need more room.
+On YouTube, hovering over a thumbnail does not open the player. On YouTube Music, Spotify and Deezer, the playlist opens on upcoming songs. Scroll up to replay an earlier track or down to request more tracks. Click a song to play it in the background. The header shows the playlist name when available. Some services only expose tracks while their queue or playlist is open. Use **Afficher la playlist** when offered, or open the queue on the site.
+
+The player holds its size while the queue refreshes. Scroll above the list to adjust the volume. Drag the top handle to reveal or hide controls and tracks gradually. Brume remembers the height when you release the handle. Double-click it to let the player shrink automatically when tabs need more room.
 
 ## Signing in with another site
 
@@ -42,11 +46,13 @@ Allow user-initiated windows in the permissions settings. Brume keeps the origin
 
 Open **Paramètres → Extensions** to review and install individual extensions. Some browser APIs and sign-in flows depend on WebView2. For SecurePass, select **Connectez-vous avec Bitdefender** to open the provider's sign-in page.
 
+After installing or enabling a password manager, reload the login page and unlock the vault. The extension controls which entries match the site and whether it fills on page load. Check the [Bitwarden autofill settings](https://bitwarden.com/help/auto-fill-browser/) or the [SecurePass autofill guide](https://www.bitdefender.com/consumer/support/answer/109265/) for the provider's options.
+
 Use the leaf at the bottom of the sidebar to adjust memory use. Brume can unload inactive tabs. A discarded page reloads when selected. Keep important pages open and save edits before closing the browser.
 
 ## Updates
 
-Open **Paramètres → Système → Mises à jour de Brume** to check manually. A mint arrow appears in the toolbar when an update is ready. Click it and confirm to save the session, close the browser and start setup. Updates target the folder containing the running copy, including portable copies. Disable **Téléchargement automatique** to switch to manual checks.
+Open **Paramètres → Système → Mises à jour de Brume** to check manually. An arrow appears in the toolbar when an update is ready. Click it and confirm to save the session, close the browser and start setup. Updates target the folder containing the running copy, including portable copies. Disable **Téléchargement automatique** to switch to manual checks.
 
 ## Local profile
 
