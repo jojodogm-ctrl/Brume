@@ -1,4 +1,5 @@
 #include "window.h"
+#include "brume-version.h"
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <algorithm>
@@ -187,6 +188,10 @@ void Window::recalculate() {
         addControl(menu,{right-34,4,30,30},L"Menu");
         addControl(addons,{right-66,4,30,30},L"Extensions",-2);
         right -= 66;
+        if (!available.file.empty()) {
+            right -= 32;
+            addControl(installUpdate,{right,4,30,30},updateStatus);
+        }
         float left = sidebar+98;
         int count = std::clamp(int((right-left-218)/32),0,int(shortcuts.size()));
         right -= count*32;
@@ -556,7 +561,7 @@ void Window::setHot(Target target) {
         return t.action==pin || t.action==tab || t.action==add || t.action==barEntry ||
                t.action==extensionButton || t.index==-2 || t.action==collapse || t.action==menu ||
                t.action==glass || t.action==memory || t.action==back || t.action==forward ||
-               t.action==reload || t.action==bookmark || t.action==downloads ||
+               t.action==reload || t.action==bookmark || t.action==downloads || t.action==installUpdate ||
                t.action==section || t.action==preference || t.action==chooseEngine;
     };
     invalidateTarget(fading);
@@ -993,8 +998,65 @@ void Window::popup(Target t, POINT pt) {
     else command({Action(pick), t.index});
 }
 
+void Window::startUpdates() {
+    nextUpdate = GetTickCount64()+5000;
+}
+
+std::wstring Window::updateDetail() const {
+    return L"Brume " BRUME_VERSION_W L"  ·  "+(updateStatus.empty() ?
+        std::wstring(L"Vérifier les mises à jour") : updateStatus);
+}
+
+void Window::checkUpdates(bool manual) {
+    if (!available.file.empty()) {
+        if (!manual) return;
+        auto prompt = updateStatus+L"\n\nBrume va se fermer pour ouvrir l’installeur. "
+            L"Enregistre ton travail avant de continuer. Installer maintenant ?";
+        if (MessageBoxW(window,prompt.c_str(),L"Mise à jour de Brume",MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON2)==IDYES) {
+            installOnExit = std::move(available);
+            PostMessage(window,WM_CLOSE,0,0);
+        }
+        return;
+    }
+    if (checking.valid()) {
+        manualCheck |= manual;
+        return;
+    }
+    manualCheck = manual;
+    nextUpdate = GetTickCount64()+6*60*60*1000;
+    updateStatus = L"Recherche sur GitHub…";
+    try {
+        checking = updates::check(profileDirectory()/"Updates");
+    } catch (const std::exception&) {
+        updateStatus = L"Vérification indisponible";
+    }
+    redraw();
+}
+
+void Window::pollUpdates() {
+    if (!checking.valid()) {
+        if (nextUpdate && GetTickCount64()>=nextUpdate && options[pref::autoUpdate] && available.file.empty())
+            checkUpdates(false);
+        return;
+    }
+    if (checking.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+    try {
+        available = checking.get();
+    } catch (const std::exception&) {
+        available = {};
+    }
+    auto& version = available.release.version;
+    if (!available.file.empty())
+        updateStatus = L"Installer Brume "+std::wstring(version.begin(),version.end());
+    else if (!version.empty()) updateStatus = L"Brume est à jour";
+    else updateStatus = L"Vérification impossible · Réessayer";
+    if (manualCheck || !available.file.empty()) notify(updateStatus);
+    else redraw();
+}
+
 void Window::command(Target t) {
     hideTooltip();
+    if (t.action==installUpdate) return checkUpdates(true);
     if (t.action==homePage) return openHomePage();
     if (t.action==settings) return showSection(pref::general);
     if (inSettings()) {
@@ -1564,6 +1626,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             redraw();
         }
         if (w == housekeeping) {
+            pollUpdates();
             maintain();
             refreshMemory();
             SYSTEMTIME now{};

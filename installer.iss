@@ -16,6 +16,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 AppMutex=Local\Brume.Browser
+Uninstallable=not PortableUpdate
+CreateUninstallRegKey=not PortableUpdate
 SetupMutex=Local\Brume.Setup
 UninstallDisplayIcon={app}\Brume.exe
 SetupIconFile=src\brume.ico
@@ -31,7 +33,7 @@ SolidCompression=yes
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 
 [Messages]
-FinishedLabel=Brume est installé. Tu peux l’ouvrir depuis le menu Démarrer.%n%nRetrouve les extensions dans les paramètres de Brume.
+FinishedLabel=Brume est prêt.%n%nRetrouve les extensions et les mises à jour dans les paramètres de Brume.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Check: CanCreateShortcut
@@ -48,16 +50,21 @@ Source: "dist\WebView2-NOTICE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Extensions\*"; DestDir: "{app}\Extensions"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{userprograms}\Brume"; Filename: "{app}\Brume.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\Brume"; Filename: "{app}\Brume.exe"; WorkingDir: "{app}"; Check: not PortableUpdate
 Name: "{userdesktop}\Brume"; Filename: "{app}\Brume.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: CanCreateShortcut
 
 [Run]
 Filename: "{app}\Brume.exe"; Description: "Ouvrir Brume"; Flags: postinstall nowait skipifsilent
 
 [Code]
+function PortableUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:PORTABLE|0}') = '1';
+end;
+
 function CanCreateShortcut: Boolean;
 begin
-  Result := not FileExists(ExpandConstant('{userdesktop}\Brume.lnk'));
+  Result := not PortableUpdate and not FileExists(ExpandConstant('{userdesktop}\Brume.lnk'));
 end;
 
 function HasRuntime(Root: Integer): Boolean;

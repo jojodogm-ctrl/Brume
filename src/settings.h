@@ -39,7 +39,8 @@ enum Key {
     sensors, files, automaticDownloads, autoplay, localFonts, zoom, pinch, swipe,
     autofill, autosave, clearAutofill, clearPasswords, vaults,
     eco, limit, showRam, discard, folder, systemFolder, askPath, showDownloads, clearDownloads,
-    language, translation, spelling, motion, statusBar, tools, dialogs, accelerator, reset, sitePermissions, count
+    language, translation, spelling, motion, statusBar, tools, dialogs, accelerator, reset, sitePermissions,
+    autoUpdate, checkUpdate, count
 };
 
 struct Item {
@@ -111,6 +112,8 @@ inline constexpr Item items[] = {
     {pinch,accessibility,L"Zoom tactile",L"Pincer avec deux doigts pour agrandir les pages.",L"",1},
     {swipe,accessibility,L"Navigation par balayage",L"Balayer pour revenir en arrière ou avancer.",L"",1},
     {statusBar,accessibility,L"Aperçu des liens",L"Afficher la destination au survol d’un lien dans la page.",L"",1},
+    {checkUpdate,system,L"Mises à jour de Brume",L"Vérifier la dernière version de Brume.",nullptr},
+    {autoUpdate,system,L"Téléchargement automatique",L"Rechercher les versions stables sur GitHub et confirmer avant installation.",L"",1},
     {tools,system,L"Outils de développement",L"Autoriser l’accès aux outils depuis les pages web.",L"",1},
     {dialogs,system,L"Boîtes de dialogue des pages",L"Afficher les alertes et demandes de confirmation JavaScript.",L"",1},
     {accelerator,system,L"Raccourcis du moteur web",L"Activer les combinaisons par défaut de WebView2.",L"",1},

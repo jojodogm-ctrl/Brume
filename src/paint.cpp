@@ -282,6 +282,9 @@ void glyph(Graphics& g, Action action, float x, float y, Color ink, bool on = fa
         g.DrawPolygon(&p,shape,10);
         break;
     }
+    case installUpdate:
+        l(0,7,0,-7); l(-6,-1,0,-7); l(6,-1,0,-7);
+        break;
     case downloads:
         l(0,-8,0,3); l(-4,-1,0,3); l(4,-1,0,3);
         l(-7,4,-7,7); l(-7,7,7,7); l(7,7,7,4);
@@ -767,6 +770,11 @@ void Window::draw(Graphics& g) {
                 x = r.GetRight()-14;
                 text(g,memoryBadge,{r.X,r.Y,r.Width-27,r.Height},11.5f,hovered ? light : muted,body,StringAlignmentFar);
             }
+            if (a==installUpdate) {
+                circle(g,x,y,12,hovered ? light : mint);
+                glyph(g,a,x,y,focusColor);
+                continue;
+            }
             glyph(g,a==reload && active.loading ? closeTab : a,x,y,ink,on);
             if (a==downloads && std::any_of(transfers.begin(),transfers.end(),[](auto& item) { return !!item->operation; }))
                 circle(g,x+7,y-6,2.5f,mint);
@@ -1040,6 +1048,7 @@ void Window::drawSettings(Graphics& g) {
             int value = settingValue(key);
             float right = r.GetRight()-20;
             std::wstring detail = item.hint;
+            if (key==pref::checkUpdate) detail = updateDetail();
             if (key==pref::home) detail = options.homepage.empty() ? L"Nouvel onglet de Brume" : options.homepage;
             if (key==pref::folder) detail = options.destination.empty() ? L"Dossier Téléchargements de Windows" : options.destination;
             float room = item.toggle() ? 91.f : item.button() ? 74.f : 218.f;

@@ -22,6 +22,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command, int show) {
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
     int status = 0;
+    brume::updates::Package update;
     {
         brume::Window browser(directory);
         std::wstring url(command);
@@ -32,16 +33,23 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command, int show) {
         } else {
             ShowWindow(browser.handle(), show);
             UpdateWindow(browser.handle());
+            browser.startUpdates();
             MSG msg{};
             while (GetMessage(&msg, nullptr, 0, 0) > 0) {
                 if (browser.translate(msg)) continue;
                 TranslateMessage(&msg);
                 DispatchMessage(&msg);
             }
+            update = std::move(browser.installOnExit);
         }
     }
     Gdiplus::GdiplusShutdown(token);
     OleUninitialize();
     if (mutex) CloseHandle(mutex);
+    if (!update.file.empty() && !brume::updates::install(update)) {
+        MessageBoxW(nullptr,L"Impossible de vérifier ou d’ouvrir la mise à jour. Relance Brume pour réessayer.",
+                    L"Brume",MB_ICONERROR);
+        return 1;
+    }
     return status;
 }

@@ -18,6 +18,10 @@ Open **Paramètres → Extensions** to review and install individual extensions.
 
 Use the leaf at the bottom of the sidebar to adjust memory use. Brume can unload inactive tabs. A discarded page reloads when selected. Keep important pages open and save edits before closing the browser.
 
+## Updates
+
+Open **Paramètres → Système → Mises à jour de Brume** to check manually. A mint arrow appears in the toolbar when an update is ready. Click it and confirm to save the session, close the browser and start setup. Updates target the folder containing the running copy, including portable copies. Disable **Téléchargement automatique** to switch to manual checks.
+
 ## Local profile
 
 Brume keeps settings, session state, history, bookmarks and WebView2 data under `%LOCALAPPDATA%\Brume`. Close Brume before making a backup. Keep this folder private. Uninstalling the application leaves the profile in place.

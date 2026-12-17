@@ -3,6 +3,7 @@
 #include "browser.h"
 #include <commctrl.h>
 #include "extensions.h"
+#include "update.h"
 #include <future>
 
 namespace brume {
@@ -16,7 +17,7 @@ inline constexpr float densityScale[] = {.9f,1.f,1.15f,1.3f};
 inline constexpr wchar_t windowClass[] = L"Brume.MainWindow";
 enum class Action {
     none, collapse, back, forward, reload, location, bookmark, downloads, menu,
-    minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, search, go,
+    minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, search, go, installUpdate,
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
     previous, first, last, zoomIn, zoomOut, zoomReset,
     bookmarks, barEntry, extensionButton, density, eco, showMemory, addBookmark,
@@ -49,6 +50,8 @@ public:
     bool create(const std::wstring& url = {});
     HWND handle() const { return window; }
     bool translate(MSG& message);
+    void startUpdates();
+    updates::Package installOnExit;
 
 protected:
     void redraw(bool pageChanged = false) override;
@@ -122,6 +125,14 @@ protected:
     void drawDownloads(Gdiplus::Graphics& g);
 
 private:
+    ULONGLONG nextUpdate = 0;
+    std::future<updates::Package> checking;
+    updates::Package available;
+    std::wstring updateStatus;
+    bool manualCheck = false;
+    void checkUpdates(bool manual);
+    void pollUpdates();
+    std::wstring updateDetail() const;
     void showDownloads();
     void closeDownloads();
     void positionDownloads();

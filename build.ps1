@@ -163,7 +163,7 @@ if ($end -like '*default-manifest.o*') {
     $flags += '-specs=.deps/app.specs'
 }
 $libs = @("$sdk\Lib\$($kit.Name)\um\x64\winsqlite3.lib",'dist/WebView2Loader.dll','-lgdiplus','-lgdi32','-ldwmapi','-lcomctl32','-lole32',
-          '-ldwrite','-ld2d1','-lwindowscodecs','-lbcrypt','-lcrypt32','-luuid','-lshell32','-lshlwapi','-lnormaliz','-lws2_32','-lpsapi')
+          '-ldwrite','-ld2d1','-lwindowscodecs','-lbcrypt','-lcrypt32','-luuid','-lshell32','-lshlwapi','-lnormaliz','-lws2_32','-lpsapi','-lwinhttp')
 function Build-Binary([string]$target, [string[]]$sources) {
     & $Compiler @flags @sources @libs -o $target
     if ($LASTEXITCODE) { throw "Failed to build $target" }
@@ -185,13 +185,16 @@ if ($LASTEXITCODE) { throw 'lz4 compilation failed' }
 & "$bin\windres.exe" -I src -I .deps src/brume.rc -O coff -o .deps/brume.res
 if ($LASTEXITCODE) { throw 'Resource build failed' }
 $core = @('.deps/brume.res','.deps/lz4.o','.deps/yyjson.o')
-foreach ($unit in 'profile','processes','browser','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools') {
+foreach ($unit in 'profile','processes','browser','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools','update') {
     & $Compiler @flags -c "src/$unit.cpp" -o ".deps/$unit.o"
     if ($LASTEXITCODE) { throw "Failed to compile $unit" }
     $core += ".deps/$unit.o"
 }
 Build-Binary 'dist/Brume.exe' ($core + @('-mwindows','-municode','src/main.cpp'))
 if ($Test) {
+    Build-Binary '.deps/update-tests.exe' @('.deps/update.o','.deps/yyjson.o','tests/update.cpp')
+    & .\.deps\update-tests.exe
+    if ($LASTEXITCODE) { throw 'Update tests failed' }
     Build-Binary '.deps/profile-tests.exe' @('.deps/profile.o','tests/profile.cpp')
     & .\.deps\profile-tests.exe
     if ($LASTEXITCODE) { throw 'Profile tests failed' }

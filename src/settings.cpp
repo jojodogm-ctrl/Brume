@@ -316,6 +316,7 @@ void Window::settingsAction(Target target) {
         return setPreference(key,pick-1);
     }
     switch (key) {
+    case pref::checkUpdate: return checkUpdates(true);
     case pref::openHome: return openHomePage();
     case pref::sitePermissions: return sitePermissions();
     case pref::importData: return showHub(importer);
