@@ -87,6 +87,15 @@ public:
             check(glass ? sample.GetAlpha()<255 && sample.GetAlpha()>0 : sample.GetAlpha()==255,"Sidebar alpha");
             surface.GetPixel(w-35,h-40,&sample);
             bool loading = !current().pageReady && !current().page.url.empty();
+            if (loading && !current().failed && !current().slow && panel==Action::none) {
+                auto bounds = pixels(page,scale);
+                for (int y=bounds.top+12;y<bounds.bottom-12;y+=5)
+                    for (int x=bounds.left+12;x<bounds.right-12;x+=5) {
+                        Color pixel;
+                        surface.GetPixel(x,y,&pixel);
+                        check(pixel.GetValue()==0xff2c2c2c,"Keep the loading surface free of placeholder content");
+                    }
+            }
             check((sample.GetAlpha()==255)==(panel!=Action::none || loading || prefs.landscape || backdrop==Backdrop::solid),
                   "Keep the loading page opaque and respect the home backdrop");
             Bitmap view(previewW ? previewW : w,previewH ? previewH : h,PixelFormat32bppPARGB);
@@ -1725,7 +1734,7 @@ public:
         check(pump(5000,[&] {return current().navigation && current().loading && !current().pageReady;}),"Start slow page");
         pump(440);
         screenshot(1280,820,1,L".deps/loading-page.png");
-        check(!current().pageReady && pageFade.skeleton>0 && !has({retry}),"Show a placeholder during a slow first paint");
+        check(!current().pageReady && !pageFade.layer && !has({retry}),"Wait quietly for a slow first paint");
         current().openingAt = GetTickCount64()-13000;
         maintain();
         check(has({retry}),"A stalled navigation can be retried");
@@ -1785,6 +1794,7 @@ public:
         SendMessage(window,WM_LBUTTONUP,0,end);
         check(tabs[3]->page.url==site.url(40) && pinnedTab(site.url(43))==1,"Reorder across a pinned tab");
         move(3,1);
+        scriptResult(current().web.Get(),L"document.body.style.background='#f0e0d0'");
         pump(200);
         int changes = 0;
         SUBCLASSPROC observe = [](HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) -> LRESULT {
@@ -1817,15 +1827,17 @@ public:
             MapWindowPoints(HWND_DESKTOP,window,reinterpret_cast<POINT*>(&area),2);
             auto wanted = pixels(page,scale);
             check(EqualRect(&area,&wanted) && GetParent(layer)==window,"Limit the resized fade to the page");
-            pageFade.start -= pageFade.duration;
-            SendMessage(window,WM_TIMER,pageTimer,0);
-            check(!outgoing && pageFade.layer==layer && pageFade.from==255 && !pageFade.to,
-                  "Switch views behind a fully opaque layer");
+            check(pump(1200,[&]{return !outgoing;}) && pageFade.layer==layer && pageFade.from==255 &&
+                  !pageFade.to && pageFade.frame,"Cover the switch with the outgoing frame");
+            Color previous;
+            pageFade.frame->GetPixel(30,30,&previous);
+            check(std::abs(previous.GetRed()-240)<6 && std::abs(previous.GetGreen()-224)<6 &&
+                  std::abs(previous.GetBlue()-208)<6,"Hold the actual page color instead of a dark flash");
             checkVisible();
             current().frameUntil = GetTickCount64()+65;
             SendMessage(window,WM_TIMER,pageTimer,0);
             check(pageFade.opacity==255,"Cover the resumed view until its next paint");
-            check(pump(550,[&]{return !current().frameUntil;}),"Bound the wait for a hidden renderer");
+            check(pump(550,[&]{return !current().frameUntil && pageFade.start;}),"Bound the wait for a hidden renderer");
             pageFade.start = GetTickCount64()-pageFade.duration/2;
             SendMessage(window,WM_TIMER,pageTimer,0);
             BYTE alpha = 255;
@@ -1841,7 +1853,7 @@ public:
             SendMessage(window,WM_TIMER,pageTimer,0);
             int opacity = pageFade.opacity;
             click({pin,0});
-            check(!outgoing && !pageFade.to && pageFade.from==opacity,"Reverse a switch without a flash");
+            check(!outgoing && !pageFade.to && pageFade.from==opacity && !pageFade.pending,"Reverse a switch without a flash");
             checkVisible();
         }
         options[pref::motion] = 0;

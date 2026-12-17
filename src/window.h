@@ -98,7 +98,8 @@ protected:
     struct PageFade {
         HWND layer = nullptr;
         ULONGLONG start = 0;
-        float skeleton = 0;
+        ComPtr<IStream> pending;
+        Icon frame;
         int from = 0, to = 0, opacity = 0, duration = 0;
     } pageFade;
     void showTooltip();
@@ -162,8 +163,7 @@ private:
     void stopPageFade();
     bool animatePage(int from, int to, int duration);
     static LRESULT CALLBACK contentProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data);
-    void drawPageSkeleton(Gdiplus::Graphics& g, Gdiplus::RectF area, float alpha);
-    Gdiplus::RectF pageSkeletonBounds() const;
+    void holdPageFrame(IStream* stream);
     ULONGLONG nextUpdate = 0;
     std::future<updates::Package> checking;
     updates::Package available;

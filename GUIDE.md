@@ -10,7 +10,7 @@ To use Brume as your default browser, open **Paramètres → Général → Navig
 
 ## Tabs and bookmarks
 
-Pages fade in as their first content becomes available. When switching or closing tabs, Brume keeps the previous view visible during the fade. Slower pages, extension cards and import previews show placeholders while loading. Turn off animations in Brume or Windows for instant transitions.
+Pages fade in as their first content becomes available. When switching or closing tabs, Brume blends the previous view into the next page. The outgoing frame is held in memory only for the transition. Extension cards and import previews have their own loading placeholders. Turn off animations in Brume or Windows for instant transitions.
 
 Drag the divider at the right edge of the sidebar. The page resizes as you drag. Drag the divider to the left to fold the sidebar, or double-click it to restore automatic sizing. Brume remembers the preferred width and limits it when the window is narrow.
 

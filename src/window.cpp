@@ -1,4 +1,5 @@
 #include "window.h"
+#include "callback.h"
 #include "defaults.h"
 #include "brume-version.h"
 #include <windowsx.h>
@@ -76,15 +77,16 @@ LRESULT CALLBACK Window::contentProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UI
     if (msg!=WM_PAINT && msg!=WM_PRINTCLIENT && msg!=WM_ERASEBKGND) return DefSubclassProc(hwnd,msg,w,l);
     PAINTSTRUCT ps{};
     HDC dc = msg==WM_PAINT ? BeginPaint(hwnd,&ps) : HDC(w);
-    fillGlass(dc,0xff2c2c2c);
     auto* self = reinterpret_cast<Window*>(data);
-    if (self && self->pageFade.skeleton>0 && msg!=WM_ERASEBKGND) {
+    if (self && self->pageFade.frame) {
+        RECT area{};
+        GetClientRect(hwnd,&area);
         Graphics g(dc);
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        g.ScaleTransform(self->scale,self->scale);
-        g.TranslateTransform(-self->page.X,-self->page.Y);
-        self->drawPageSkeleton(g,self->pageSkeletonBounds(),self->pageFade.skeleton);
-    }
+        g.SetCompositingMode(CompositingModeSourceCopy);
+        g.SetPixelOffsetMode(PixelOffsetModeHalf);
+        g.SetInterpolationMode(InterpolationModeNearestNeighbor);
+        g.DrawImage(self->pageFade.frame.get(),0,0,int(area.right),int(area.bottom));
+    } else fillGlass(dc,0xff2c2c2c);
     if (msg==WM_PAINT) EndPaint(hwnd,&ps);
     return msg==WM_ERASEBKGND;
 }
@@ -252,8 +254,6 @@ void Window::advanceEffects() {
     KillTimer(window,effectsTimer);
     frameDelay = 0;
     if (!ready || minimized) return;
-    if (panel==none && !current().pageReady && current().openingAt && !current().failed && !current().slow)
-        invalidate(pageSkeletonBounds());
     if (hub.waitAt || hub.revealAt || (panel==addons && hub.loading)) invalidate(hub.area);
     auto& motion = playerMotion;
     if (motion.start) {
@@ -784,7 +784,8 @@ void Window::positionPageFade() {
 bool Window::animatePage(int from, int to, int duration) {
     if (!animations || full || panel!=none || minimized || !IsWindowVisible(window)) return false;
     auto& fade = pageFade;
-    if (!fade.layer) {
+    bool created = !fade.layer;
+    if (created) {
         fade.layer = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE,L"STATIC",L"",
             WS_CHILD | SS_NOTIFY,0,0,0,0,window,nullptr,GetModuleHandle(nullptr),nullptr);
         if (!fade.layer) return false;
@@ -804,29 +805,41 @@ bool Window::animatePage(int from, int to, int duration) {
         stopPageFade();
         return false;
     }
-    positionPageFade();
-    InvalidateRect(fade.layer,nullptr,FALSE);
-    UpdateWindow(fade.layer);
+    if (created) {
+        positionPageFade();
+        UpdateWindow(fade.layer);
+    }
     return true;
 }
 
 bool Window::fadeOutPage(bool switching) {
-    pageFade.skeleton = 0;
-    return animatePage(pageFade.opacity,switching ? 255 : 160,switching ? 80 : 135);
+    auto& fade = pageFade;
+    auto& tab = current();
+    if (!tab.web || !animatePage(fade.opacity,255,switching ? 240 : 900)) return false;
+    fade.pending.Reset();
+    if (fade.opacity==255) return true;
+    ComPtr<IStream> stream;
+    if (FAILED(CreateStreamOnHGlobal(nullptr,TRUE,&stream))) return true;
+    fade.pending = stream;
+    auto hr = tab.web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,stream.Get(),
+        HANDLER(ICoreWebView2CapturePreviewCompletedHandler,[this,stream,life=std::weak_ptr(lifetime)](HRESULT hr) {
+            if (life.expired() || pageFade.pending.Get()!=stream.Get()) return;
+            pageFade.pending.Reset();
+            if (SUCCEEDED(hr)) holdPageFrame(stream.Get());
+        }));
+    if (FAILED(hr)) fade.pending.Reset();
+    return true;
 }
 
 void Window::fadeInPage(bool entering) {
     if (outgoing || current().awaitingPaint || (!entering && !pageFade.to)) return;
-    if (!current().pageReady && !current().page.url.empty()) return stopPageFade();
-    auto start = current().openingAt ? current().openingAt : pageFade.start;
-    auto delay = start ? GetTickCount64()-start : 0;
-    int duration = 140+int(std::min<ULONGLONG>(90,delay/10));
-    int opacity = entering ? 255 : pageFade.opacity;
-    if (!entering || !current().openingAt) pageFade.skeleton = 0;
-    if (!opacity || !animatePage(opacity,0,duration)) return stopPageFade();
+    pageFade.pending.Reset();
+    int opacity = entering && !pageFade.layer ? 255 : pageFade.opacity;
+    if (!opacity || !animatePage(opacity,0,155)) return stopPageFade();
     auto& t = current();
-    if (t.pageReady && t.web && opacity==255) {
-        t.frameUntil = GetTickCount64()+220;
+    if (t.pageReady && t.web) {
+        pageFade.start = 0;
+        t.frameUntil = GetTickCount64()+280;
         auto script = L"requestAnimationFrame(()=>requestAnimationFrame(()=>window.chrome.webview.postMessage('frame:"+
                       std::to_wstring(t.frameUntil)+L"')))";
         if (FAILED(t.web->ExecuteScript(script.c_str(),nullptr))) t.frameUntil = 0;
@@ -837,12 +850,19 @@ void Window::advancePageFade() {
     auto& fade = pageFade;
     if (!fade.layer) return;
     auto now = GetTickCount64();
-    if (!fade.to && current().frameUntil) {
-        if (now<current().frameUntil) {
-            fade.start = now;
-            return;
+    if (fade.to) {
+        if (now-fade.start<UINT(fade.duration)) {
+            if (fade.pending || current().awaitingPaint) return;
+            if (outgoing && !current().pageReady && current().openingAt && !current().failed) return;
         }
+        if (outgoing) return finishPageSwitch();
+        current().awaitingPaint = false;
+        return fadeInPage(false);
+    }
+    if (!fade.start) {
+        if (now<current().frameUntil) return;
         current().frameUntil = 0;
+        fade.start = now;
     }
     auto elapsed = now-fade.start;
     float t = std::min(1.f,float(elapsed)/fade.duration);
@@ -852,12 +872,7 @@ void Window::advancePageFade() {
         if (!SetLayeredWindowAttributes(fade.layer,0,BYTE(alpha),LWA_ALPHA)) return stopPageFade();
         fade.opacity = alpha;
     }
-    if (t<1) return;
-    if (outgoing) return finishPageSwitch();
-    if (!fade.to) return stopPageFade();
-    if (elapsed<900 && current().awaitingPaint && SetTimer(window,pageTimer,UINT(900-elapsed),nullptr)) return;
-    current().awaitingPaint = false;
-    fadeInPage(false);
+    if (t>=1) stopPageFade();
 }
 
 void Window::stopPageFade() {
@@ -887,7 +902,8 @@ void Window::redraw(bool pageChanged) {
     bool switching = visible != bool(GetWindowLongPtr(content, GWL_STYLE) & WS_VISIBLE);
     if (switching && !visible) ShowWindow(content,SW_HIDE);
     if (panel==none && visible) fadeInPage(switching);
-    if (switching && visible) ShowWindow(content,SW_SHOWNA);
+    if (switching && visible)
+        SetWindowPos(content,pageFade.layer,0,0,0,0,SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
     if (pageChanged || switching || panel!=none) InvalidateRect(window, nullptr, FALSE);
     else {
         invalidate({0,0,sidebar,height});

@@ -882,26 +882,26 @@ void Window::paintPlayer(Graphics& g) {
     g.Restore(state);
 }
 
-RectF Window::pageSkeletonBounds() const {
-    float w = std::min(730.f,page.Width*.76f);
-    float h = std::min(334.f,page.Height*.73f);
-    return {page.X+(page.Width-w)/2,page.Y+(page.Height-h)*.38f,w,h};
-}
-
-void Window::drawPageSkeleton(Graphics& g, RectF area, float alpha) {
-    Skeleton skeleton(animations,alpha*.8f);
-    float x = area.X, y = area.Y, w = area.Width;
-    skeleton.bar(g,{x,y,34,34},1,12);
-    skeleton.bar(g,{x+48,y+4,w*.21f,10});
-    skeleton.bar(g,{x+48,y+23,w*.13f,7},.6f);
-    skeleton.bar(g,{x,y+69,w*.64f,19},1.2f,7);
-    skeleton.bar(g,{x,y+106,w*.92f,9},.8f);
-    skeleton.bar(g,{x,y+128,w*.73f,9},.8f);
-    float span = (w-18)/2;
-    for (float left : {x,x+span+18}) {
-        skeleton.bar(g,{left,y+170,span,area.Height-211},.55f,12);
-        skeleton.bar(g,{left,area.GetBottom()-24,span*.7f,9});
+void Window::holdPageFrame(IStream* stream) {
+    if (FAILED(stream->Seek({},STREAM_SEEK_SET,nullptr))) return;
+    Bitmap source(stream);
+    int w = source.GetWidth(), h = source.GetHeight();
+    if (!w || !h) return;
+    auto image = std::make_shared<Bitmap>(w,h,PixelFormat32bppPARGB);
+    auto& fade = pageFade;
+    {
+        Graphics g(image.get());
+        if (g.DrawImage(&source,0,0,w,h)!=Ok) return;
+        if (fade.opacity && fade.frame) {
+            layer(g,*fade.frame,0,0,fade.opacity/255.f);
+        } else if (fade.opacity) {
+            SolidBrush background(Color(BYTE(fade.opacity),44,44,44));
+            g.FillRectangle(&background,0,0,w,h);
+        }
     }
+    fade.frame = std::move(image);
+    RedrawWindow(fade.layer,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+    if (SetLayeredWindowAttributes(fade.layer,0,255,LWA_ALPHA)) fade.opacity = 255;
 }
 
 void Window::draw(Graphics& g) {
@@ -921,7 +921,6 @@ void Window::draw(Graphics& g) {
             else box(g,page,pageRadius,Color(0x1bffffff));
         } else {
             box(g,page,pageRadius,Color(0xff2c2c2c),edge);
-            pageFade.skeleton = 0;
             if (active.failed || active.slow) {
                 float x = page.X + page.Width/2, y = page.Y + page.Height/2;
                 mark(g,x-20,y-73,40,peach);
@@ -930,10 +929,6 @@ void Window::draw(Graphics& g) {
                 text(g,caption,{page.X,y-20,page.Width,32},16,light,bold,StringAlignmentCenter);
                 box(g,{x-70,y+30,140,38},11,peach);
                 text(g,L"Réessayer",{x-70,y+30,140,38},14,focusColor,bold,StringAlignmentCenter);
-            } else if (active.openingAt && !outgoing) {
-                pageFade.skeleton = progressSince(active.openingAt+185,185);
-                drawPageSkeleton(g,pageSkeletonBounds(),pageFade.skeleton);
-                requestFrame(pageFade.skeleton<1 ? 25 : 55);
             }
         }
     }
