@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include "extensions.h"
 #include "update.h"
+#include <chrono>
 #include <future>
 
 namespace brume {
@@ -189,6 +190,9 @@ private:
     std::vector<int> tabOrder;
     float splitY = 0, tabsY = 0;
     float gripStart = 0;
+    std::chrono::steady_clock::time_point gripFrame{};
+    int gripPosition = 0;
+    bool gripPending = false;
     float openness = 1, slideFrom = 1;
     ULONGLONG slideStart = 0;
     UINT slideDuration = 0;
@@ -303,8 +307,10 @@ private:
     void layout();
     bool snapPreview = false;
     void sizeViewport(int w, int h);
+    void resizeGrip(int position, bool immediate = false);
     void dragSidebar(int x);
     void toggleSidebar();
+    void settleSidebar();
     void animateSidebar();
     void layoutSidebar();
     void placeContent(bool sliding = false);

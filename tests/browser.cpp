@@ -477,6 +477,17 @@ public:
         check(pump(2500,[&]{return current().scrollY==830;}),"Scroll before toggling");
         auto original = current().view;
         auto initial = pageValue(L"innerWidth");
+        auto checkEdges = [&] {
+            RECT host{}, view{}, clip{};
+            GetWindowRect(content,&host);
+            MapWindowPoints(HWND_DESKTOP,window,reinterpret_cast<POINT*>(&host),2);
+            auto area = pixels(page,scale);
+            RECT expected{0,0,area.right-area.left,area.bottom-area.top};
+            check(EqualRect(&host,&area) && SUCCEEDED(current().controller->get_Bounds(&view)) &&
+                  EqualRect(&view,&expected),"Match both the host and the browser viewport to the divider");
+            check(GetWindowRgnBox(content,&clip)>NULLREGION && clip.left==0 &&
+                  std::abs(clip.right-expected.right)<=1,"Use the entire page surface");
+        };
         auto sample = [](const char* label) {
             std::vector<ProcessSample> parts;
             auto total = measure(&parts);
@@ -494,19 +505,14 @@ public:
             auto last = start;
             pump(250,[&]{
                 check(folding ? sidebar<=last : sidebar>=last,"Monotonic sidebar");
-                RECT clip{};
-                check(GetWindowRgnBox(content,&clip)>NULLREGION,"Active content clip");
-                MapWindowPoints(content,window,reinterpret_cast<POINT*>(&clip),2);
-                auto target = pixels(page,scale);
-                check(std::abs(clip.left-target.left)<=1 && std::abs(clip.right-target.right)<=1,
-                      "Page follows the sidebar edge");
+                checkEdges();
                 if (sidebar!=last) ++frames;
                 last=sidebar;
                 return false;
             });
             check(folding ? sidebar==54 : sidebar==std::clamp(std::round(width*.185f),188.f,234.f),
                   "Sidebar endpoint");
-            check(pageValue(L"window.resizes")==L"1","One viewport resize per toggle");
+            checkViewport();
             check(current().view==original && pageValue(L"Math.round(scrollY)")==L"830","Keep live scrolled view");
             if (!i) std::printf("Sidebar width steps %u\n",frames);
         }
@@ -526,26 +532,28 @@ public:
             auto end = MAKELPARAM(std::lround((target-4)*scale),HIWORD(start));
             SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,start);
             check(GetCapture()==window,"Capture the sidebar divider");
-            RECT surface{};
+            auto startWidth = sidebar;
+            auto lastWidth = pageValue(L"innerWidth");
             for (int step=1;step<=18;++step) {
                 int x = LOWORD(start)+(LOWORD(end)-LOWORD(start))*step/18;
                 SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,HIWORD(start)));
-                pump(12);
-                RECT actual{}, clip{};
-                GetWindowRect(content,&actual);
-                if (step==1) surface = actual;
-                check(EqualRect(&surface,&actual),"Keep the page stationary during a divider drag");
-                check(GetWindowRgnBox(content,&clip)>NULLREGION,"Clip the page to the divider");
-                MapWindowPoints(content,window,reinterpret_cast<POINT*>(&clip),2);
-                auto visible = pixels(page,scale);
-                check(std::abs(clip.left-visible.left)<=1 && std::abs(clip.right-visible.right)<=1,
-                      "Match the visible page to the moving divider");
+                float wanted = startWidth+(x-LOWORD(start))/scale;
+                check(pump(500,[&]{return std::abs(sidebar-wanted)<=1;}),"Follow the mouse while held");
+                checkEdges();
+                if (step%6==0) {
+                    checkViewport();
+                    auto next = pageValue(L"innerWidth");
+                    check(next!=lastWidth && GetCapture()==window,"Reflow the live document before release");
+                    lastWidth = next;
+                }
             }
             if (loseCapture) ReleaseCapture();
             else SendMessage(window,WM_LBUTTONUP,0,end);
+            pump(220);
+            checkEdges();
             checkViewport();
-            check(current().view==original && pageValue(L"window.resizes<=2 && Math.round(scrollY)===830")==L"true",
-                  "Drag without reloading or reflowing at each mouse position");
+            check(current().view==original && pageValue(L"window.resizes>=3 && Math.round(scrollY)===830")==L"true",
+                  "Resize without reloading or losing the scroll position");
         };
         drag(318);
         check(std::abs(sidebar-318)<=1 && loadPreferences(profileDirectory()/"preferences.dat").sidebarWidth==sidebar,
@@ -554,6 +562,15 @@ public:
         check(prefs.compact && sidebar==54,"Fold the sidebar from the divider");
         drag(300);
         check(!prefs.compact && std::abs(sidebar-300)<=1,"Expand a collapsed sidebar by dragging");
+        auto start = center({sidebarGrip});
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,start);
+        for (int w=301;w<=380;++w)
+            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(std::lround((w-4)*scale),HIWORD(start)));
+        ReleaseCapture();
+        pump(50);
+        check(std::abs(sidebar-380)<=1 && GetCapture()!=window,"Flush the last divider position on capture loss");
+        checkEdges();
+        checkViewport();
         screenshot(960,598,1.25f,L".deps/sidebar-custom.png");
         SendMessage(window,WM_LBUTTONDBLCLK,MK_LBUTTON,center({sidebarGrip}));
         checkViewport();

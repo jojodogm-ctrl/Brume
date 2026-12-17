@@ -13,7 +13,7 @@ using enum Action;
 
 namespace {
 constexpr UINT commandMessage = WM_APP + 2;
-constexpr UINT volumeTimer = 15;
+constexpr UINT volumeTimer = 15, gripTimer = 17;
 constexpr UINT housekeeping = 2, dismiss = 3, hoverTimer = 5, slideTimer = 9, landingTimer = 10, dragTimer = 11, rowsTimer = 12;
 constexpr COLORREF fieldColor = RGB(48, 48, 48);
 
@@ -322,7 +322,7 @@ void Window::recalculate() {
     auto addControl = [this](Action a, RectF b, std::wstring text = {}, int i = -1) {
         controls.push_back({{a,i},b,std::move(text)});
     };
-    if (!slideDuration) openness = prefs.compact ? 0.f : 1.f;
+    if (!slideDuration && pressed.action!=sidebarGrip) openness = prefs.compact ? 0.f : 1.f;
     page = pageBounds(width,height,openness,prefs.bookmarkBar,full,options.sidebarWidth);
     sidebar = page.X;
     tabOrder.clear();
@@ -479,28 +479,38 @@ void Window::placeContent(bool sliding) {
     snapPreview = false;
     auto rect = pixels(page,scale);
     int w = rect.right-rect.left, h = rect.bottom-rect.top;
-    // Keep the right edge stationary and expose the existing surface as the divider moves.
-    int viewport = w;
-    if (sliding)
-        viewport = w<=bounds.right ? bounds.right : rect.right-std::lround(54*scale);
-    int inset = viewport-w;
-    if (!sliding || bounds.right!=viewport || bounds.bottom!=h) {
-        resize({0,0,viewport,h});
-        SetWindowPos(content,nullptr,rect.left-inset,rect.top,viewport,h,SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS);
-    }
+    resize({0,0,w,h});
+    SetWindowPos(content,nullptr,rect.left,rect.top,w,h,SWP_NOACTIVATE | SWP_NOZORDER | (sliding ? 0 : SWP_NOCOPYBITS));
     int radius = std::lround(scale*2*pageRadius);
-    HRGN clip = full ? nullptr : CreateRoundRectRgn(inset,0,inset+w+1,h+1,radius,radius);
+    HRGN clip = full ? nullptr : CreateRoundRectRgn(0,0,w+1,h+1,radius,radius);
     if (!SetWindowRgn(content,clip,!sliding) && clip) DeleteObject(clip);
     if (pageFade.layer) positionPageFade();
     if (flyout && !flyout->settings) positionExtension();
     positionField();
 }
 
+void Window::resizeGrip(int position, bool immediate) {
+    auto now = std::chrono::steady_clock::now();
+    if (!immediate && now-gripFrame < std::chrono::milliseconds(8)) {
+        gripPosition = position;
+        if (!gripPending) gripPending = SetTimer(window,gripTimer,10,nullptr)!=0;
+        if (gripPending) return;
+    }
+    if (gripPending) KillTimer(window,gripTimer);
+    gripPending = false;
+    gripFrame = now;
+    if (pressed.action==sidebarGrip) dragSidebar(position);
+    if (pressed.action==mediaGrip) dragPlayer(position);
+}
+
 void Window::dragSidebar(int x) {
     int desired = std::lround((x-pressPoint.x)/scale+gripStart);
     bool compact = desired<120;
     int size = compact ? options.sidebarWidth : int(expandedWidth(width,desired));
-    if (prefs.compact==compact && (compact || size==std::lround(sidebar))) return;
+    float expanded = expandedWidth(width,size);
+    float next = std::clamp(float(desired),54.f,expanded);
+    if (next==sidebar) return;
+    openness = (next-54)/(expanded-54);
     if (prefs.compact!=compact) {
         pinTop = compact ? pinTop*3 : pinTop/3;
         prefs.compact = compact;
@@ -515,6 +525,11 @@ void Window::toggleSidebar() {
     int firstPin = pinTop*(prefs.compact ? 1 : 3);
     prefs.compact = !prefs.compact;
     pinTop = firstPin/(prefs.compact ? 1 : 3);
+    settleSidebar();
+    changed();
+}
+
+void Window::settleSidebar() {
     slideFrom = openness;
     slideStart = GetTickCount64();
     float distance = std::abs(slideFrom-(prefs.compact ? 0.f : 1.f));
@@ -522,7 +537,6 @@ void Window::toggleSidebar() {
     if (animations && !minimized && !full && slideDuration>16 && SetTimer(window,slideTimer,15,nullptr)) {
         animateSidebar();
     } else layout();
-    changed();
 }
 
 void Window::animateSidebar() {
@@ -539,7 +553,7 @@ void Window::layoutSidebar() {
     int top = tabTop, pins = pinTop;
     ensureVisible();
     if (top!=tabTop || pins!=pinTop) recalculate();
-    placeContent(true);
+    if (previous!=sidebar) placeContent(true);
     if (panel!=none || !current().pageReady) InvalidateRect(window,nullptr,FALSE);
     else {
         invalidate({0,0,std::max(previous,sidebar)+6,height});
@@ -1112,6 +1126,7 @@ void Window::cancelDrag() {
     bool active = dragging;
     bool divider = pressed.action==sidebarGrip;
     bool resized = divider || pressed.action==mediaGrip;
+    if (gripPending && ready) resizeGrip(gripPosition,true);
     if (active) {
         KillTimer(window,dragTimer);
         pill.close();
@@ -1124,7 +1139,7 @@ void Window::cancelDrag() {
     dragging = false;
     drop = {};
     if (GetCapture()==window) ReleaseCapture();
-    if (divider && ready && !minimized) placeContent();
+    if (divider && ready && !minimized && openness!=(prefs.compact ? 0.f : 1.f)) settleSidebar();
     if (resized && ready) saveOptions();
     if (active && ready) {
         if (nativeTips) SendMessage(tips,TTM_ACTIVATE,TRUE,0);
@@ -1664,7 +1679,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_ACTIVATEAPP:
         if (!w) setHot({});
         if (!w && editing==location) hideField();
-        if (!w && (dragging || pressed.action==sidebarGrip)) cancelDrag();
+        if (!w && (dragging || pressed.action==sidebarGrip || pressed.action==mediaGrip)) cancelDrag();
         if (!w && flyout && !flyout->settings) PostMessage(flyout->hwnd,WM_CLOSE,0,0);
         break;
     case WM_MOVE:
@@ -1679,7 +1694,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (ready) {
             closeDownloads();
             hideTooltip();
-            if ((dragging || pressed.action==sidebarGrip) && (w==SIZE_MINIMIZED || l)) cancelDrag();
+            if ((dragging || pressed.action==sidebarGrip || pressed.action==mediaGrip) && (w==SIZE_MINIMIZED || l)) cancelDrag();
             if (w==SIZE_MINIMIZED) closeExtension();
             if (w==SIZE_MINIMIZED && editing==location) hideField();
             visibility(w == SIZE_MINIMIZED);
@@ -1756,12 +1771,12 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_MOUSEMOVE: {
         if (pressed.action==mediaGrip && GetCapture()==window) {
             SetCursor(LoadCursor(nullptr,IDC_SIZENS));
-            dragPlayer(pt.y);
+            resizeGrip(pt.y);
             return 0;
         }
         if (pressed.action==sidebarGrip && GetCapture()==window) {
             SetCursor(LoadCursor(nullptr,IDC_SIZEWE));
-            dragSidebar(pt.x);
+            resizeGrip(pt.x);
             return 0;
         }
         if (pressed.action==mediaVolume && GetCapture()==window) {
@@ -1826,6 +1841,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         if (dragging) cancelDrag();
         pressed = hit(pt);
+        gripFrame = {};
         if (pressed.action==mediaGrip) {
             if (msg==WM_LBUTTONDBLCLK) {
                 pressed = {};
@@ -1836,7 +1852,8 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             gripStart = mediaPanel.Height;
         }
         if (pressed.action==sidebarGrip) {
-            if (slideDuration) layout();
+            KillTimer(window,slideTimer);
+            slideDuration = 0;
             if (msg==WM_LBUTTONDBLCLK) {
                 pressed = {};
                 options.sidebarWidth = 0;
@@ -1868,13 +1885,13 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_LBUTTONUP: {
         if (pressed.action==mediaGrip || pressed.action==mediaVolume) {
-            if (pressed.action==mediaGrip) dragPlayer(pt.y);
+            if (pressed.action==mediaGrip) resizeGrip(pt.y,true);
             else mediaVolumeAt(pt.x);
             cancelDrag();
             return 0;
         }
         if (pressed.action==sidebarGrip) {
-            dragSidebar(pt.x);
+            resizeGrip(pt.x,true);
             cancelDrag();
             return 0;
         }
@@ -1963,6 +1980,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return TRUE;
     case WM_TIMER:
         if (!ready) return 0;
+        if (w==gripTimer) {
+            if (gripPending) resizeGrip(gripPosition,true);
+            return 0;
+        }
         if (w==pageTimer) {
             advancePageFade();
             return 0;
