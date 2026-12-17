@@ -1,0 +1,148 @@
+#pragma once
+
+#include "library.h"
+#include <windows.h>
+#include <wrl/client.h>
+#include <WebView2.h>
+#include <gdiplus.h>
+#include <deque>
+#include <functional>
+#include <memory>
+
+namespace brume {
+
+using Microsoft::WRL::ComPtr;
+
+Icon thumbnail(Gdiplus::Image& image);
+
+struct Download {
+    DownloadRecord file;
+    INT64 total = -1;
+    ComPtr<ICoreWebView2DownloadOperation> operation;
+    std::wstring error;
+    bool available = false;
+    bool canCopy() const;
+    ComPtr<IDataObject> dragData() const;
+};
+
+struct Tab {
+    Page page;
+    std::wstring pinUrl;
+    Icon icon;
+    unsigned long long view = 0, hiddenAt = 0, navigation = 0, lastActive = 0, nextTrim = 0;
+    ULONGLONG openingAt = 0;
+    bool creating = false, loading = false, failed = false, pageReady = false;
+    bool slow = false;
+    bool back = false, forward = false, audio = false, edited = false;
+    bool sleeping = false, suspending = false, keep = false;
+    int downloads = 0;
+    int volume = 100;
+    int scrollY = 0, lastTrimY = 0;
+    bool restoreScroll = false;
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> web;
+
+    bool protectedPage() const { return audio || edited || keep || downloads > 0; }
+    bool live() const { return creating || controller; }
+};
+
+inline constexpr UINT deferredMessage = WM_APP + 1;
+inline constexpr UINT saveTimer = 1, restartTimer = 6, trimTimer = 7, ecoTimer = 8;
+
+class Browser {
+public:
+    explicit Browser(std::filesystem::path directory);
+    virtual ~Browser();
+    void begin(HWND hwnd, const std::wstring& url = {});
+    void shutdown();
+    void save();
+    void drain();
+
+    Tab& current() { return *tabs[prefs.active]; }
+    void select(int index);
+    void open(Page page = {}, bool background = false, std::wstring pinUrl = {});
+    void close(int index);
+    void reopen();
+    void move(int from, int to);
+    void visit(const std::wstring& url);
+    void refresh();
+    void focusPage();
+    int pinIndex(const std::wstring& url) const;
+    int pinnedTab(const std::wstring& url) const;
+    void openPin(int index, bool background = false);
+    void maintain(bool release = false);
+    void visibility(bool minimized);
+    void resize(RECT bounds);
+    void changed();
+
+protected:
+    Library library;
+    const std::filesystem::path& profileDirectory() const { return directory; }
+    std::shared_ptr<int> lifetime;
+    void extensionHost(bool required);
+    void coverPage(bool value);
+    void closingView(ICoreWebView2* web);
+    void startEngine(std::function<void(HRESULT,ICoreWebView2Environment*)> done);
+    void recoverPage(Tab& source, bool browserExited);
+    void retryPage();
+    void resumeStarts();
+    void scheduleEco(Tab& tab);
+    void setEco(bool enabled);
+    bool canTrim();
+    bool trimPage();
+    void finishTrim();
+    HWND window = nullptr;
+    HWND content = nullptr;
+    Session prefs;
+    pref::Preferences options;
+    void applyPreferences(Tab& tab, bool zoom);
+    void saveOptions();
+    void clearWebData(COREWEBVIEW2_BROWSING_DATA_KINDS kinds);
+    void startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* args);
+    virtual std::filesystem::path chooseDownload(const std::filesystem::path& suggested);
+    std::vector<std::unique_ptr<Tab>> tabs;
+    std::deque<std::shared_ptr<Download>> transfers;
+    virtual void downloadsChanged(bool started) = 0;
+    IconMap icons;
+    Icon iconFor(const std::wstring& key) const;
+    void rememberIcon(const std::wstring& key, const Icon& icon);
+    RECT bounds{};
+    bool minimized = false;
+    bool ready = false;
+    virtual void redraw(bool pageChanged = false) = 0;
+    virtual void notify(const std::wstring& message) = 0;
+    virtual bool shortcut(UINT key, bool async) = 0;
+    virtual void webFullscreen(bool show) = 0;
+    virtual void selected() = 0;
+    virtual void checkExtensions(ICoreWebView2* web) = 0;
+    virtual void restoreVolume(const Tab& tab) = 0;
+    virtual void handlePageMenus(ICoreWebView2* web) = 0;
+    void queue(std::function<void()> task);
+    virtual bool onBar(const std::wstring& url) const = 0;
+
+private:
+    std::filesystem::path directory;
+    ComPtr<ICoreWebView2Environment> environment;
+    bool initializing = false;
+    std::unique_ptr<void,decltype(&CloseHandle)> departing{nullptr,CloseHandle};
+    ULONGLONG exitDeadline = 0, retryAfter = 0;
+    std::vector<std::function<void()>> starts;
+    std::deque<std::pair<Page,std::wstring>> closed;
+    std::deque<std::function<void()>> pending;
+    bool hosting = false, covered = false;
+    unsigned long long nextView = 0, selection = 0, trimming = 0;
+
+    Tab* find(unsigned long long view);
+    void load(Tab& tab);
+    void create(Tab& tab);
+    void reveal(Tab& tab);
+    void attach(Tab& tab);
+    void finishDownload(Download& item, unsigned long long view);
+    void discard(Tab& tab);
+    void fail(Tab& tab);
+    void suspend(Tab& tab);
+    int viewportHeight() const;
+    void display(Tab& tab, bool show);
+    void releaseEnvironment();
+};
+}

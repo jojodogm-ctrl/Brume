@@ -1,0 +1,2235 @@
+#include "metrics.h"
+#include "window.h"
+#include "catalog.h"
+#include "callback.h"
+#include <dwmapi.h>
+#include <wincrypt.h>
+#include <shlobj.h>
+#include <algorithm>
+#include <fstream>
+#include <cstdio>
+#include <cmath>
+#include <stdexcept>
+
+namespace brume::test {
+using namespace Gdiplus;
+
+void check(bool good, const char* message) {
+    if (!good) throw std::runtime_error(message);
+}
+
+class Harness : public Window {
+public:
+    using Window::Window;
+    ~Harness() {
+        if (IsWindow(window)) {
+            shutdown();
+            DestroyWindow(window);
+        }
+    }
+
+    bool pump(unsigned ms, const std::function<bool()>& condition = {}) {
+        auto until = GetTickCount64() + ms;
+        do {
+            MSG m{};
+            while (PeekMessage(&m, nullptr, 0, 0, PM_REMOVE)) {
+                if (translate(m)) continue;
+                TranslateMessage(&m);
+                DispatchMessage(&m);
+            }
+            if (condition && condition()) return true;
+            MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        } while (GetTickCount64() < until);
+        return false;
+    }
+
+    bool has(Target t) const {
+        return std::any_of(controls.begin(),controls.end(),[&](auto& c) { return c.target==t; });
+    }
+
+    void screenshot(int w, int h, float dpi, const wchar_t* name, int previewW=0, int previewH=0) {
+        float old = scale;
+        scale = dpi*densityScale[prefs.density];
+        width = w / scale;
+        height = h / scale;
+        recalculate();
+        for (auto& c : controls) {
+            if (c.target.action==Action::preference) {
+                check(c.box.Y<height && c.box.GetBottom()>0 && c.box.X>=0 && c.box.GetRight()<=width+.01f,
+                      "Visible portion of scrolling preference");
+            } else check(c.box.X>=0 && c.box.Y>=0 && c.box.GetRight()<=width+.01f &&
+                         c.box.GetBottom()<=height+.01f, "Clipped control");
+        }
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* data = nullptr;
+        HBITMAP buffer = CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&data,nullptr,0);
+        HDC dc = CreateCompatibleDC(nullptr);
+        auto oldBmp = SelectObject(dc,buffer);
+        render(dc,{0,0,w,h});
+        GdiFlush();
+        {
+            Bitmap surface(w,h,w*4,PixelFormat32bppPARGB,static_cast<BYTE*>(data));
+            Color sample;
+            surface.GetPixel(2,h/2,&sample);
+            bool glass = backdrop!=Backdrop::solid && panel!=Action::settings && panel!=Action::addons;
+            check(glass ? sample.GetAlpha()<255 && sample.GetAlpha()>0 : sample.GetAlpha()==255,"Sidebar alpha");
+            surface.GetPixel(w-35,h-40,&sample);
+            check((sample.GetAlpha() == 255) == (panel!=Action::none || prefs.landscape || backdrop == Backdrop::solid), "Start page alpha");
+            Bitmap view(previewW ? previewW : w,previewH ? previewH : h,PixelFormat32bppPARGB);
+            Graphics g(&view);
+            // Composite the real window over a synthetic desktop, never over personal windows.
+            Bitmap desktop(48,30,PixelFormat32bppPARGB);
+            for (int j=0; j<30; ++j) for (int i=0; i<48; ++i) {
+                double x = i/47., y = j/29.;
+                auto glow = [](double a, double b) { return std::exp(-a*a-b*b); };
+                double shade = glow((x-.12)/.33,(y-.18)/.28)+glow((x-.99)/.26,(y-.81)/.26);
+                double sun = glow((x-.57)/.28,(y-.54)/.25) + .56*glow((x-.07)/.27,(y-.69)/.14);
+                int grey = 18+int(116*sun+49*shade);
+                desktop.SetPixel(i,j,Color(grey+int(18*sun),grey,grey-int(12*sun)));
+            }
+            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.DrawImage(&desktop,Rect(0,0,w,h),2,2,44,26,UnitPixel);
+            g.SetInterpolationMode(InterpolationModeNearestNeighbor);
+            g.DrawImage(&surface,0,0,w,h);
+            auto composite = [&](const Overlay& layer) {
+                if (!layer.hwnd || !IsWindowVisible(layer.hwnd)) return;
+                DIBSECTION image{};
+                check(GetObject(layer.image,sizeof(image),&image)==sizeof(image) &&
+                      image.dsBm.bmBits && image.dsBm.bmHeight==layer.size.cy,"Get native overlay image");
+                RECT r{};
+                GetWindowRect(layer.hwnd,&r);
+                MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&r),2);
+                check(r.right-r.left==layer.size.cx && r.bottom-r.top==layer.size.cy,"Native overlay size");
+                Bitmap overlay(layer.size.cx,layer.size.cy,image.dsBm.bmWidthBytes,PixelFormat32bppPARGB,
+                               static_cast<BYTE*>(image.dsBm.bmBits));
+                Color corner, face;
+                overlay.GetPixel(0,0,&corner);
+                overlay.GetPixel(layer.size.cx/2,layer.size.cy/2,&face);
+                check(corner.GetAlpha()==0 && face.GetAlpha()>210 && layer.opacity==255,"Transparent native layer");
+                g.SetPixelOffsetMode(PixelOffsetModeHalf);
+                g.DrawImage(&overlay,Rect(r.left,r.top,layer.size.cx,layer.size.cy));
+            };
+            composite(pill);
+            composite(tooltip);
+            CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+            check(view.Save(name,&png,nullptr) == Ok,"Preview image");
+        }
+        SelectObject(dc,oldBmp);
+        DeleteDC(dc);
+        DeleteObject(buffer);
+        scale = old;
+        SendMessage(window,WM_SIZE,SIZE_RESTORED,0);
+    }
+
+    LPARAM center(Target t) const {
+        for (auto& c : controls) {
+            if (c.target != t) continue;
+            auto p = pixels(c.box, scale);
+            return MAKELPARAM((p.left+p.right)/2, (p.top+p.bottom)/2);
+        }
+        throw std::runtime_error("Missing control " + std::to_string(int(t.action)) + " item " + std::to_string(t.index));
+    }
+
+    void click(Target t) {
+        auto pt = center(t);
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,pt);
+        SendMessage(window,WM_LBUTTONUP,0,pt);
+    }
+
+    Action menuPick = Action::none;
+    bool picked = false, pageMenuSeen = false, editMenuSeen = false;
+
+    void previewMenu(HMENU list) {
+        check(GetMenuItemID(list,0)==0 && (GetMenuState(list,0,MF_BYPOSITION)&MF_DISABLED),
+              "Site header in tab menu");
+        std::vector<DRAWITEMSTRUCT> rows;
+        LONG w = 0, h = 0;
+        for (int i=0;i<GetMenuItemCount(list);++i) {
+            MENUITEMINFO info{};
+            info.cbSize = sizeof(info);
+            info.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_DATA;
+            check(GetMenuItemInfo(list,i,TRUE,&info),"Get menu item");
+            if (!(info.fType&MFT_OWNERDRAW)) return;
+            MEASUREITEMSTRUCT size{};
+            size.CtlType = ODT_MENU;
+            size.itemData = info.dwItemData;
+            check(SendMessage(window,WM_MEASUREITEM,0,LPARAM(&size)) && size.itemHeight,"Menu row height");
+            auto& row = rows.emplace_back();
+            row.CtlType = ODT_MENU;
+            row.itemData = info.dwItemData;
+            row.itemState = info.wID==UINT(menuPick) ? ODS_SELECTED :
+                            (info.fState&MFS_DISABLED) ? ODS_DISABLED : 0;
+            row.rcItem.top = h;
+            h += size.itemHeight;
+            row.rcItem.bottom = h;
+            w = std::max(w,LONG(size.itemWidth));
+        }
+        check(w>0 && h>0,"Menu bounds");
+        Bitmap preview(w,h,PixelFormat32bppRGB);
+        {
+            Graphics graphics(&preview);
+            auto dc = graphics.GetHDC();
+            for (auto& row : rows) {
+                row.rcItem.right = w;
+                row.hDC = dc;
+                check(SendMessage(window,WM_DRAWITEM,0,LPARAM(&row)),"Paint menu row");
+            }
+            graphics.ReleaseHDC(dc);
+        }
+        CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+        check(preview.Save(L".deps/tab-menu.png",&png,nullptr)==Ok,"Tab menu preview");
+    }
+
+    bool drawMenu = false;
+    UINT trackMenu(HMENU list,POINT) override {
+        if (drawMenu) previewMenu(list);
+        if (menuPick==Action::none) {
+            for (int i=0; i<GetMenuItemCount(list); ++i) {
+                auto id = GetMenuItemID(list,i);
+                if (id==WM_UNDO) editMenuSeen = true;
+                if (id>=1000 && id!=UINT(-1)) pageMenuSeen = true;
+            }
+            return 0;
+        }
+        for (int i=0; i<GetMenuItemCount(list); ++i) {
+            if (GetMenuItemID(list,i)!=UINT(menuPick)) continue;
+            picked = true;
+            return UINT(menuPick);
+        }
+        return 0;
+    }
+
+    void rightClick(Target target, Action choice) {
+        menuPick = choice;
+        picked = false;
+        for (auto& c : controls) {
+            if (c.target!=target) continue;
+            auto p = pixels(c.box,scale);
+            SendMessage(window,WM_RBUTTONUP,0,MAKELPARAM((p.left+p.right)/2,(p.top+p.bottom)/2));
+            break;
+        }
+        check(picked,"Missing context action");
+        menuPick = Action::none;
+    }
+
+    void key(UINT code, bool shift = false) {
+        check(dispatchShortcut(code,false,true,shift,false),"Shortcut not handled");
+    }
+
+    void type(const std::wstring& url) {
+        SetWindowText(edit,url.c_str());
+        MSG enter{};
+        enter.hwnd = edit;
+        enter.message = WM_KEYDOWN;
+        enter.wParam = VK_RETURN;
+        check(translate(enter),"Address submission");
+    }
+
+    size_t loaded() {
+        return std::count_if(tabs.begin(),tabs.end(),[](auto& t) { return t->live(); });
+    }
+
+    void wait(int n) {
+        std::wstring title = L"Page " + std::to_wstring(n);
+        if (!pump(10000,[&] { return current().web && !current().loading && current().page.title == title; })) {
+            std::fprintf(stderr,"Timeout loading %d (failed=%d loading=%d title=%ls)\n",
+                         n,current().failed,current().loading,current().page.title.c_str());
+            throw std::runtime_error("Navigation");
+        }
+    }
+
+    void checkGroup(ICoreWebView2* web) {
+        DWORD host = 0;
+        wchar_t title[32]{};
+        GetWindowThreadProcessId(window,&host);
+        GetWindowTextW(window,title,std::size(title));
+        check(host==GetCurrentProcessId() && std::wstring_view(title)==L"Brume" &&
+              !GetWindow(window,GW_OWNER) && (GetWindowLongPtr(window,GWL_EXSTYLE)&WS_EX_APPWINDOW),
+              "Stable main window identity");
+        UINT32 manager = 0;
+        if (web) check(SUCCEEDED(web->get_BrowserProcessId(&manager)) && manager,"Manager PID");
+        std::vector<ProcessSample> parts;
+        auto sample = memoryUsage(manager,&parts);
+        check(sample && sample->processes==parts.size() && parts.front().pid==host,"Host accounting");
+        if (manager) {
+            auto tree = webProcesses();
+            check(std::count(tree.begin(),tree.end(),manager)==1,"Manager descends from Brume");
+            check(std::count_if(parts.begin(),parts.end(),[&](auto& p){return p.pid==manager;})==1,
+                  "Count the manager once");
+        }
+        double sum = 0;
+        for (auto& p : parts) sum += p.privateMiB;
+        check(sum==sample->privateMiB && sum>0,"Sum of private resident pages");
+    }
+
+    Memory report(const char* label) {
+        pump(2000);
+        auto m = measure();
+        checkGroup(current().web.Get());
+        std::printf("%-23s %zu loaded, %u processes, %.1f MiB private resident, %.1f MiB total WS, %.1f MiB commit\n",
+                    label,loaded(),m.processes,m.privateMiB,m.workingMiB,m.committedMiB);
+        return m;
+    }
+
+    void run(TestSite& site) {
+        using enum Action;
+        check(tabs.size()==1 && !current().live(), "Cold start");
+        std::printf("Desktop backdrop: %d, DPI: %.0f\n", int(backdrop), scale*96);
+        check(!prefs.landscape && !has({search}) && !has({tab,0}) && has({add}),"Empty workspace");
+        check(page.Y==68 && urlBox.Height==30 && has({importer,-2}),"Compact toolbar");
+        screenshot(1280,820,1,L".deps/home.png");
+        screenshot(2054,1130,1,L".deps/wide.png");
+        click({add});
+        check(tabs.size()==1 && editing==location,"Focus address without an extra empty tab");
+        command({focus});
+        MSG character{};
+        character.hwnd = window;
+        character.message = WM_CHAR;
+        character.wParam = 'x';
+        check(translate(character) && editing==location && GetWindowTextLength(edit)==1,"Type on empty workspace");
+        command({focus});
+        key('B',true);
+        check(page.Y==40 && !has({importer,-2}) && !prefs.bookmarkBar,"Hide bookmarks");
+        key('B',true);
+        command({density,3});
+        check(prefs.density==3 && !prefs.compact,"Scale chrome");
+        screenshot(1400,900,1,L".deps/large.png");
+        command({density,0});
+        screenshot(1360,820,1.5f,L".deps/fine.png");
+        command({density,1});
+        check(report("Start screen").processes == 1, "Unexpected child on start screen");
+        check(!prefs.showMemory,"Keep RAM display opt-in");
+        rightClick({Action::memory},Action::showMemory);
+        check(prefs.showMemory && engineStopped(),"RAM display works without loading WebView2");
+        screenshot(780,480,1,L".deps/ram-small.png");
+        click({collapse});
+        pump(250);
+        check(prefs.compact,"Compact sidebar");
+        screenshot(1280,800,1.5f,L".deps/compact.png");
+        click({collapse});
+        pump(250);
+        prefs.backdrop = Backdrop::solid;
+        updateBackdrop();
+        screenshot(780,480,1,L".deps/small.png");
+        prefs.backdrop = Backdrop::clear;
+        updateBackdrop();
+        command({artwork});
+        screenshot(1080,720,1,L".deps/landscape.png");
+        click({search});
+        check(editing==search,"Landscape search");
+        command({artwork});
+        check(!has({search}) && editing==none,"Hide landscape search");
+        screenshot(1080,720,1,L".deps/clear.png");
+        click({location});
+        type(site.url(1));
+        wait(1);
+        auto one = report("One document");
+        check(one.processes > 1, "Missing WebView2 processes");
+        current().web->ExecuteScript(L"window.scrollTo(0, 830)",nullptr);
+        check(pump(3000,[&] { return current().scrollY==830; }),"Read scroll position");
+        open({site.url(2),{}});
+        wait(2);
+        maintain(true);
+        key('W');
+        wait(1);
+        current().web->ExecuteScript(L"document.title = 'Scroll ' + Math.round(window.scrollY)",nullptr);
+        check(pump(3000,[&] { return current().page.title==L"Scroll 830"; }),"Restore scroll position");
+        current().web->ExecuteScript(L"document.title='Page 1'",nullptr);
+        wait(1);
+        key('D');
+        check(pinIndex(site.url(1))>=0,"Add favorite");
+        key('L');
+        type(site.url(2));
+        wait(2);
+        check(current().back,"History availability");
+        click({back});
+        wait(1);
+        click({forward});
+        wait(2);
+        click({pin,pinIndex(site.url(1))});
+        wait(1);
+        key('W');
+        wait(2);
+        key('T',true);
+        wait(1);
+        key(VK_TAB);
+        wait(2);
+        key('W');
+        wait(1);
+
+        check(prefs.limit==1,"Minimum mode on first launch");
+        prefs.limit=3;
+        for (int i=2;i<=10;++i) {
+            key('T');
+            type(site.url(i));
+            wait(i);
+            check(loaded()<=3,"Page limit exceeded");
+        }
+        check(tabs.size()==10 && loaded()==3,"Balanced memory policy");
+        report("Ten tabs");
+        visibility(true);
+        checkGroup(current().web.Get());
+        visibility(false);
+        checkGroup(current().web.Get());
+        for (auto& t : tabs) if (t->hiddenAt) t->hiddenAt = GetTickCount64()-16000;
+        maintain();
+        check(pump(4000,[&] { return tabs[7]->sleeping && tabs[8]->sleeping; }),"Suspension");
+        report("After suspension");
+        select(7);
+        check(!current().sleeping,"Resume");
+        wait(8);
+        click({tab,8});
+        wait(9);
+        current().web->ExecuteScript(L"document.getElementById('field').focus(); document.title='Editing';",nullptr);
+        check(pump(2000,[&] { return current().page.title==L"Editing"; }),"Form focus");
+        current().web->CallDevToolsProtocolMethod(L"Input.insertText",LR"({"text":"test"})",nullptr);
+        check(pump(2000,[&] { return current().edited; }),"Edit notification");
+        select(9);
+        tabs[7]->audio = true;
+        maintain(true);
+        check(tabs[7]->live() && tabs[8]->live() && loaded()==3,"Protected audio and edit");
+        tabs[7]->audio = false;
+        maintain(true);
+        check(tabs[8]->live() && loaded()==2,"Protected edit");
+        tabs[8]->edited=false;
+        prefs.limit=1;
+        maintain();
+        check(loaded()==1,"Minimum memory policy");
+        report("Minimum / ten tabs");
+        select(0);
+        wait(1);
+        for (int i=0;i<20;++i) {
+            open({site.url(11),{}});
+            close(prefs.active);
+        }
+        select(3);
+        wait(4);
+        check(loaded()==1,"Rapid switching");
+        save();
+        key('T');
+        check(loaded()==1,"Allow time to type a new address");
+        check(pump(10000,[&] { return loaded()==0; }),"Automatic empty page cleanup");
+        check(pump(10000,engineStopped),"Stop WebView2 after idle page release");
+        auto idle = report("All pages unloaded");
+        check(idle.processes==1,"Release the browser engine at rest");
+        select(3);
+        wait(4);
+        check(pinIndex(site.url(1)) >= 0,"Saved pin");
+    }
+
+    std::wstring pageValue(LPCWSTR script) {
+        auto result = std::make_shared<std::wstring>();
+        auto hr = current().web->ExecuteScript(script,HANDLER(ICoreWebView2ExecuteScriptCompletedHandler,
+            [result](HRESULT,LPCWSTR json){ *result=json ? json : L"null"; }));
+        check(SUCCEEDED(hr) && pump(3000,[&]{return !result->empty();}),"Read page");
+        return *result;
+    }
+
+    void checkSidebar(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        setEco(false);
+        visit(site.url(31));
+        wait(31);
+        pump(650);
+        pageValue(L"window.scrollTo(0,830);window.resizes=0;addEventListener('resize',()=>++window.resizes)");
+        check(pump(2500,[&]{return current().scrollY==830;}),"Scroll before toggling");
+        auto original = current().view;
+        auto initial = pageValue(L"innerWidth");
+        auto sample = [](const char* label) {
+            std::vector<ProcessSample> parts;
+            auto total = measure(&parts);
+            std::printf("Sidebar %s: %u processes, %.2f MiB resident, %.2f MiB commit, %.2f MiB host\n",
+                        label,total.processes,total.privateMiB,total.committedMiB,parts.front().privateMiB);
+        };
+        sample("before");
+        for (int i=0;i<20;++i) {
+            pageValue(L"window.resizes=0");
+            bool folding = !prefs.compact;
+            auto start = sidebar;
+            if (i%2) key('B');
+            else click({collapse});
+            unsigned frames = 0;
+            auto last = start;
+            pump(250,[&]{
+                check(folding ? sidebar<=last : sidebar>=last,"Monotonic sidebar");
+                RECT clip{};
+                check(GetWindowRgnBox(content,&clip)>NULLREGION,"Active content clip");
+                MapWindowPoints(content,window,reinterpret_cast<POINT*>(&clip),2);
+                auto target = pixels(page,scale);
+                check(std::abs(clip.left-target.left)<=1 && std::abs(clip.right-target.right)<=1,
+                      "Page follows the sidebar edge");
+                if (sidebar!=last) ++frames;
+                last=sidebar;
+                return false;
+            });
+            check(folding ? sidebar==54 : sidebar==std::clamp(std::round(width*.185f),188.f,234.f),
+                  "Sidebar endpoint");
+            check(pageValue(L"window.resizes")==L"1","One viewport resize per toggle");
+            check(current().view==original && pageValue(L"Math.round(scrollY)")==L"830","Keep live scrolled view");
+            if (!i) std::printf("Sidebar width steps %u\n",frames);
+        }
+        check(pageValue(L"innerWidth")==initial,"Return to original viewport");
+        pump(650);
+        sample("after");
+        for (int i=0;i<8;++i) {
+            key('B');
+            pump(35);
+        }
+        pump(300);
+        check(!prefs.compact && pageValue(L"innerWidth")==initial && current().view==original,
+              "Rapid reversal restores viewport");
+        close(prefs.active);
+        check(pump(12000,engineStopped),"Stop sidebar test renderer");
+    }
+
+    void checkMaximize() {
+        BOOL cloak = TRUE;
+        check(SUCCEEDED(DwmSetWindowAttribute(window,DWMWA_CLOAK,&cloak,sizeof(cloak))),"Cloak test window");
+        SetWindowLongPtr(window,GWL_EXSTYLE,WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+        auto before = bounds;
+        auto mode = backdrop;
+        struct Observation {
+            Harness* app;
+            RECT early;
+        } observed{this,{}};
+        SUBCLASSPROC observe = [](HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) -> LRESULT {
+            auto& target = *reinterpret_cast<Observation*>(data);
+            if (msg==WM_SIZE && w!=SIZE_MINIMIZED) target.app->current().controller->get_Bounds(&target.early);
+            return DefSubclassProc(hwnd,msg,w,l);
+        };
+        check(SetWindowSubclass(window,observe,3,DWORD_PTR(&observed)),"Watch Windows resize");
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = info.bmiHeader.biHeight = 1;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* data = nullptr;
+        auto dc = CreateCompatibleDC(nullptr);
+        auto pixel = CreateDIBSection(dc,&info,DIB_RGB_COLORS,&data,nullptr,0);
+        auto old = SelectObject(dc,pixel);
+        check(data && old,"Create transition surface");
+        for (auto cmd : {SW_MAXIMIZE,SW_RESTORE,SW_MAXIMIZE,SW_RESTORE}) {
+            observed.early = {};
+            ShowWindow(window,cmd);
+            RECT client{}, actual{};
+            GetClientRect(window,&client);
+            auto area = pixels(page,scale);
+            check(bool(IsZoomed(window))==(cmd==SW_MAXIMIZE) && current().pageReady && IsWindowVisible(content),
+                  "Keep page visible through a native maximize and restore");
+            check(EqualRect(&bounds,&observed.early) && SUCCEEDED(current().controller->get_Bounds(&actual)) &&
+                  EqualRect(&actual,&bounds) && area.right-area.left==bounds.right && area.bottom-area.top==bounds.bottom,
+                  "WebView uses final geometry on entry to WM_SIZE");
+            check(std::lround(width*scale)==client.right && std::lround(height*scale)==client.bottom &&
+                  backdrop==mode && !GetUpdateRect(window,nullptr,FALSE),"Paint the final size synchronously");
+            for (auto hwnd : {window,content}) {
+                auto& color = *static_cast<DWORD*>(data);
+                color = 0;
+                SendMessage(hwnd,WM_ERASEBKGND,WPARAM(dc),0);
+                GdiFlush();
+                check((color>>24)==255 && (color&255)<60,"Keep exposed glass dark and opaque");
+            }
+            if (cmd==SW_RESTORE) check(EqualRect(&before,&bounds),"Restore original page size");
+            if (cmd==SW_MAXIMIZE) {
+                MONITORINFO info{};
+                info.cbSize = sizeof(info);
+                check(GetMonitorInfo(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&info) &&
+                      client.right==info.rcWork.right-info.rcWork.left && client.bottom==info.rcWork.bottom-info.rcWork.top,
+                      "Maximized window fits work area");
+            }
+        }
+        SelectObject(dc,old);
+        DeleteObject(pixel);
+        DeleteDC(dc);
+        RemoveWindowSubclass(window,observe,3);
+        ShowWindow(window,SW_HIDE);
+        std::puts("Native maximize, restore, early WebView sizing and immediate repaint passed");
+    }
+
+    void checkAddressDismissal() {
+        using enum Action;
+        auto url = current().page.url;
+        auto selectAddress = [&] {
+            click({location});
+            SetWindowText(edit,L"unsubmitted");
+            SendMessage(edit,EM_SETSEL,0,-1);
+            check(editing==location && IsWindowVisible(edit),"Address editor is visible");
+        };
+        auto dismissed = [&] {
+            check(editing==none && !IsWindowVisible(edit) && GetFocus()!=edit && current().page.url==url,
+                  "Dismiss the address selection without navigating");
+        };
+        UINT command = 0;
+        SUBCLASSPROC capture = [](HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) -> LRESULT {
+            if (msg==WM_SYSCOMMAND) {
+                *reinterpret_cast<UINT*>(data) = w & 0xfff0;
+                return 0;
+            }
+            return DefSubclassProc(hwnd,msg,w,l);
+        };
+        check(SetWindowSubclass(window,capture,4,DWORD_PTR(&command)),"Watch caption commands");
+        auto caption = [&](float x, float y, UINT msg) {
+            selectAddress();
+            POINT point{std::lround(x*scale),std::lround(y*scale)};
+            ClientToScreen(window,&point);
+            auto at = MAKELPARAM(point.x,point.y);
+            auto hit = SendMessage(window,WM_NCHITTEST,0,at);
+            check(hit==HTCAPTION,"Empty browser space is draggable");
+            command = 0;
+            SendMessage(window,msg,hit,at);
+            dismissed();
+            check(command==(msg==WM_NCLBUTTONDOWN ? SC_MOVE : SC_MAXIMIZE),"Preserve native caption behavior");
+        };
+        caption(width-64,page.Y-2,WM_NCLBUTTONDOWN);
+        caption(24,height-100,WM_NCLBUTTONDOWN);
+        caption(width-64,page.Y-2,WM_NCLBUTTONDBLCLK);
+        RemoveWindowSubclass(window,capture,4);
+        selectAddress();
+        SendMessage(window,WM_PARENTNOTIFY,WM_LBUTTONDOWN,center({location}));
+        check(editing==location,"Click inside the address retains editing");
+        auto at = MAKELPARAM(std::lround((page.X+40)*scale),std::lround((page.Y+50)*scale));
+        if (current().pageReady) SendMessage(window,WM_PARENTNOTIFY,WM_LBUTTONDOWN,at);
+        else {
+            SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,at);
+            SendMessage(window,WM_LBUTTONUP,0,at);
+        }
+        dismissed();
+        std::puts("Address dismissal on empty chrome and page, caption drag and double-click passed");
+    }
+
+    std::filesystem::path chooseDownload(const std::filesystem::path&) override {
+        return {};
+    }
+
+    void checkDownloads(TestSite& site, const std::filesystem::path& folder) {
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        auto preview = [&](const wchar_t* name) {
+            RECT r{};
+            auto popup = downloadMenu.hwnd;
+            check(popup && GetClientRect(popup,&r) && r.right>0 && r.bottom>0,"Download panel visible");
+            Bitmap view(r.right,r.bottom,PixelFormat32bppRGB);
+            {
+                Graphics g(&view);
+                auto dc = g.GetHDC();
+                SendMessage(popup,WM_PRINTCLIENT,WPARAM(dc),0);
+                g.ReleaseHDC(dc);
+            }
+            CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+            check(view.Save(name,&png,nullptr)==Ok,"Download preview");
+        };
+        checkAddressDismissal();
+        key('J');
+        preview(L".deps/downloads-empty.png");
+        SendMessage(downloadMenu.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+        check(!downloadMenu.hwnd,"Close downloads with Escape");
+        visit(site.url(12));
+        wait(12);
+        checkAddressDismissal();
+        auto url = current().page.url;
+        current().page.url = L"https://www.youtube.com/watch?v=ey5Mbxw07IY";
+        screenshot(1280,820,1,L".deps/address.png",1120,40);
+        screenshot(1600,1025,1.25f,L".deps/address-125.png",1400,50);
+        screenshot(1920,1230,1.5f,L".deps/address-150.png",1680,60);
+        current().page.url = url;
+        auto destination = folder/"incoming";
+        auto web = QUERY(current().web.Get(),ICoreWebView2_13);
+        ComPtr<ICoreWebView2Profile> profile;
+        check(std::filesystem::create_directory(destination) && web && SUCCEEDED(web->get_Profile(&profile)) &&
+              SUCCEEDED(profile->put_DefaultDownloadFolderPath(destination.c_str())),"Use isolated downloads");
+        options.destination = destination.wstring();
+        auto download = [&](const wchar_t* path) {
+            std::wstring script = L"const a=document.createElement('a');a.href='/files/";
+            script = L"(()=>{"+script+path+L"';document.body.appendChild(a);a.click();a.remove()})()";
+            check(SUCCEEDED(current().web->ExecuteScript(script.c_str(),nullptr)),"Start download");
+        };
+        download(L"file");
+        check(pump(12000,[&] { return transfers.size()==1 && !transfers[0]->operation; }),"Receive download");
+        auto item = transfers.front();
+        auto source = destination/L"Notes de voyage.txt";
+        check(item->file.path==source && item->file.bytes==12500 && item->canCopy() &&
+              !current().downloads && library.recentDownloads().size()==1,"Remember completed file");
+        BOOL dialogOpen = TRUE;
+        auto dialog = QUERY(current().web.Get(),ICoreWebView2_9);
+        check(dialog && SUCCEEDED(dialog->get_IsDefaultDownloadDialogOpen(&dialogOpen)) && !dialogOpen,"Hide the default dialog");
+        if (!downloadMenu.hwnd) click({Action::downloads});
+        preview(L".deps/downloads.png");
+        auto data = item->dragData();
+        FORMATETC type{CF_HDROP,nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
+        STGMEDIUM medium{};
+        check(data && SUCCEEDED(data->GetData(&type,&medium)),"Shell file drag payload");
+        wchar_t path[1024]{};
+        DragQueryFile(HDROP(medium.hGlobal),0,path,std::size(path));
+        ReleaseStgMedium(&medium);
+        auto target = folder/L"drop";
+        ComPtr<IShellItem> dir;
+        ComPtr<IDropTarget> drop;
+        check(source==path && std::filesystem::create_directory(target) &&
+              SUCCEEDED(SHCreateItemFromParsingName(target.c_str(),nullptr,IID_PPV_ARGS(&dir))) &&
+              SUCCEEDED(dir->BindToHandler(nullptr,BHID_SFUIObject,IID_PPV_ARGS(&drop))),"Create a folder drop target");
+        POINTL point{-25000,-25000};
+        DWORD effect = DROPEFFECT_COPY;
+        check(SUCCEEDED(drop->DragEnter(data.Get(),MK_LBUTTON,point,&effect)) && (effect&DROPEFFECT_COPY),
+              "Windows accepts the file as a copy");
+        effect = DROPEFFECT_COPY;
+        check(SUCCEEDED(drop->Drop(data.Get(),0,point,&effect)) &&
+              pump(2000,[&] { return std::filesystem::exists(target/source.filename()); }) &&
+              std::filesystem::file_size(target/source.filename())==12500 && std::filesystem::file_size(source)==12500,
+              "Drop the file into a Windows folder and preserve the original");
+        auto view = current().view;
+        current().web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",
+            LR"({"type":"mousePressed","x":26,"y":20,"button":"left","buttons":1,"clickCount":1})",nullptr);
+        current().web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",
+            LR"({"type":"mouseReleased","x":26,"y":20,"button":"left","buttons":0,"clickCount":1})",nullptr);
+        check(pump(10000,[&] { return transfers.size()==2 && transfers[0]->available; }) &&
+              current().view==view && transfers[0]->file.path.filename().wstring().starts_with(L"Guide") &&
+              transfers[1]==item && library.recentDownloads().size()==2,"Second download from the same tab");
+        open({site.url(13),{}});
+        wait(13);
+        key('J');
+        download(L"slow");
+        check(pump(10000,[&] { return transfers.size()==3; }),"Receive download from another tab");
+        check(pump(5000,[&] { return current().downloads==1 && transfers[0]->file.bytes>0; }),"Download progress");
+        check(pump(500,[&] { return downloadMenu.rows==3; }),"Update visible download menu");
+        check(!transfers[0]->dragData() && current().protectedPage(),"Block partial file drags and protect source tab");
+        preview(L".deps/downloads-progress.png");
+        auto cancel = MAKELPARAM(std::lround((downloadMenu.width-37)*scale),
+                                 std::lround((downloadMenu.header+downloadMenu.row/2)*scale));
+        SendMessage(downloadMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,cancel);
+        SendMessage(downloadMenu.hwnd,WM_LBUTTONUP,0,cancel);
+        check(pump(5000,[&] { return !current().downloads && !transfers[0]->operation; }) &&
+              !transfers[0]->error.empty() && !transfers[0]->dragData() && library.recentDownloads().size()==2,
+              "Cancel an active file without adding it to history");
+        key('J');
+        check(!downloadMenu.hwnd,"Toggle downloads");
+        options[pref::askPath] = 1;
+        open({site.url(14),{}});
+        wait(14);
+        download(L"file");
+        check(pump(8000,[&] { return transfers.size()==4 && !transfers[0]->operation && !current().downloads; }) &&
+              !transfers[0]->available && library.recentDownloads().size()==2,"Cancel save prompt and release download");
+        options[pref::askPath] = 0;
+        checkMaximize();
+        std::puts("WebView downloads, progress, cancellation and shell copy payload passed");
+    }
+
+    void checkDownloadRestore(const std::filesystem::path& folder) {
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        key('J');
+        check(transfers.size()==2 && transfers[0]->available && transfers[0]->file.path.filename().wstring().starts_with(L"Guide"),
+              "Restore only completed downloads with latest first");
+        auto item = transfers.front();
+        auto original = item->file.path;
+        item->file.path = folder/L"missing.txt";
+        check(!item->dragData(),"Reject missing downloads");
+        item->file.path = original;
+        auto clear = MAKELPARAM(std::lround((downloadMenu.width-55)*scale),
+                                std::lround((downloadMenu.height()-22)*scale));
+        SendMessage(downloadMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,clear);
+        SendMessage(downloadMenu.hwnd,WM_LBUTTONUP,0,clear);
+        check(transfers.empty() && library.recentDownloads().empty() && std::filesystem::exists(original),
+              "Clear the list without deleting files");
+        std::puts("Download history restore, missing files and clear passed");
+    }
+
+    void checkPageRecovery(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        prefs.limit = 3;
+        prefs.pins = {{site.url(67),L"News"},{site.url(68),L"Music"},{site.url(69),L"Work"},{site.url(70),L"Social"}};
+        recalculate();
+        click({pin,0});
+        check(pump(5500,[&] { return current().pageReady && current().loading && IsWindowVisible(content); }),
+              "Reveal the first paint while a deferred script is pending");
+        wait(67);
+        for (int i : {1,2,3,1,2,3}) {
+            click({pin,i});
+            pump(85);
+        }
+        wait(70);
+        check(tabs.size()==4 && loaded()==3 && !tabs.front()->live(),"Evict one inactive pinned page");
+        auto old = current().view;
+        shortcuts.push_back({L"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",L"Pending install"});
+        recoverPage(*tabs[1],true);
+        wait(70);
+        check(pump(3000,[&] { return shortcuts.empty(); }),"Drop stale shortcuts after an engine restart");
+        check(current().view!=old && current().pinUrl==site.url(70) && tabs.size()==4 && loaded()==1,
+              "Recover the active pin once and lazily restore the others");
+        recoverPage(current(),true);
+        check(current().failed && has({retry}) && !loaded(),"Prevent a repeated automatic restart");
+        click({retry});
+        wait(70);
+        click({pin,1});
+        wait(68);
+        check(current().pinUrl==site.url(68) && tabs.size()==4 && current().pageReady,"Recover a background pin");
+        open({site.url(71),{}});
+        check(pump(5000,[&] {return current().navigation && current().loading && !current().pageReady;}),"Start slow page");
+        current().openingAt = GetTickCount64()-13000;
+        maintain();
+        check(has({retry}),"A stalled navigation can be retried");
+        old = current().view;
+        click({retry});
+        wait(71);
+        check(current().view!=old && !has({retry}),"Replace only the stalled controller");
+        std::puts("First paint, stalled page retry and pinned-tab process recovery passed");
+    }
+
+    void checkPinnedPages(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        prefs.limit = 3;
+        prefs.pins = {{site.url(41),L"News"},{site.url(43),L"Radio"}};
+        recalculate();
+        click({pin,0});
+        check(tabs.size()==1 && !has({tab,0}) && !has({closeTab,0}),"Tile replaces the empty tab");
+        check(!(GetWindowLongPtr(content,GWL_STYLE)&WS_VISIBLE),"Hide the initial blank WebView");
+        wait(41);
+        auto firstView = current().view;
+        check(current().pageReady && IsWindowVisible(content),"Reveal the loaded page");
+        current().web->ExecuteScript(L"document.getElementById('next').click()",nullptr);
+        wait(42);
+        click({pin,0});
+        check(current().view==firstView && current().page.url==site.url(42) && tabs.size()==1 &&
+              !has({tab,0}) && !has({closeTab,0}),"Preserve tile navigation without a duplicate");
+        open({site.url(40),{}});
+        wait(40);
+        click({pin,1});
+        wait(43);
+        open({site.url(42),L"Independent"},true);
+        check(has({tab,1}) && has({tab,3}) && !has({tab,2}) && !has({closeTab,2}) &&
+              HIWORD(center({tab,3}))-HIWORD(center({tab,1}))==std::lround(tabHeight*scale),
+              "Independent tabs stay adjacent across hidden rows");
+        pump(200);
+        screenshot(1280,820,1,L".deps/pinned.png",300,300);
+        auto start = center({tab,1}), end = center({tab,3});
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,start);
+        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,end);
+        SendMessage(window,WM_LBUTTONUP,0,end);
+        check(tabs[3]->page.url==site.url(40) && pinnedTab(site.url(43))==1,"Reorder across a pinned tab");
+        move(3,1);
+        pump(200);
+        int changes = 0;
+        SUBCLASSPROC observe = [](HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) -> LRESULT {
+            if (msg==WM_SHOWWINDOW) ++*reinterpret_cast<int*>(data);
+            return DefSubclassProc(hwnd,msg,w,l);
+        };
+        check(SetWindowSubclass(content,observe,2,DWORD_PTR(&changes)),"Observe page host visibility");
+        for (int i=0;i<20;++i) {
+            click({pin,i%2});
+            BOOL shown = FALSE, hidden = TRUE;
+            auto& other = *tabs[i%2 ? 0 : 2];
+            check(current().controller && other.controller &&
+                  SUCCEEDED(current().controller->get_IsVisible(&shown)) && shown &&
+                  SUCCEEDED(other.controller->get_IsVisible(&hidden)) && !hidden,
+                  "Only the selected live page is visible");
+            pump(12);
+        }
+        RemoveWindowSubclass(content,observe,2);
+        check(!changes && tabs.size()==4 && tabs[0]->view==firstView,"Keep the host visible across warm switches");
+        auto mode = backdrop;
+        auto id = current().view;
+        for (int i=0;i<6;++i) {
+            int w = i%2 ? 1060 : 1820, h = i%2 ? 640 : 1040;
+            SetWindowPos(window,HWND_BOTTOM,-25000,-25000,w,h,SWP_NOACTIVATE);
+            SendMessage(window,WM_SIZE,i%2 ? SIZE_RESTORED : SIZE_MAXIMIZED,MAKELPARAM(w,h));
+            RECT actual{};
+            check(SUCCEEDED(current().controller->get_Bounds(&actual)) && EqualRect(&actual,&bounds) &&
+                  current().view==id && backdrop==mode && IsWindowVisible(content) &&
+                  !GetUpdateRect(window,nullptr,FALSE),"Paint a resized frame before returning");
+        }
+        key('B');
+        pump(240);
+        screenshot(1280,820,1,L".deps/pinned-compact.png",190,280);
+        click({pin,0});
+        check(current().page.url==site.url(42) && !has({tab,0}),"Compact tile restores its page");
+        key('W');
+        check(pinnedTab(site.url(41))<0 && has({pin,0}),"Close the page without removing its tile");
+        key('T',true);
+        wait(42);
+        check(current().pinUrl==site.url(41) && !has({tab,prefs.active}),"Reopen inside the tile");
+        save();
+        std::puts("Pinned navigation, independent tabs, drag, 20 switches and 6 large resizes passed");
+    }
+
+    void checkPinnedRestore(TestSite& site) {
+        using enum Action;
+        wait(42);
+        int active = prefs.active;
+        auto view = current().view;
+        check(pinnedTab(site.url(41))==active && !has({tab,active}) && has({pin,0}),"Restore tile association");
+        click({pin,0});
+        check(current().view==view && tabs.size()==4,"Reuse restored tile");
+        rightClick({pin,0},removePin);
+        check(has({tab,active}) && current().view==view && current().pinUrl.empty(),"Unpin preserves live page");
+        rightClick({pin,0},closeTab);
+        check(tabs.size()==3 && has({pin,0}) && current().view==view,"Close a background page from its tile");
+        SendMessage(window,WM_MBUTTONUP,0,center({pin,0}));
+        check(tabs.size()==4 && pinnedTab(site.url(43))==3 && !has({tab,3}) && current().view==view,
+              "Middle click opens in the tile without stealing focus");
+        std::puts("Pinned session restore, unpin, close and background open passed");
+    }
+
+    void checkTooltips() {
+        using enum Action;
+        if (useSystemPopups()) return;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        open({L"https://www.youtube.com/",L"STUDIO LIVE — UN CONCERT ACOUSTIQUE AU COUCHER DU SOLEIL SUR LA PLAGE - YouTube"},true);
+        open({L"https://mail.google.com/",L"Courrier"},true);
+        open({L"https://github.com/",L"GitHub"},true);
+        auto leave = [&] {
+            SendMessage(window,WM_MOUSELEAVE,0,0);
+            check(!tooltip.hwnd && !tooltip.dc && !tooltip.image,"Dismiss tooltip on leave");
+        };
+        auto hover = [&](Target t) {
+            leave();
+            auto pt = center(t);
+            SendMessage(window,WM_MOUSEMOVE,0,pt);
+            check(!tooltip.hwnd,"No tooltip on first contact");
+            // Process timers without moving the real pointer to the offscreen test window.
+            auto deadline = GetTickCount64()+1600;
+            while (GetTickCount64()<deadline && tooltip.opacity!=255) {
+                MSG m{};
+                while (PeekMessage(&m,window,WM_TIMER,WM_TIMER,PM_REMOVE)) DispatchMessage(&m);
+                Sleep(5);
+            }
+            check(IsWindowVisible(tooltip.hwnd) && tooltip.opacity==255,"Hover reveals tooltip");
+            RECT r{}, client{};
+            GetClientRect(window,&client);
+            GetWindowRect(tooltip.hwnd,&r);
+            MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&r),2);
+            check(r.left>=0 && r.top>=0 && r.right<=client.right && r.bottom<=client.bottom,
+                  "Tooltip stays inside client");
+            check(!PtInRect(&r,{LONG(LOWORD(pt)),LONG(HIWORD(pt))}),"Tooltip excludes pointer");
+            if (t.action==tab || t.action==pin)
+                check(r.left>=std::lround(sidebar*scale),"Tooltip leaves the whole sidebar accessible");
+            return r;
+        };
+
+        auto longTitle = hover({tab,1});
+        check(longTitle.bottom-longTitle.top<=std::lround(122*scale),"Title wraps to at most three lines");
+        screenshot(1280,820,1,L".deps/tooltip.png",580,315);
+        auto shortTitle = hover({pin,2});
+        check(shortTitle.right-shortTitle.left<longTitle.right-longTitle.left,"Fit short site name");
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,center({pin,2}));
+        check(!tooltip.hwnd,"Dismiss on press");
+        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,center({add}));
+        check(!tooltip.hwnd && pill.hwnd,"Only drag preview during drag");
+        SendMessage(window,WM_CANCELMODE,0,0);
+        hover({add});
+        screenshot(1280,820,1,L".deps/tooltip-key.png",535,217);
+        hover({exit});
+        SendMessage(window,WM_ACTIVATEAPP,FALSE,0);
+        check(!tooltip.hwnd,"Dismiss inactive tooltip");
+        hover({glass});
+        SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),0);
+        check(!tooltip.hwnd,"Dismiss on scroll");
+        for (float dpi : {1.25f,1.5f}) {
+            scale = dpi;
+            width = 1280/scale;
+            height = 820/scale;
+            recalculate();
+            hover({tab,1});
+            screenshot(1280,820,dpi,dpi<1.5f ? L".deps/tooltip-125.png" : L".deps/tooltip-150.png",800,430);
+        }
+        tabs[2]->page = {L"https://example.org/",std::wstring(1500,L'W')};
+        key('B');
+        pump(250);
+        hover({tab,2});
+        screenshot(1280,820,1,L".deps/tooltip-compact.png",395,380);
+        leave();
+        auto gdi = GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+        auto user = GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS);
+        for (int i=0;i<40;++i) {
+            SendMessage(window,WM_MOUSEMOVE,0,center({tab,i%2+1}));
+            showTooltip();
+            check(tooltip.hwnd && !pill.hwnd,"Show isolated tooltip");
+            leave();
+        }
+        check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=gdi+2 &&
+              GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS)<=user+2,"Release tooltip resources");
+        check(!loaded() && engineStopped(),"Hover does not start a renderer");
+        std::puts("Tooltips: sizing, position, DPI, drag, dismissal and 40 releases passed");
+    }
+
+    void checkDrop(TestSite& site) {
+        using enum Action;
+        auto bar = [&]{ return MAKELPARAM(std::lround((sidebar+86)*scale),std::lround(53*scale)); };
+        auto start = [&](Target source,LPARAM destination) {
+            SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,center(source));
+            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,destination);
+        };
+        auto drag = [&](Target source,LPARAM destination,LPCWSTR shot=nullptr) {
+            start(source,destination);
+            if (shot) {
+                pump(170);
+                check(IsWindowVisible(pill.hwnd),"Visible drag preview");
+                screenshot(1280,820,1,shot);
+            }
+            SendMessage(window,WM_LBUTTONUP,0,destination);
+        };
+        auto url = site.url(32);
+        auto count = prefs.pins.size();
+        check(!has({barEntry,0}),"Fresh shortcuts are separate from bookmarks");
+        visit(url);
+        wait(32);
+        auto view = current().view;
+        if (!useSystemPopups()) {
+            SendMessage(window,WM_MOUSEMOVE,0,center({tab,0}));
+            showTooltip();
+            check(IsWindowVisible(tooltip.hwnd) && GetWindow(tooltip.hwnd,GW_OWNER)==window &&
+                  (GetWindowLongPtr(tooltip.hwnd,GWL_EXSTYLE)&WS_EX_TRANSPARENT) && current().view==view,
+                  "Non-interactive tooltip above a live page");
+        }
+        start({tab,0},MAKELPARAM(530,250));
+        check(!tooltip.hwnd,"Live page drag replaces tooltip");
+        auto overlay = pill.hwnd;
+        auto bits = pill.image;
+        auto flags = GetWindowLongPtr(overlay,GWL_EXSTYLE);
+        auto required = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW;
+        check(IsWindowVisible(overlay) && GetWindow(overlay,GW_OWNER)==window && (flags&required)==required,
+              "Owned input-transparent drag window");
+        check(GetCapture()==window && !IsChild(window,overlay) && current().view==view,
+              "Keep capture above live browser content");
+        pump(150);
+        RECT before{}, after{};
+        GetWindowRect(overlay,&before);
+        for (int i=1;i<=180;++i) SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(530+i,250+i));
+        GetWindowRect(overlay,&after);
+        check(after.left-before.left==180 && after.top-before.top==180 && pill.image==bits &&
+              overlay==pill.hwnd && current().view==view,"Move one bitmap with the cursor above WebView");
+        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-20,25));
+        check(!IsWindowVisible(overlay),"Hide drag preview outside the window");
+        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,center({add}));
+        check(IsWindowVisible(overlay),"Restore drag preview on reentry");
+        check(dispatchShortcut(VK_ESCAPE,false,false,false,false),"Escape cancels drag");
+        check(!IsWindow(overlay) && !pill.hwnd && !pill.image && GetCapture()!=window,"Release drag preview on escape");
+        SendMessage(window,WM_LBUTTONUP,0,center({add}));
+        start({tab,0},bar());
+        SendMessage(window,WM_CANCELMODE,0,0);
+        SendMessage(window,WM_LBUTTONUP,0,bar());
+        drag({tab,0},MAKELPARAM(-20,25));
+        check(prefs.pins.size()==count && !has({barEntry,0}) && tabs.size()==1,"No side effects after cancelled drops");
+        drag({tab,0},center({pin,0}));
+        check(pinIndex(url)==0 && prefs.pins.size()==count+1 && library.search(true,url,0,1).empty(),
+              "Drop tab before first tile independently");
+        drag({tab,0},bar());
+        drag({tab,0},bar());
+        check(has({barEntry,0}) && !has({barEntry,1}) && pinIndex(url)==0,"Drop tab to bar without duplicates");
+        rightClick({barEntry,0},hideBookmark);
+        check(!has({barEntry,0}) && pinIndex(url)==0,"Hiding a favorite keeps tile");
+        drag({pin,0},bar());
+        check(has({barEntry,0}) && !library.hiddenFromBar(url),"Drop tile restores hidden favorite");
+        rightClick({barEntry,0},eraseEntry);
+        check(pinIndex(url)==0 && !has({barEntry,0}),"Deleting a favorite keeps tile");
+        rightClick({pin,0},addBookmark);
+        rightClick({pin,0},removePin);
+        check(pinIndex(url)<0 && has({barEntry,0}),"Unpin keeps favorite");
+        drag({tab,0},center({add}));
+        drag({tab,0},center({add}));
+        check(pinIndex(url)==int(count) && prefs.pins.size()==count+1,"Append tab only once");
+        click({pin,int(count)});
+        check(tabs.size()==1 && current().view==view,"Reuse live page from tile");
+        close(0);
+        check(pump(12000,engineStopped),"Stop drag test renderer");
+        rightClick({barEntry,0},eraseEntry);
+        rightClick({pin,int(count)},removePin);
+
+        Page mail{L"https://mail.google.com/",L"Gmail"}, calendar{L"https://calendar.google.com/",L"Agenda"};
+        open(mail,true);
+        open(calendar,true);
+        open({L"https://www.figma.com/",L"Figma"},true);
+        open({L"https://www.notion.so/",L"Notion"},true);
+        open({L"https://www.youtube.com/",L"Studio live — Concert acoustique en plein air · YouTube"},true);
+        start({tab,5},center({tab,2}));
+        pump(160);
+        screenshot(1280,820,1,L".deps/drag-tab.png",286,398);
+        SendMessage(window,WM_CANCELMODE,0,0);
+        check(!pill.hwnd && !pill.dc && !pill.image,"Cancel releases drag resources");
+        for (float dpi : {1.25f,1.5f}) {
+            scale = dpi;
+            width = 1280/scale;
+            height = 820/scale;
+            recalculate();
+            start({tab,5},center({tab,1}));
+            pump(160);
+            check(pill.size.cy==std::lround(58*dpi),"Scale drag preview");
+            screenshot(1280,820,dpi,dpi<1.5f ? L".deps/drag-125.png" : L".deps/drag-150.png");
+            ReleaseCapture();
+            check(!pill.hwnd && !pill.dc,"Capture loss releases preview");
+        }
+        SendMessage(window,WM_MBUTTONUP,0,center({tab,5}));
+        check(tabs.size()==5 && prefs.active==0,"Middle click still closes after drag");
+        auto objects = [] {return GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);};
+        auto gdi = objects();
+        auto users = GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS);
+        for (int i=0;i<60;++i) {
+            start(i%2 ? Target{pin,0} : Target{tab,1},bar());
+            SendMessage(window,WM_CANCELMODE,0,0);
+        }
+        pump(150);
+        auto remaining = GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS);
+        std::printf("60 drag cancellations: GDI %lu to %lu, USER %lu to %lu\n",gdi,objects(),users,remaining);
+        check(objects()<=gdi+2 && remaining<=users+2,"Bounded native drag resources");
+        drag({tab,1},center({tab,2}));
+        check(tabs[2]->page.url==mail.url && prefs.active==0,"Tab reorder");
+        key('B',true);
+        drag({tab,1},center({location}));
+        check(prefs.bookmarkBar && has({barEntry,0}),"Reveal hidden bookmarks bar on drop");
+        key('B');
+        pump(250);
+        start({tab,2},center({add}));
+        pump(155);
+        check(IsWindowVisible(pill.hwnd) && pill.size.cx>sidebar*scale,"Keep a readable preview in compact mode");
+        screenshot(1280,820,1,L".deps/drag-compact.png",340,404);
+        SendMessage(window,WM_LBUTTONUP,0,center({add}));
+        check(pinIndex(mail.url)==int(count),"Drop in compact sidebar");
+        key('B');
+        pump(250);
+        drag({pin,int(count)},center({pin,1}));
+        check(pinIndex(mail.url)==1,"Move tile left");
+        drag({pin,1},center({pin,3}));
+        check(pinIndex(mail.url)==3,"Move tile right");
+        drag({tab,1},center({add}));
+        drag({tab,3},center({add}));
+        drag({tab,2},bar(),L".deps/drop-favorite.png");
+        drag({tab,4},center({pin,3}),L".deps/drop-tile.png");
+        check(pinIndex(mail.url)==4 && prefs.pins.size()==count+4 && has({barEntry,1}),
+              "Two independent lists");
+        check(!loaded() && prefs.active==0,"No background loads on drag");
+        drawMenu = true;
+        rightClick({tab,2},addBookmark);
+        drawMenu = false;
+        pump(480);
+        screenshot(1280,820,1,L".deps/tiles.png");
+        screenshot(1540,920,1.5f,L".deps/tiles-150.png");
+    }
+
+    void checkDropRestore() {
+        using enum Action;
+        auto mail = L"https://mail.google.com/";
+        auto visible = library.search(true,L"",0,8,true);
+        check(pinIndex(mail)==4 && visible.size()==2 && visible[0].page.url==mail && has({barEntry,1}),
+              "Shortcut order and independent favorites survive restart");
+        check(!loaded(),"Restored shortcuts stay unloaded");
+    }
+
+    std::filesystem::path extensionsDirectory() const override {
+        return std::filesystem::absolute("dist/Extensions").make_preferred();
+    }
+
+    void checkConnections(TestSite& site) {
+        using enum Action;
+        click({importer,-2});
+        check(has({accounts}),"Connections in the import screen");
+        click({accounts});
+        check(has({googleLogin}) && has({youtube}) && has({vault}) && has({importGuide}),
+              "Offer official sign-in and password manager");
+        check(!loaded() && tabs.size()==1,"No automatic sign-in or background engine");
+        screenshot(764,478,1,L".deps/accounts-small.png");
+        screenshot(1340,830,1,L".deps/accounts.png");
+        click({vault});
+        check(panel==addons,"Route to extension setup without installing silently");
+        check(pump(7000,[&]{return current().web && !current().creating;}),"Start extension host");
+        pump(650);
+        check(shortcuts.empty() && has({installBitwarden}),"Show the Bitwarden card without installing it");
+        installModule(extensionsDirectory() / "Bitwarden");
+        check(pump(10000,[&]{return shortcuts.size()==1;}),"Install Bitwarden in disposable profile");
+        pump(1800);
+        if (panel!=none) click({leaveHub});
+        while (tabs.size()>1) close(int(tabs.size())-1);
+        visit(site.url(21));
+        wait(21);
+        auto original = current().view;
+        click({importer,-2});
+        click({accounts});
+        click({vault});
+        check(pump(9000,[&]{return flyout && flyout->loaded;}),"Open official Bitwarden from import");
+        check(flyout->settings && flyout->id==shortcuts[0].id &&
+              flyout->url==L"chrome-extension://"+flyout->id+L"/popup/index.html","Use bundled extension interface");
+        check(pump(7000,[&] { return flyout && panelValue(
+            L"document.readyState==='complete' && !!document.querySelector('button, input, a[href]')")==L"true";
+        }),"Bitwarden renders interactive controls");
+        closeExtension();
+        click({accounts});
+        check(panel==importer && has({pickFile}),"Return to import after vault");
+        click({leaveHub});
+        check(current().view==original && tabs.size()==1,"Keep page across connection setup");
+        key('W');
+        check(pump(12000,engineStopped),"Stop test vault host");
+        std::puts("Connections UI, import setup, official Bitwarden view and release passed");
+    }
+
+    void checkLibrary(const std::filesystem::path& folder) {
+        using enum Action;
+        auto file = folder / "bookmarks.html";
+        std::ofstream(file) << "<!DOCTYPE NETSCAPE-Bookmark-file-1><DL>"
+                               "<DT><A HREF=\"https://example.net/alpine\">Alpine</A>"
+                               "<DT><A HREF=\"https://example.net/alpine\">Duplicate</A></DL>";
+        auto has = [&](Action a) {
+            return std::any_of(controls.begin(),controls.end(),[&](auto& c){ return c.target.action==a; });
+        };
+        panel = importer;
+        preview({L"Test · Favoris HTML",file});
+        check(pump(3000,[&] { return has(commitImport); }),"Import preview");
+        screenshot(1060,730,1,L".deps/preview.png");
+        click({category,0});
+        check(!has(commitImport),"Empty selection");
+        click({accounts});
+        check(has(googleLogin) && !has(category),"Open connections from import preview");
+        check(dispatchShortcut(VK_ESCAPE,false,false,false,false) && has(category) && !has(commitImport),
+              "Keep source and selected categories after returning from connections");
+        click({category,0});
+        click({commitImport});
+        check(pump(3000,[&] {return has(pickFile);}),"Import confirmation");
+        auto matches = library.search(true,L"alpine",0,10);
+        check(matches.size()==1 && this->has({barEntry,0}),"Imported bookmark on bar");
+        click({favorites,-2});
+        check(has(openEntry),"Library loaded");
+        click({filter});
+        SetWindowText(edit,L"alpine");
+        check(has(openEntry),"Title search");
+        click({saveEntry,0});
+        check(pinIndex(matches.front().page.url)>=0,"Pin imported favorite");
+        click({eraseEntry,0});
+        check(library.search(true,L"alpine",0,10).empty(),"Remove imported favorite");
+        click({leaveHub});
+        check(panel==none,"Return from library");
+        key('H');
+        check(!library.search(false,L"127.0.0.1",0,24).empty(),"Visited pages persisted");
+        screenshot(1100,750,1,L".deps/history.png");
+        click({leaveHub});
+        auto previousUrl = current().page.url;
+        key('T');
+        click({addons,-2});
+        check(pump(5000,[&] { return current().web && !current().creating; }),"Extension host");
+        pump(350);
+        screenshot(1100,750,1,L".deps/addons.png");
+        screenshot(1280,820,1,L".deps/catalog.png");
+        click({leaveHub});
+        check(!current().web,"Released extension host");
+        key('W');
+        check(current().page.url==previousUrl,"Previous page after library");
+        std::puts("Library, import UI and extension host passed");
+    }
+
+    std::wstring scriptResult(ICoreWebView2* web, const wchar_t* script) {
+        auto result = std::make_shared<std::wstring>();
+        check(SUCCEEDED(web->ExecuteScript(script,HANDLER(ICoreWebView2ExecuteScriptCompletedHandler,
+            [result](HRESULT hr, LPCWSTR json) {
+                if (SUCCEEDED(hr) && json) *result = json;
+            }))),"Execute test script");
+        check(pump(3000,[&] { return !result->empty(); }),"Read test result");
+        return *result;
+    }
+
+    bool acceptInstall = false;
+    std::wstring confirmation;
+    bool confirmInstall(const std::wstring& question) override {
+        confirmation = question;
+        return acceptInstall;
+    }
+
+    void checkSettings(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        visit(site.url(12));
+        wait(12);
+        auto view = current().view;
+        key(VK_OEM_COMMA);
+        pump(270);
+        check(panel==settings && has({section,pref::extensions}) && !has({location}) && !has({pin,0}) &&
+              !(GetWindowLongPtr(content,GWL_STYLE)&WS_VISIBLE),"Full settings view replaces page and sidebar");
+        screenshot(1280,820,1,L".deps/settings.png");
+        screenshot(764,478,1,L".deps/settings-small.png");
+        menuPick = Action(3);
+        click({preference,pref::home});
+        menuPick = none;
+        check(editing==homeField,"Home address editor");
+        type(site.url(15));
+        check(options.homepage==site.url(15) && panel==settings && current().view==view,
+              "Save a custom home page without navigating");
+        check(dispatchShortcut(VK_TAB,false,false,false,false),"Settings keyboard navigation");
+        click({section,pref::search});
+        pump(270);
+        check(options[pref::engine]==0 && has({chooseEngine,7}),"Default engine and available alternatives");
+        screenshot(1280,820,1,L".deps/default-engines.png");
+        click({chooseEngine,1});
+        check(options[pref::engine]==1,"Choose Google");
+        screenshot(1280,820,1,L".deps/engines.png");
+        screenshot(1600,1025,1.25f,L".deps/engines-125.png");
+        click({section,pref::appearance});
+        pump(250);
+        screenshot(1280,820,1,L".deps/appearance.png");
+        click({preference,pref::landscape});
+        check(prefs.landscape,"Toggle home background");
+        click({filter});
+        SetWindowText(edit,L"camera");
+        check(has({preference,pref::camera}) && !has({preference,pref::bookmarks}),"Accent-insensitive settings search");
+        check(dispatchShortcut(VK_ESCAPE,false,false,false,false),"Clear settings query");
+        click({section,pref::permissions});
+        pump(260);
+        screenshot(1280,820,1,L".deps/permissions.png");
+        click({preference,pref::mute});
+        BOOL muted = FALSE;
+        auto media = QUERY(current().web.Get(),ICoreWebView2_8);
+        check(media && SUCCEEDED(media->get_IsMuted(&muted)) && muted,"Apply audio policy to current page");
+        check(dispatchShortcut(VK_NEXT,false,false,false,false),"Page down settings");
+        pump(240);
+        check(has({preference,pref::localFonts}),"Scroll to last permission");
+        click({section,pref::accessibility});
+        click({preference,pref::motion});
+        click({section,pref::extensions});
+        pump(680);
+        check(panel==addons && has({installed}) && !has({barEntry,0}),"Integrated extension store");
+        click({filter});
+        SetWindowText(edit,L"traduction");
+        check(has({installDeepL}) && !has({installDark}),"Catalog category search");
+        check(dispatchShortcut(VK_ESCAPE,false,false,false,false),"Clear extension query");
+        click({leaveHub});
+        check(panel==none && current().view==view && has({location}),"Return to original tab unchanged");
+        open({site.url(13),{}});
+        wait(13);
+        media = QUERY(current().web.Get(),ICoreWebView2_8);
+        check(media && SUCCEEDED(media->get_IsMuted(&muted)) && muted,"Apply audio policy to new page");
+        save();
+        std::puts("Full settings, provider selection, search, live policies and catalog navigation passed");
+    }
+
+    void checkSettingsRestore() {
+        check(options[pref::engine]==1 && !options[pref::motion] && prefs.landscape && options[pref::mute],
+              "Preferences survive restart");
+    }
+
+    std::filesystem::path captureDestination() override {
+        return std::filesystem::absolute(".deps/full-page.png");
+    }
+
+    void checkStore(TestSite& site, const Product& product) {
+        using enum Action;
+        std::printf("Testing %s\n",product.folder);
+        auto output = std::filesystem::absolute(".deps/offline");
+        if (product.install==installSingle) {
+            std::filesystem::create_directories(output);
+            options.destination = output.wstring();
+        }
+        auto size = [&](int w, int h) {
+            SetWindowPos(window,HWND_BOTTOM,-25000,-25000,std::lround(w*scale),std::lround(h*scale),
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        };
+        size(1280,820);
+        visit(site.url(12));
+        wait(12);
+        click({addons,-2});
+        check(pump(5000,[&] { return current().web && !current().creating; }),"Load store");
+        pump(550);
+        for (auto& entry : products) {
+            auto dir = extensionsDirectory()/entry.folder;
+            auto pages = extensionPages(dir);
+            check((!pages.popup.empty() || !pages.options.empty() || entry.install==installPip) &&
+                  !extensionIcon(dir).empty(),"Catalog bundle includes an action and icon");
+        }
+        if (product.install==installDark) {
+            screenshot(1280,820,1,L".deps/store.png");
+            click({pageDown});
+            pump(250);
+            screenshot(1280,820,1,L".deps/store-extra.png");
+            click({pageUp});
+            pump(250);
+            screenshot(1600,1025,1.25f,L".deps/store-125.png");
+            screenshot(1920,1230,1.5f,L".deps/store-150.png");
+            screenshot(764,478,1,L".deps/store-small.png");
+            size(764,478);
+            std::vector<Action> seen;
+            for (int n=0; n<10; ++n) {
+                for (auto& entry : products) if (has({entry.install})) seen.push_back(entry.install);
+                if (!has({pageDown})) break;
+                click({pageDown});
+            }
+            check(seen.size()==std::size(products) && seen.back()==installConsent && has({pageUp}),
+                  "Browse every catalog page in a narrow window");
+            size(1280,820);
+            click({installed});
+            check(!has({installDark}) && has({installLocal}),"Empty installed view retains local import");
+            click({explore});
+            click({installDark});
+            check(confirmation.find(product.name)!=std::wstring::npos && shortcuts.empty(),
+                  "Decline installation without profile changes");
+        }
+        acceptInstall = true;
+        if (product.install==installDeepL) {
+            click({filter});
+            SetWindowText(edit,L"traduction");
+            check(has({installDeepL}) && !has({installDark}),"Select a filtered catalog entry");
+        }
+        while (!has({product.install}) && has({pageDown})) click({pageDown});
+        click({product.install});
+        check(pump(8000,[&]{return shortcuts.size()==1 && has({toggleExtension,0});}),"Add catalog package");
+        check(confirmation.find(product.name)!=std::wstring::npos,"Name the requested extension");
+        check(!has({product.install}),"Catalog item belongs to the installed package");
+        if (panel!=none) click({leaveHub});
+        pump(600);
+        if (prefs.active!=0) select(0);
+        visit(site.url(13));
+        wait(13);
+        pump(850);
+        if (product.install==installDark) {
+            check(scriptResult(current().web.Get(),
+                LR"(document.documentElement.dataset.darkreaderMode==='dynamic' && document.querySelectorAll('style.darkreader').length>0)") == L"true",
+                "Dark Reader styles a local document");
+        }
+        if (product.install==installVolume || product.install==installSpeed) {
+            scriptResult(current().web.Get(),LR"JS((()=>{
+                const video = document.body.appendChild(document.createElement('video'));
+                video.muted = true;
+                video.width = 460;
+                video.height = 290;
+                const sound = new Uint8Array(80044);
+                const header = new DataView(sound.buffer);
+                sound.set([...('RIFF    WAVEfmt ')].map(c=>c.charCodeAt(0)));
+                sound.set([100,97,116,97],36);
+                for (const [at,value] of [[4,80036],[16,16],[20,65537],[24,8000],[28,8000],[32,524289],[40,80000]])
+                    header.setUint32(at,value,true);
+                sound.fill(128,44);
+                video.src = URL.createObjectURL(new Blob([sound],{type:'audio/wav'}));
+                video.play();
+            })())JS");
+            pump(1100);
+        }
+        if (product.install==installPip) {
+            scriptResult(current().web.Get(),LR"JS((()=>{
+                const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d');
+                const v=document.body.appendChild(document.createElement('video'));
+                v.muted=true;
+                v.srcObject=canvas.captureStream(10);
+                setInterval(()=>ctx.fillRect(0,0,50,50),100);
+                v.play();
+            })())JS");
+            pump(800);
+        } else if (product.install==installCapture) {
+            scriptResult(current().web.Get(),L"document.body.style.minHeight='2480px'");
+        } else if (product.install==installSingle) {
+            scriptResult(current().web.Get(),LR"JS((()=>{
+                document.body.appendChild(document.createElement('img')).src='/badge.svg';
+                document.body.append('Brume offline example');
+            })())JS");
+        }
+        click({addons,-2});
+        click({installed});
+        check(pump(6000,[&] { return has({toggleExtension,0}); }),"Detect installed catalog package");
+        check(!has({product.install}),"Never offer duplicate installation");
+        check(has({launchExtension,0}) && has({removeExtension,0}),"Installed view offers launch and removal");
+        if (product.install==installVolume) screenshot(960,620,1,L".deps/store-installed.png");
+        click({launchExtension,0});
+        if (product.install==installCapture) {
+            check(pump(8000,[&] { return !transfers.empty() && transfers[0]->available; }),"Full-page PNG saved");
+            Gdiplus::Bitmap image(captureDestination().c_str());
+            check(image.GetWidth()>500 && image.GetHeight()>=2480,"PNG includes content beyond the viewport");
+        } else if (product.install==installPip) {
+            pump(800);
+            check(scriptResult(current().web.Get(),L"!!document.pictureInPictureElement")==L"true","Video enters picture-in-picture");
+            click({extensionButton,0});
+            pump(450);
+            check(scriptResult(current().web.Get(),L"!!document.pictureInPictureElement")==L"false","Exit picture-in-picture");
+        } else {
+            check(pump(9500,[&] { return flyout && flyout->loaded && flyout->shown; }),"Display extension from store");
+            pump(800);
+            check(flyout && flyout->web && flyout->id==shortcuts[0].id &&
+                  scriptResult(flyout->web.Get(),L"document.body.innerText.trim().length>0")==L"true","Live extension UI");
+        }
+        if (product.install==installLanguage) {
+            check(scriptResult(flyout->web.Get(),L"document.querySelector('#welcome').hostname")==L"\"languagetool.org\"",
+                  "LanguageTool offers its consent page");
+            scriptResult(flyout->web.Get(),L"document.querySelector('#options').click()");
+            pump(1100);
+            check(flyout && scriptResult(flyout->web.Get(),L"location.pathname")==L"\"/options/options.html\"",
+                  "LanguageTool options remain accessible without consent");
+        }
+        if (product.install==installShazam) {
+            check(scriptResult(flyout->web.Get(),
+                LR"(document.documentElement.dataset.brumeCapture==='active'||document.querySelector('#brume-audio-unavailable a')?.hostname==='www.shazam.com')")==L"true",
+                "Shazam either receives a stream or offers its official website");
+        }
+        if (product.install==installSingle) {
+            scriptResult(flyout->web.Get(),L"document.querySelector('button').click()");
+            check(pump(14000,[&] { return !transfers.empty() && transfers[0]->available; }),"Offline HTML saved");
+            auto path = transfers[0]->file.path;
+            check(path.parent_path()==output && path.extension()==L".html","Download directory and HTML filename");
+            std::ifstream in(path,std::ios::binary);
+            std::string html((std::istreambuf_iterator<char>(in)),{});
+            check(html.find("Brume offline example")!=html.npos && html.find("data:image/")!=html.npos &&
+                  html.find("src=\"/badge.svg\"")==html.npos,"SingleFile embeds an HTTP image");
+            DWORD length = 0;
+            auto bytes = reinterpret_cast<const BYTE*>(html.data());
+            auto flags = CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF;
+            check(CryptBinaryToStringW(bytes,DWORD(html.size()),flags,nullptr,&length),"Offline encoding length");
+            std::wstring encoded(length,0);
+            check(CryptBinaryToStringW(bytes,DWORD(html.size()),flags,encoded.data(),&length),"Offline encoding");
+            encoded.resize(length);
+            auto read = L"(()=>{const f=document.body.appendChild(document.createElement('iframe'));"
+                        L"f.sandbox='allow-same-origin'; f.srcdoc=\"<meta http-equiv='Content-Security-Policy' "
+                        L"content=\\\"default-src 'none'; img-src data:\\\">\"+atob('"+encoded+L"');})()";
+            scriptResult(current().web.Get(),read.c_str());
+            pump(400);
+            check(scriptResult(current().web.Get(),
+                  LR"(document.querySelector('iframe').contentDocument.querySelector('img')?.naturalWidth)")==L"56",
+                  "Read the archived image with all network access disabled");
+        }
+        if (product.install==installDark)
+            check(scriptResult(flyout->web.Get(),L"document.body.innerText.includes('127.0.0.1')")==L"true",
+                  "Dark Reader addresses the active site");
+        if (product.install==installVolume || product.install==installSpeed) {
+            bool volume = product.install==installVolume;
+            scriptResult(flyout->web.Get(),volume ? LR"(document.querySelector('button[value="50"]').click())" :
+                LR"([...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='1.5').click())");
+            pump(500);
+            check(scriptResult(current().web.Get(),volume ? L"document.querySelector('video').volume" :
+                  L"document.querySelector('video').playbackRate")==(volume ? L"0.5" : L"1.5"),"Media control on active tab");
+            if (volume) {
+                closeExtension();
+                scriptResult(current().web.Get(),
+                    LR"(document.dispatchEvent(new CustomEvent('brume-restore-volume',{detail:15})))");
+                pump(250);
+                check(scriptResult(current().web.Get(),L"document.querySelector('video').volume")==L"0.5",
+                      "Page events cannot change the extension level");
+                auto original = current().view;
+                prefs.limit = 2;
+                open({site.url(14),{}});
+                wait(14);
+                scriptResult(current().web.Get(),L"document.body.appendChild(document.createElement('video'));0");
+                pump(250);
+                check(scriptResult(current().web.Get(),L"document.querySelector('video').volume")==L"1",
+                      "Another tab keeps its own level");
+                close(prefs.active);
+                wait(13);
+                check(current().view==original && scriptResult(current().web.Get(),
+                      L"document.querySelector('video').volume")==L"0.5","Preserve the level on the live tab");
+                prefs.limit = 1;
+                open({site.url(14),{}});
+                wait(14);
+                close(prefs.active);
+                wait(13);
+                pump(500);
+                check(current().view!=original && current().volume==50,"Retain the level after a controller is discarded");
+                scriptResult(current().web.Get(),LR"(const v=document.body.appendChild(document.createElement('video'));
+                    v.dispatchEvent(new Event('loadedmetadata'));0)");
+                check(scriptResult(current().web.Get(),L"document.querySelector('video').volume")==L"0.5",
+                      "Restore the level in the new controller");
+                click({extensionButton,0});
+                check(pump(6000,[&] { return flyout && flyout->loaded && flyout->shown; }),"Reopen volume panel");
+                pump(300);
+                check(scriptResult(flyout->web.Get(),L"document.querySelector('input').valueAsNumber")==L"50",
+                      "Retain the level on the original tab");
+                scriptResult(flyout->web.Get(),LR"(document.querySelector('button[value="100"]').click())");
+                pump(250);
+                check(scriptResult(current().web.Get(),L"document.querySelector('video').volume")==L"1","Reset volume");
+            }
+        }
+        closeExtension();
+        click({addons,-2});
+        click({installed});
+        check(pump(6000,[&] { return has({toggleExtension,0}); }),"Refresh store");
+        click({toggleExtension,0});
+        check(pump(6000,[&] { return shortcuts.empty() && !has({launchExtension,0}); }),"Disable store package");
+        std::printf("Catalog install, UI and disable passed for %s\n",product.folder);
+    }
+
+    void checkToolbar(TestSite& site) {
+        using enum Action;
+        auto folder = std::filesystem::absolute("dist/Extensions/uBOL");
+        check(!extensionIcon(folder).empty(),"Read declared extension icon");
+        click({addons,-2});
+        check(pump(6000,[&] { return current().web && !current().creating; }),"Toolbar host");
+        pump(450);
+        installModule(folder);
+        check(pump(6000,[&] { return has({toggleExtension,0}) && !shortcuts.empty(); }),
+              "Installed extension shortcut");
+        check(iconFor(shortcuts[0].id)!=nullptr,"Installed icon");
+        click({leaveHub});
+        check(!current().web && has({extensionButton,0}),"Keep shortcuts after host shutdown");
+
+        library.remember({site.url(19),L"Lecture"},true);
+        readBookmarks();
+        recalculate();
+        click({barEntry,0});
+        wait(19);
+        check(tabs.size()==1,"Bookmark reuses empty workspace");
+        UINT32 pid = 0;
+        current().web->get_BrowserProcessId(&pid);
+        auto process = OpenProcess(SYNCHRONIZE,FALSE,pid);
+        check(process!=nullptr,"Identify temporary browser process");
+        key('W');
+        check(!current().live(),"Return to empty workspace");
+        bool exited = pump(8000,[&] { return WaitForSingleObject(process,0)==WAIT_OBJECT_0; });
+        CloseHandle(process);
+        check(exited,"Wait for the browser engine to fully exit");
+        rightClick({barEntry,0},hideBookmark);
+        library.remember({site.url(19),L"Lecture"},true);
+        readBookmarks();
+        recalculate();
+        check(!has({barEntry,0}) && library.search(true,L"Lecture",0,10).size()==1,
+              "Hide bookmark without deleting it or restoring it on reimport");
+        ImportData data;
+        data.bookmarks = {
+            {L"https://developer.mozilla.org/fr/",L"MDN Web Docs"},
+            {L"https://www.openstreetmap.org/",L"OpenStreetMap"},
+            {L"https://www.figma.com/",L"Figma"},
+            {L"https://www.notion.com/",L"Notes"}
+        };
+        check(library.merge(data,true,false).bookmarks==4,"Add toolbar examples");
+        readBookmarks();
+        command({density,2});
+        save();
+    }
+
+    void checkRapidReopen(TestSite& site) {
+        using enum Action;
+        for (int i=0; i<5; ++i) {
+            key('L');
+            type(site.url(24+i));
+            wait(24+i);
+            key('W');
+            check(!current().live(),"Return to empty workspace");
+            click({extensionButton,0});
+            check(pump(12000,[&] { return flyout && flyout->loaded; }),"Open panel after closing last tab");
+            click({extensionButton,0});
+            check(!flyout,"Second click closes panel");
+            click({addons,-2});
+            check(pump(10000,[&] { return current().web && has({toggleExtension,0}); }),"Reopen manager");
+            click({leaveHub});
+            check(!current().live(),"Release manager");
+        }
+        check(pump(10000,engineStopped),"Stop engine after rapid switches");
+        check(report("After 5 restart cycles").processes==1,"No leftover browser process");
+    }
+
+    std::wstring panelValue(LPCWSTR script) {
+        auto result = std::make_shared<std::wstring>();
+        auto hr = flyout->web->ExecuteScript(script,HANDLER(ICoreWebView2ExecuteScriptCompletedHandler,
+            [result](HRESULT,LPCWSTR json){ *result=json ? json : L"null"; }));
+        check(SUCCEEDED(hr) && pump(3000,[&]{return !result->empty();}),"Read panel");
+        return *result;
+    }
+
+    RECT panelBounds() {
+        RECT panelRect{}, client{};
+        GetWindowRect(flyout->hwnd,&panelRect);
+        GetClientRect(window,&client);
+        MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&client),2);
+        auto button = std::find_if(controls.begin(),controls.end(),[](auto& c){
+            return c.target==Target{Action::extensionButton,0};
+        });
+        check(button!=controls.end(),"Active popup button");
+        auto icon = pixels(button->box,scale);
+        MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&icon),2);
+        check((GetWindowLongPtr(flyout->hwnd,GWL_STYLE)&WS_CAPTION)==0,"No popup title bar");
+        check(panelRect.left>=client.left && panelRect.right<=client.right &&
+              panelRect.top>=icon.bottom && panelRect.bottom<=client.bottom &&
+              panelRect.top-icon.bottom<=int(GetDpiForWindow(window)/24) &&
+              panelRect.left<icon.left && panelRect.right>icon.right,"Popup under toolbar button");
+        return panelRect;
+    }
+
+    void checkSitePanel(bool classic) {
+        check(pump(7000,[&] { return flyout && flyout->shown && flyout->loaded &&
+            flyout->size.cx<340; }),"Compact site panel");
+        auto before = panelBounds();
+        check(panelValue(L"document.querySelector('#hostname')?.textContent.includes('127.0.0.1')")==L"true",
+            "Popup displays the site's actual host");
+        panelValue(LR"((()=>{chrome.tabs.query({active:true,currentWindow:true},items=>{
+            const target=items[0];
+            window.testTab=target?.id;
+            window.testPage=target?.url;
+        })})())");
+        pump(200);
+        check(panelValue(L"window.testPage")==L"\""+current().page.url+L"\"","Popup targets selected tab");
+        if (!classic) return;
+        check(panelValue(L"Number(new URL(location.href).searchParams.get('tabId'))===window.testTab")==L"true",
+              "Pass exact tab id to uBlock");
+        panelValue(L"document.getElementById('moreButton').click()");
+        check(pump(2000,[&]{return flyout && panelBounds().bottom>before.bottom+10;}),"Expand official popup");
+        panelValue(L"document.getElementById('moreButton').click()");
+        check(pump(2000,[&]{return flyout && flyout->size.cx>550;}),"Show advanced domain column");
+        check(pump(1500,[&]{return panelValue(L"document.getElementById('firewall').getBoundingClientRect().left>=-1")==L"true";}),
+              "Keep the advanced column visible");
+        panelValue(L"document.getElementById('lessButton').click()");
+        check(pump(2000,[&]{return flyout && flyout->size.cx<340;}),"Hide advanced column");
+        panelValue(L"document.getElementById('lessButton').click()");
+        check(pump(2000,[&]{return flyout && panelBounds().bottom<=before.bottom+2;}),"Shrink official popup");
+    }
+
+    void checkSecurePassLogin() {
+        auto panel = flyout;
+        auto source = current().view;
+        auto count = tabs.size();
+        auto button = LR"JS((()=>{
+            const el=Array.from(document.querySelectorAll('button')).find(b=>/bitdefender/i.test(b.innerText));
+            if(!el)return [];
+            const r=el.getBoundingClientRect();
+            return [Math.floor(r.x+r.width/2),Math.floor(r.y+r.height/2)];
+        })())JS";
+        int x=0,y=0;
+        check(pump(6000,[&] {
+            return swscanf(scriptResult(panel->web.Get(),button).c_str(),L"[%d,%d]",&x,&y)==2;
+        }),"Find the official SecurePass login button");
+        for (bool press : {true,false}) {
+            auto event = std::wstring(L"{\"type\":\"")+(press?L"mousePressed":L"mouseReleased")+
+                         L"\",\"x\":"+std::to_wstring(x)+L",\"y\":"+std::to_wstring(y)+
+                         L",\"button\":\"left\",\"buttons\":"+(press?L"1":L"0")+L",\"clickCount\":1}";
+            check(SUCCEEDED(panel->web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",event.c_str(),nullptr)),
+                  "Click the SecurePass login button");
+        }
+        check(pump(7000,[&] {return panel->signingIn && panel->settings && flyout==panel;}),
+              "The original extension window now hosts sign-in");
+        check(pump(14000,[&] {
+            return flyout==panel && scriptResult(panel->web.Get(),
+                LR"(location.origin==='https://login.bitdefender.com' && !!document.querySelector('input'))")==L"true";
+        }),"Load Bitdefender's sign-in form without entering credentials");
+        check(current().view==source && tabs.size()==count,"Keep authentication out of ordinary tabs");
+        std::puts("SecurePass sign-in window and official Bitdefender form passed");
+    }
+
+    void checkSecurePassPins(TestSite& site) {
+        prefs.limit = 1;
+        auto previous = current().page.url;
+        open({L"https://www.youtube.com/",{}});
+        auto youtube = [&] {
+            check(pump(18000,[&]{return current().pageReady && !current().loading;}) &&
+                  scriptResult(current().web.Get(),LR"(!!document.querySelector('ytd-app'))")==L"true",
+                  "Render the YouTube application");
+        };
+        youtube();
+        UINT32 before = 0, after = 0;
+        current().web->get_BrowserProcessId(&before);
+        close(prefs.active);
+        check(current().page.url==previous,"Return to the discarded tab");
+        prefs.limit = 3;
+        prefs.pins = {{L"https://www.youtube.com/",{}},{L"https://www.google.com/",{}},
+                      {site.url(72),{}},{site.url(73),{}},{site.url(74),{}}};
+        for (int i : {0,1,2,0,1,3,4,0,4}) {
+            openPin(i);
+            pump(80);
+        }
+        wait(74);
+        current().web->get_BrowserProcessId(&after);
+        check(before && after && before!=after,"Do not attach to an exiting browser process");
+        openPin(0);
+        youtube();
+        openPin(1);
+        check(pump(15000,[&]{return current().pageReady && !current().loading;}) &&
+              scriptResult(current().web.Get(),L"document.body.childElementCount>0")==L"true",
+              "Open a second external pin after controller teardown");
+        check(tabs.size()==6 && loaded()<=3,"Restore pins without duplicates");
+        while (tabs.size()>1) close(int(tabs.size())-1);
+        wait(21);
+        std::puts("YouTube and Google pins with SecurePass across engine restart passed");
+    }
+
+    void checkToolbarRestore(TestSite& site) {
+        using enum Action;
+        check(!current().live() && prefs.density==2 && has({barEntry,0}),"Restored UI preferences");
+        check(has({extensionButton,0}) && iconFor(shortcuts.at(0).id),"Cold toolbar with real icon");
+        Color red;
+        auto badge = iconFor(shortcuts.at(0).id);
+        check(badge->GetPixel(16,7,&red)==Ok && red.GetRed()>100 && red.GetGreen()<35 && red.GetAlpha()>240,
+              "Restored uBlock icon pixels");
+        command({density,1});
+        screenshot(1500,910,1,L".deps/toolbar.png");
+        screenshot(1500,910,1.25f,L".deps/toolbar-125.png");
+        screenshot(1500,910,1.5f,L".deps/toolbar-150.png");
+        check(library.hiddenFromBar(site.url(19)) && !has({barEntry,4}),"Retain hidden bookmark on restart");
+        click({favorites,-2});
+        click({filter});
+        SetWindowText(edit,L"Lecture");
+        rightClick({openEntry,0},showBookmark);
+        check(has({barEntry,4}) && !library.hiddenFromBar(site.url(19)),"Restore bookmark in the bar");
+        rightClick({barEntry,4},eraseEntry);
+        check(!has({barEntry,4}) && library.search(true,L"Lecture",0,10).empty(),"Delete the selected bookmark");
+        check(library.search(true,L"Figma",0,10).size()==1,"Keep neighboring bookmarks");
+        check(library.search(false,site.url(19),0,1).size()==1,"Keep history after bookmark deletion");
+        click({leaveHub});
+        key('L');
+        type(site.url(20));
+        wait(20);
+        click({extensionButton,0});
+        checkSitePanel(false);
+        SendMessage(flyout->hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+        check(pump(2000,[&]{return !flyout;}),"Escape closes Lite");
+        click({extensionButton,0});
+        click({extensionButton,0});
+        check(!flyout,"Cancel popup during creation");
+        key('W');
+        std::puts("Persistent local site preference survived full engine restart");
+        click({extensionButton,0});
+        check(pump(10000,[&] { return flyout && flyout->loaded; }),"Open uBlock Origin Lite");
+        check(flyout->url.ends_with(L"/dashboard.html"),"Lite settings");
+        checkGroup(flyout->web.Get());
+        auto weak = std::weak_ptr(flyout);
+        SendMessage(flyout->hwnd,WM_CLOSE,0,0);
+        check(weak.expired() && !current().live(),"Release extension panel on empty workspace");
+        check(pump(10000,engineStopped),"Release engine after closing extension panel");
+        checkRapidReopen(site);
+        rightClick({extensionButton,0},manageExtension);
+        check(pump(7000,[&] { return panel==addons && has({toggleExtension,0}); }),"Manage extension from icon");
+        screenshot(960,620,1,L".deps/selected.png");
+        screenshot(764,478,1,L".deps/selected-small.png");
+        click({toggleExtension,0});
+        check(pump(5000,[&] { return shortcuts.empty(); }),"Hide disabled extension");
+        check(library.shortcuts().empty(),"Clear cached shortcuts");
+        click({toggleExtension,0});
+        check(pump(5000,[&] { return !shortcuts.empty(); }),"Restore enabled extension");
+        click({leaveHub});
+        check(!current().live(),"Release empty host");
+        auto fresh = prefs;
+        for (int i=0; i<65; ++i)
+            prefs.pins.push_back({L"https://example.org/" + std::to_wstring(i),L"Example"});
+        recalculate();
+        check(has({pin,0}) && !has({pin,67}),"Long pin list");
+        for (int i=0; i<30; ++i) {
+            POINT pt{int(45*scale),int(64*scale)};
+            ClientToScreen(window,&pt);
+            SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),MAKELPARAM(pt.x,pt.y));
+        }
+        check(!has({pin,0}) && has({pin,67}),"Scroll to last pin");
+        prefs = std::move(fresh);
+        recalculate();
+        std::puts("Extension toolbar, bookmark navigation, sizing and pin scrolling passed");
+        click({addons,-2});
+        check(pump(7000,[&] { return has({toggleExtension,0}); }),"Manage Lite");
+        click({toggleExtension,0});
+        check(pump(5000,[&] { return shortcuts.empty(); }),"Disable Lite before testing other extensions");
+        click({leaveHub});
+        for (auto [folder,page] : {std::pair{"uBO",L"/popup-fenix.html"},
+                                   {"Bitwarden",L"/popup/index.html"},
+                                   {"SecurePass",L"/data/default_popup.html"}}) {
+            key('L');
+            type(site.url(15));
+            wait(15);
+            click({addons,-2});
+            check(pump(7000,[&] { return current().web && has({toggleExtension,0}); }),"Open extension manager");
+            std::printf("Installing %s in the test profile\n",folder);
+            installModule(std::filesystem::absolute("dist/Extensions")/folder);
+            check(pump(10000,[&] { return shortcuts.size()==1; }),"Extension installed");
+            if (std::string_view(folder)=="uBO") pump(6500);
+            if (std::string_view(folder)=="Bitwarden") pump(5500,[&] { return tabs.size()>1; });
+            if (panel==addons) click({leaveHub});
+            // Some extensions open a welcome tab on first install.
+            while (tabs.size()>1) close(int(tabs.size())-1);
+            wait(15);
+            std::printf("%s navigating to the local form\n",folder);
+            key('L');
+            type(site.url(21));
+            wait(21);
+            current().web->ExecuteScript(L"document.querySelector('[autocomplete=username]').focus()",nullptr);
+            click({extensionButton,0});
+            check(pump(12000,[&] { return flyout && flyout->loaded; }),"Load extension panel");
+            LPWSTR source = nullptr;
+            flyout->web->get_Source(&source);
+            std::wstring address = source ? source : L"";
+            CoTaskMemFree(source);
+            check(address.starts_with(L"chrome-extension://"+shortcuts[0].id+page),"Load declared extension interface");
+            check(loaded()==1 && current().page.url==site.url(21),"Keep current page open");
+            check(pump(4000,[&]{return flyout && flyout->shown;}),"Reveal extension popup");
+            panelBounds();
+            if (std::string_view(folder)=="uBO") {
+                checkSitePanel(true);
+                SendMessage(flyout->hwnd,WM_ACTIVATE,WA_INACTIVE,0);
+                check(pump(2000,[&]{return !flyout;}),"Dismiss popup on outside click");
+                click({extensionButton,0});
+                check(pump(4000,[&]{return flyout && flyout->shown;}),"Reopen at same button");
+            }
+            if (std::string_view(folder)=="SecurePass")
+                check(flyout->size.cx==382 && flyout->size.cy==600,"Respect SecurePass dimensions");
+            checkGroup(flyout->web.Get());
+            std::printf("%s official panel opened\n",folder);
+            bool securePass = std::string_view(folder)=="SecurePass";
+            bool live = securePass && GetEnvironmentVariableW(L"BRUME_HTTPS_TEST",nullptr,0);
+            if (live) checkSecurePassLogin();
+            auto view = std::weak_ptr(flyout);
+            key('T');
+            check(view.expired(),"Close panel when switching tabs");
+            key('W');
+            wait(21);
+            if (live) checkSecurePassPins(site);
+            auto id = shortcuts.at(0).id;
+            // Removing SecurePass opens its vendor's uninstall site in a separate window.
+            std::printf("%s panel released, %s extension\n",folder,securePass ? "disabling" : "removing");
+            bool changed = false;
+            changeExtension(current().web.Get(),id,false,!securePass,[&](HRESULT status,auto items) {
+                if (FAILED(status)) return;
+                auto it = std::find_if(items.begin(),items.end(),[&](auto& item) { return item.id==id; });
+                changed = securePass ? it!=items.end() && !it->enabled : it==items.end();
+            });
+            check(pump(6000,[&] { return changed; }),"Disable or remove tested extension");
+            key('W');
+            click({addons,-2});
+            check(pump(10000,[&] { return shortcuts.empty() && has({toggleExtension,0}); }),"Refresh extensions");
+            click({leaveHub});
+            check(tabs.size()==1 && loaded()==0,"No live tab after extension change");
+        }
+    }
+
+    void checkDirectClose(TestSite& site,const std::filesystem::path& profile) {
+        using enum Action;
+        key('L');
+        SendMessage(edit,WM_CONTEXTMENU,WPARAM(edit),-1);
+        check(editMenuSeen,"Address menu");
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,800,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        type(site.url(22));
+        wait(22);
+        pump(650);
+        current().web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",
+            LR"({"type":"mousePressed","x":32,"y":32,"button":"right","buttons":2,"clickCount":1})",nullptr);
+        current().web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",
+            LR"({"type":"mouseReleased","x":32,"y":32,"button":"right","buttons":0,"clickCount":1})",nullptr);
+        check(pump(4000,[&] { return pageMenuSeen; }),"Web page menu");
+        std::puts("Address and web context menus passed");
+        auto target = [&] {
+            auto view = QUERY(current().web.Get(),ICoreWebView2_19);
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL level{};
+            check(view && SUCCEEDED(view->get_MemoryUsageTargetLevel(&level)),"Read page memory target");
+            return level;
+        };
+        auto low = [&] { return target()==COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW; };
+        auto originalView = current().view;
+        check(prefs.eco,"Global efficiency enabled by default");
+        rightClick({memory},eco);
+        check(!prefs.eco && !canTrim() && !low(),"Disable global efficiency");
+        save();
+        check(!loadSession(profile / "session.dat").eco,"Remember disabled setting");
+        pump(2700);
+        check(!low(),"Disabled efficiency does not trim");
+        rightClick({memory},eco);
+        check(prefs.eco && pump(4000,low),"Automatically reduce current page");
+        current().web->ExecuteScript(L"window.scrollTo(0,320)",nullptr);
+        check(pump(1500,[&] { return current().scrollY==320 && !low(); }),"Restore on scrolling");
+        check(current().view==originalView,"Never reload the page to trim");
+        key('L');
+        type(site.url(25));
+        wait(25);
+        check(pump(4500,low),"Apply global efficiency to next navigation");
+        check(pump(4000,[&] { return !low(); }),"Return to normal target after idle trim");
+        open({site.url(26),{}});
+        wait(26);
+        check(pump(4500,low),"Apply global efficiency to new tab");
+        rightClick({memory},eco);
+        check(!prefs.eco && !low(),"Cancel reduction when disabled");
+        key('W');
+        wait(25);
+        rightClick({memory},eco);
+        check(pump(4500,low),"Apply to restored tab");
+        visibility(true);
+        visibility(false);
+        check(pump(3000,[&] { return canTrim() && !low(); }),"Reset target after minimizing");
+        auto coveredView = current().view;
+        auto visible = [&] {
+            BOOL value = FALSE;
+            check(SUCCEEDED(current().controller->get_IsVisible(&value)),"Read page visibility");
+            return value!=FALSE;
+        };
+        showHub(favorites);
+        check(current().hiddenAt && !visible() && !low(),"Hide the covered surface");
+        check(pump(3600,low) && !current().sleeping,"Reduce memory behind the library");
+        setEco(false);
+        check(!low() && !canTrim() && !visible(),"Cancel reduction behind the library");
+        setEco(true);
+        check(trimPage() && low(),"Re-enable reduction behind the library");
+        visibility(true);
+        setEco(false);
+        visibility(false);
+        check(pump(2800,[&]{return !current().suspending && !current().sleeping && !low();}),
+              "Recover after minimizing while covered");
+        check(!visible(),"Keep the restored page behind the library");
+        showHub(none);
+        check(visible() && !current().hiddenAt && current().view==coveredView,"Reveal without reload");
+        setEco(true);
+        showHub(favorites);
+        showHub(none);
+        check(visible() && !low(),"Rapid reveal stays responsive");
+        current().nextTrim = GetTickCount64()+5500;
+        current().web->ExecuteScript(L"window.scrollTo(0,2300)",nullptr);
+        check(pump(3500,[&]{return current().scrollY>1800 && low();}),"Reduce sooner after scrolling several screens");
+        current().web->ExecuteScript(L"window.scrollTo(0,2100)",nullptr);
+        check(pump(1500,[&]{return current().scrollY==2100 && !low();}),"Restore on a short scroll");
+        current().keep = true;
+        showHub(history);
+        current().hiddenAt = GetTickCount64()-8000;
+        maintain();
+        check(!trimPage() && !low() && !current().sleeping && !current().suspending,"Preserve covered protected tabs");
+        showHub(none);
+        check(!trimPage(),"Preserve protected tab");
+        current().keep = false;
+        current().audio = true;
+        check(!trimPage(),"Preserve playing tab");
+        current().audio = false;
+        current().downloads = 1;
+        check(!trimPage(),"Preserve downloads");
+        current().downloads = 0;
+        save();
+        check(loadSession(profile / "session.dat").eco,"Remember enabled setting");
+        std::puts("Global efficiency, page changes, activity, opt-out and protection passed");
+        current().web->ExecuteScript(L"document.getElementById('field').focus(); document.title='Typing';",nullptr);
+        check(pump(3000,[&] { return current().page.title==L"Typing"; }),"Focus local form");
+        current().web->CallDevToolsProtocolMethod(L"Input.insertText",LR"({"text":"test"})",nullptr);
+        check(pump(3000,[&] { return current().edited; }),"Protect unsaved input");
+        check(!trimPage(),"Skip page being edited");
+        open({site.url(23),{}});
+        wait(23);
+        maintain(true);
+        check(tabs.front()->live(),"Keep edited tab during memory cleanup");
+        click({closeTab,0});
+        check(tabs.size()==1 && current().page.url==site.url(23),"Close edited background tab");
+        current().downloads = 1;
+        key('W');
+        check(tabs.size()==1 && current().page.url.empty(),"Close tab with active transfer");
+        key('T',true);
+        wait(23);
+        current().edited = true;
+        current().downloads = 1;
+        SendMessage(window,WM_CLOSE,0,0);
+        check(!IsWindow(window) && !ready,"Exit with active input and transfer");
+        check(pump(10000,engineStopped),"Stop runtime after direct close");
+        std::puts("Direct close of edited tabs, active transfer and main window passed");
+    }
+
+    void checkPanelLinks(const std::filesystem::path& folder) {
+        using enum Action;
+        auto module = folder / "test-links";
+        check(std::filesystem::create_directory(module),"Create test extension");
+        std::ofstream(module / "manifest.json") << R"({
+            "name":"Panel links", "version":"1.0", "manifest_version":3,
+            "action":{"default_popup":"panel.html"}, "options_page":"settings.html"
+        })";
+        std::ofstream(module / "panel.html") << R"(<title>Panel</title>
+            <a id="settings" href="settings.html" target="_blank">Settings</a>)";
+        std::ofstream(module / "settings.html") << R"(<title>Settings</title>
+            <a id="outside" href="http://127.0.0.1:1/" target="_blank">Outside</a>)";
+        click({addons,-2});
+        check(pump(10000,[&] { return current().web && !current().creating; }),"Local extension manager");
+        click({installed});
+        installModule(module);
+        check(pump(10000,[&] { return shortcuts.size()==1 && has({toggleExtension,0}); }),"Install test extension");
+        click({leaveHub});
+        check(has({extensionButton,0}),"Installed local extension in the toolbar");
+        click({extensionButton,0});
+        check(pump(10000,[&] { return flyout && flyout->loaded; }),"Open test panel");
+        auto title = [&] {
+            if (!flyout || !flyout->web) return std::wstring{};
+            LPWSTR raw = nullptr;
+            flyout->web->get_DocumentTitle(&raw);
+            std::wstring result = raw ? raw : L"";
+            CoTaskMemFree(raw);
+            return result;
+        };
+        auto panelWindow = flyout->hwnd;
+        check(pump(3000,[&] { return title()==L"Panel"; }),"Test panel content");
+        flyout->web->ExecuteScript(L"document.getElementById('settings').click()",nullptr);
+        check(pump(4000,[&] { return title()==L"Settings"; }),"Internal extension link opens in the panel");
+        check(flyout->hwnd==panelWindow && !current().live(),"Reuse panel without an extra web tab");
+        flyout->web->ExecuteScript(L"document.getElementById('outside').click(); document.title='Still here'",nullptr);
+        check(pump(2000,[&] { return title()==L"Still here"; }),"External link attempted");
+        pump(350);
+        check(title()==L"Still here" && tabs.size()==1 && !current().live(),"Reject external HTTP popup");
+        closeExtension();
+        check(pump(10000,engineStopped),"Release test panel runtime");
+        std::puts("Internal extension links, external URL restrictions and cleanup passed");
+    }
+
+    void checkSavedBookmarks(TestSite& site) {
+        check(library.search(true,site.url(19),0,1).empty(),"Retain bookmark deletion on restart");
+        check(library.search(false,site.url(19),0,1).size()==1,"Retain independent page history on restart");
+    }
+
+    void restoreSession(TestSite& site) {
+        check(tabs.size()==11 && prefs.active==3 && prefs.limit==1 && pinIndex(site.url(1))>=0,"Session data");
+        check(prefs.showMemory,"Remember pinned RAM display");
+        rightClick({Action::memory},Action::showMemory);
+        check(!prefs.showMemory,"Hide RAM display");
+        wait(4);
+        check(loaded()==1,"Lazy restore");
+        key('T');
+        type(site.url(12));
+        key('W');
+        check(prefs.active==3,"Return to previous tab");
+        wait(4);
+        check(loaded()==1,"Close while loading");
+        std::puts("Session restored and controller lifetime checks passed");
+        if (GetEnvironmentVariableW(L"BRUME_HTTPS_TEST",nullptr,0)) {
+            key('L');
+            type(L"https://example.org/");
+            check(pump(18000,[&] {
+                return !current().loading && current().page.title == L"Example Domain";
+            }),"HTTPS navigation");
+            report("HTTPS example.org");
+        }
+    }
+};
+
+int run() {
+    TestSite site;
+    auto folder = std::filesystem::temp_directory_path() /
+        (L"Brume-test-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    check(std::filesystem::create_directory(folder),"Test profile");
+    {
+        auto profile = folder/"settings";
+        check(std::filesystem::create_directory(profile),"Settings profile");
+        {
+            Harness app(profile);
+            check(app.create(),"Create settings window");
+            app.checkSettings(site);
+        }
+        Harness restored(profile);
+        check(restored.create(),"Reopen preferences");
+        restored.checkSettingsRestore();
+    }
+    for (auto& product : products) {
+        using enum Action;
+        if (product.install==installLite || product.install==installBitwarden ||
+            product.install==installSecurePass || product.install==installClassic) continue;
+        auto profile = folder/product.folder;
+        check(std::filesystem::create_directory(profile),"Catalog profile");
+        Harness app(profile);
+        check(app.create(),"Create catalog window");
+        app.checkStore(site,product);
+    }
+    {
+        auto downloads = folder/"downloads";
+        check(std::filesystem::create_directory(downloads),"Download profile");
+        {
+            Harness app(downloads);
+            check(app.create(),"Create download window");
+            app.checkDownloads(site,downloads);
+        }
+        Harness restored(downloads);
+        check(restored.create(),"Reopen download window");
+        restored.checkDownloadRestore(downloads);
+    }
+    {
+        Harness app(folder);
+        check(app.create(),"Create main window");
+        app.run(site);
+    }
+    {
+        Harness app(folder);
+        check(app.create(),"Reopen window");
+        app.restoreSession(site);
+        app.checkLibrary(folder);
+    }
+    {
+        auto sidebar = folder / "sidebar";
+        check(std::filesystem::create_directory(sidebar),"Sidebar profile");
+        {
+            Harness app(sidebar);
+            check(app.create(),"Create sidebar window");
+            app.checkSidebar(site);
+            app.checkDrop(site);
+        }
+        Harness restored(sidebar);
+        check(restored.create(),"Reopen sidebar window");
+        restored.checkDropRestore();
+
+        Library legacy(sidebar / "legacy.db");
+        Page old{site.url(33),L"Favorite"};
+        legacy.remember(old,true);
+        legacy.separatePins({old});
+        check(legacy.hiddenFromBar(old.url) && !legacy.search(true,L"",0,1).empty(),"Retain legacy pins in library");
+        check(legacy.addToBar(old),"Restore legacy bookmark to bar");
+        legacy.separatePins({old});
+        check(!legacy.hiddenFromBar(old.url),"Migrate pins only once");
+    }
+    {
+        auto recovery = folder / "recovery";
+        check(std::filesystem::create_directory(recovery),"Recovery profile");
+        Harness app(recovery);
+        check(app.create(),"Create recovery window");
+        app.checkPageRecovery(site);
+    }
+    {
+        auto pins = folder / "pins";
+        check(std::filesystem::create_directory(pins),"Pinned tab profile");
+        {
+            Harness app(pins);
+            check(app.create(),"Create pinned tab window");
+            app.checkPinnedPages(site);
+        }
+        Harness restored(pins);
+        check(restored.create(),"Reopen pinned tab window");
+        restored.checkPinnedRestore(site);
+    }
+    {
+        auto hints = folder / "tooltips";
+        check(std::filesystem::create_directory(hints),"Tooltip profile");
+        Harness app(hints);
+        check(app.create(),"Create tooltip window");
+        app.checkTooltips();
+    }
+    {
+        auto connections = folder / "connections";
+        check(std::filesystem::create_directory(connections),"Connections profile");
+        Harness app(connections);
+        check(app.create(),"Create connections window");
+        app.checkConnections(site);
+    }
+    auto toolbar = folder / "toolbar";
+    check(std::filesystem::create_directory(toolbar),"Toolbar profile");
+    {
+        Harness app(toolbar);
+        check(app.create(),"Create toolbar window");
+        app.checkToolbar(site);
+    }
+    {
+        Harness app(toolbar);
+        check(app.create(),"Restore toolbar window");
+        app.checkToolbarRestore(site);
+        check(app.pump(10000,engineStopped),"Final extension process shutdown");
+    }
+    {
+        Harness app(toolbar);
+        check(app.create(),"Reopen toolbar");
+        app.checkSavedBookmarks(site);
+    }
+    {
+        auto closing = folder / "closing";
+        check(std::filesystem::create_directory(closing),"Direct close profile");
+        Harness app(closing);
+        check(app.create(),"Create direct close window");
+        app.checkDirectClose(site,closing);
+    }
+    {
+        auto links = folder / "links";
+        check(std::filesystem::create_directory(links),"Extension link profile");
+        Harness app(links);
+        check(app.create(),"Create test extension window");
+        app.checkPanelLinks(links);
+    }
+    std::error_code ec;
+    for (int i=0;i<100;++i) {
+        Sleep(100);
+        std::filesystem::remove_all(folder,ec);
+        if (!ec) break;
+    }
+    if (ec) std::fprintf(stderr,"Test profile still in use: %ls\n",folder.c_str());
+    return 0;
+}
+}
+
+int main() {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
+    if (FAILED(OleInitialize(nullptr))) return 1;
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR token{};
+    if (Gdiplus::GdiplusStartup(&token,&input,nullptr) != Gdiplus::Ok) return 1;
+    int status;
+    try {
+        status = brume::test::run();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr,"Test failure: %s\n",e.what());
+        status = 1;
+    }
+    Gdiplus::GdiplusShutdown(token);
+    OleUninitialize();
+    return status;
+}

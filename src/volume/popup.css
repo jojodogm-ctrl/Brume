@@ -1,0 +1,28 @@
+* { box-sizing: border-box }
+body {
+    width: 328px;
+    margin: 0;
+    padding: 20px;
+    color: #f5f5f7;
+    background: #222327;
+    font: 13px "Segoe UI", sans-serif;
+    color-scheme: dark;
+}
+header, div { display: flex; align-items: center; gap: 8px }
+h1 { margin: 0 0 0 4px; font-size: 16px; font-weight: 600 }
+output { display: block; margin: 14px 0 4px; text-align: center; font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums }
+input { width: 100%; margin: 8px 0 17px; accent-color: #b7adff; cursor: pointer }
+button {
+    border: 0;
+    padding: 8px 0;
+    flex: 1;
+    color: inherit;
+    background: #37373d;
+    border-radius: 8px;
+    font: inherit;
+    cursor: pointer;
+    transition: background .12s;
+}
+button:hover { background: #4a4952 }
+button[aria-pressed=true] { color: #e6e1ff; background: #51496f }
+p { margin: 16px 0 0; color: #babcc4; text-align: center; font-size: 12px }

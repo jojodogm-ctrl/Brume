@@ -1,0 +1,52 @@
+#pragma once
+#include "import.h"
+#include <memory>
+#include <unordered_map>
+
+namespace Gdiplus { class Bitmap; }
+
+namespace brume {
+
+using Icon = std::shared_ptr<Gdiplus::Bitmap>;
+using IconMap = std::unordered_map<std::wstring,Icon>;
+
+struct Shortcut {
+    std::wstring id, name;
+    bool operator==(const Shortcut&) const = default;
+};
+
+struct Added {
+    int bookmarks = 0, history = 0;
+    bool ok = false;
+};
+
+struct DownloadRecord {
+    std::filesystem::path path;
+    long long bytes = 0, time = 0;
+};
+
+class Library {
+    std::filesystem::path path;
+public:
+    explicit Library(std::filesystem::path file) : path(std::move(file)) {}
+    Added merge(const ImportData& data, bool bookmarks, bool history) const;
+    void remember(const Page& page, bool bookmark) const;
+    void separatePins(const std::vector<Page>& pins) const;
+    bool addToBar(const Page& page) const;
+    std::vector<Visit> search(bool bookmarks, const std::wstring& query, int offset, int rows,
+                              bool barOnly = false) const;
+    bool hiddenFromBar(const std::wstring& url) const;
+    bool setBarHidden(const std::wstring& url, bool hidden) const;
+    bool erase(bool bookmarks, const std::wstring& url) const;
+    IconMap icons() const;
+    void saveIcon(const std::wstring& key, const Icon& image) const;
+    ExtensionPages panelPages(const std::wstring& id) const;
+    void savePanelPages(const std::wstring& id, const ExtensionPages& pages) const;
+    std::vector<Shortcut> shortcuts() const;
+    void saveShortcuts(const std::vector<Shortcut>& items) const;
+    std::vector<DownloadRecord> recentDownloads() const;
+    void rememberDownload(const DownloadRecord& file) const;
+    bool clearDownloads() const;
+};
+
+}

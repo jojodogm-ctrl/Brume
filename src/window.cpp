@@ -1,0 +1,1600 @@
+#include "window.h"
+#include <windowsx.h>
+#include <dwmapi.h>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+
+namespace brume {
+using namespace Gdiplus;
+using enum Action;
+
+namespace {
+constexpr UINT commandMessage = WM_APP + 2;
+constexpr UINT housekeeping = 2, dismiss = 3, hoverTimer = 5, slideTimer = 9, landingTimer = 10, dragTimer = 11, rowsTimer = 12;
+constexpr COLORREF fieldColor = RGB(48, 48, 48);
+
+void fillGlass(HDC dc, DWORD pixel) {
+    RECT rect{};
+    if (GetClipBox(dc,&rect)>NULLREGION) {
+        // A GDI brush would leave zero alpha on the glass surface between WebView frames.
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = info.bmiHeader.biHeight = 1;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        StretchDIBits(dc,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,
+                      0,0,1,1,&pixel,&info,DIB_RGB_COLORS,SRCCOPY);
+    }
+}
+
+LRESULT CALLBACK contentProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (msg!=WM_PAINT && msg!=WM_PRINTCLIENT && msg!=WM_ERASEBKGND) return DefSubclassProc(hwnd,msg,w,l);
+    PAINTSTRUCT ps{};
+    HDC dc = msg==WM_PAINT ? BeginPaint(hwnd,&ps) : HDC(w);
+    fillGlass(dc,0xff2c2c2c);
+    if (msg==WM_PAINT) EndPaint(hwnd,&ps);
+    return msg==WM_ERASEBKGND;
+}
+
+float layoutScale(HWND hwnd, int density, int w, int h) {
+    return std::min({GetDpiForWindow(hwnd)/96.f * densityScale[density],w/764.f,h/478.f});
+}
+
+float expandedWidth(float w) {
+    return std::clamp(std::round(w*.185f),188.f,234.f);
+}
+
+RectF pageBounds(float w, float h, float openness, bool bar, bool full) {
+    if (full) return {0,0,w,h};
+    float left = std::round(std::lerp(54.f,expandedWidth(w),openness));
+    float top = bar ? 68.f : 40.f;
+    return {left,top,w-left-9,h-top-9};
+}
+
+bool desktopBlur(HWND window, bool enabled) {
+    // WCA_ACCENT_POLICY is optional. Keep the transparent frame on unsupported builds.
+    struct Policy { int state, flags; DWORD tint; int animation; };
+    struct Attribute { int key; Policy* value; size_t length; };
+    using SetAttribute = BOOL (WINAPI*)(HWND,Attribute*);
+    static auto apply = std::bit_cast<SetAttribute>(
+        GetProcAddress(GetModuleHandle(L"user32.dll"), "SetWindowCompositionAttribute"));
+    Policy policy{enabled ? 3 : 0,0,0x01000000,0};
+    Attribute data{19,&policy,sizeof(policy)};
+    return apply && apply(window,&data);
+}
+
+}
+
+RECT pixels(RectF box, float scale) {
+    return {std::lround(box.X * scale), std::lround(box.Y * scale),
+            std::lround(box.GetRight() * scale), std::lround(box.GetBottom() * scale)};
+}
+
+namespace {
+std::wstring title(const Page& page) {
+    return page.url.empty() ? L"Accueil" : page.title.empty() ? hostName(page.url) : page.title;
+}
+}
+
+bool Window::create(const std::wstring& url) {
+    INITCOMMONCONTROLSEX init{sizeof(init), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES};
+    InitCommonControlsEx(&init);
+    WNDCLASSEX wc{sizeof(wc), CS_DBLCLKS, proc, 0, 0, GetModuleHandle(nullptr),
+                 LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(1)), LoadCursor(nullptr, IDC_ARROW),
+                 nullptr, nullptr, windowClass, nullptr};
+    if (!RegisterClassEx(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+    RECT work{};
+    SystemParametersInfo(SPI_GETWORKAREA, 0, &work, 0);
+    int w = std::min(int(work.right - work.left), MulDiv(1280, GetDpiForSystem(), 96));
+    int h = std::min(int(work.bottom - work.top), MulDiv(820, GetDpiForSystem(), 96));
+    if (!CreateWindowEx(WS_EX_APPWINDOW, windowClass, L"Brume", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                        (work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2,
+                        w, h, nullptr, nullptr, wc.hInstance, this)) return false;
+    content = CreateWindowEx(0, L"STATIC", nullptr, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                             0, 0, 0, 0, window, nullptr, wc.hInstance, nullptr);
+    edit = CreateWindowEx(WS_EX_LAYERED, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | ES_LEFT,
+                          0, 0, 0, 0, window, nullptr, wc.hInstance, nullptr);
+    if (!content || !edit) return false;
+    SetWindowSubclass(content,contentProc,1,0);
+    SetWindowSubclass(edit,editProc,1,DWORD_PTR(this));
+    // GDI edit controls otherwise inherit the transparent frame's alpha.
+    SetLayeredWindowAttributes(edit, 0, 255, LWA_ALPHA);
+    SendMessage(edit, EM_SETLIMITTEXT, 16384, 0);
+    SendMessage(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+    editBrush = CreateSolidBrush(fieldColor);
+    tips = CreateWindowEx(WS_EX_TOPMOST, TOOLTIPS_CLASS, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                          0, 0, 0, 0, window, nullptr, wc.hInstance, nullptr);
+    TOOLINFO tool{};
+    tool.cbSize = sizeof(tool);
+    tool.hwnd = window;
+    tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    tool.uId = reinterpret_cast<UINT_PTR>(window);
+    tool.lpszText = const_cast<LPWSTR>(L"");
+    SendMessage(tips, TTM_ADDTOOL, 0, LPARAM(&tool));
+    SendMessage(tips, TTM_SETMAXTIPWIDTH, 0, 410);
+    SendMessage(tips, TTM_SETDELAYTIME, TTDT_INITIAL, 550);
+    BOOL instant = TRUE;
+    DwmSetWindowAttribute(window,DWMWA_TRANSITIONS_FORCEDISABLED,&instant,sizeof(instant));
+    begin(window, url);
+    shortcuts = library.shortcuts();
+    readBookmarks();
+    updateBackdrop();
+    SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                 SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    layout();
+    refreshMemory();
+    SetTimer(window, housekeeping, 3000, nullptr);
+    return true;
+}
+
+void Window::updateBackdrop(bool force) {
+    hideTooltip();
+    nativeTips = useSystemPopups();
+    SendMessage(tips,TTM_ACTIVATE,nativeTips && !dragging,0);
+    SystemParametersInfo(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
+    if (!options[pref::motion]) animations = FALSE;
+    if (!force && backdrop==prefs.backdrop) return;
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    backdrop = prefs.backdrop;
+    DWM_SYSTEMBACKDROP_TYPE style = DWMSBT_NONE;
+    DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &style, sizeof(style));
+    MARGINS frame{};
+    auto frameResult = DwmExtendFrameIntoClientArea(window, &frame);
+    DWM_BLURBEHIND blend{};
+    blend.dwFlags = DWM_BB_ENABLE;
+    blend.fEnable = backdrop != Backdrop::solid;
+    if (blend.fEnable) {
+        blend.dwFlags |= DWM_BB_BLURREGION;
+        blend.hRgnBlur = CreateRectRgn(-1,-1,0,0);
+    }
+    auto alpha = DwmEnableBlurBehindWindow(window, &blend);
+    if (blend.hRgnBlur) DeleteObject(blend.hRgnBlur);
+    if (FAILED(frameResult) || FAILED(alpha)) backdrop = Backdrop::solid;
+    if (!desktopBlur(window,backdrop == Backdrop::frosted) && backdrop == Backdrop::frosted)
+        backdrop = Backdrop::clear;
+    InvalidateRect(window, nullptr, FALSE);
+}
+
+void Window::resetFont(float factor) {
+    scale = factor;
+    auto old = editFont;
+    editFont = CreateFont(-std::lround(14 * scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                          DEFAULT_CHARSET, 0, 0, CLEARTYPE_NATURAL_QUALITY, 0, L"Segoe UI");
+    SendMessage(edit, WM_SETFONT, WPARAM(editFont), TRUE);
+    if (old) DeleteObject(old);
+}
+
+void Window::recalculate() {
+    controls.clear();
+    auto addControl = [this](Action a, RectF b, std::wstring text = {}, int i = -1) {
+        controls.push_back({{a,i},b,std::move(text)});
+    };
+    if (!slideDuration) openness = prefs.compact ? 0.f : 1.f;
+    page = pageBounds(width,height,openness,prefs.bookmarkBar,full);
+    sidebar = page.X;
+    if (inSettings()) return settingsControls();
+    if (!full) {
+        addControl(collapse,{12-2*openness,4,30,30},prefs.compact ? L"Déplier le volet   Ctrl+B" : L"Réduire le volet   Ctrl+B");
+        addControl(back,{sidebar,4,28,30},L"Précédent   Alt+←");
+        addControl(forward,{sidebar+30,4,28,30},L"Suivant   Alt+→");
+        addControl(reload,{sidebar+60,4,28,30},current().loading ? L"Arrêter" : L"Actualiser   F5");
+        float right = width-138;
+        addControl(minimize,{right,0,46,38},L"Réduire");
+        addControl(maximize,{right+46,0,46,38},IsZoomed(window) ? L"Restaurer" : L"Agrandir");
+        addControl(exit,{right+92,0,46,38},L"Fermer   Alt+F4");
+        addControl(menu,{right-34,4,30,30},L"Menu");
+        addControl(addons,{right-66,4,30,30},L"Extensions",-2);
+        right -= 66;
+        float left = sidebar+98;
+        int count = std::clamp(int((right-left-218)/32),0,int(shortcuts.size()));
+        right -= count*32;
+        for (int i=0; i<count; ++i)
+            addControl(extensionButton,{right+32*i,4,30,30},shortcuts[i].name+L"\nOuvrir · Clic droit pour gérer",i);
+        right -= 32;
+        addControl(downloads,{right,4,30,30},L"Téléchargements   Ctrl+J");
+        right -= 10;
+        float span = std::min(std::round(width*.583f),right-left);
+        float start = std::clamp(std::round((width-span)/2),left,std::max(left,right-span));
+        urlBox = {start,4,span,30};
+        addControl(location,urlBox,L"Adresse   Ctrl+L");
+        if (!current().page.url.empty())
+            addControl(bookmark,{urlBox.GetRight()-30,5,28,28},
+                       pinIndex(current().page.url)<0 ? L"Épingler à gauche   Ctrl+D" : L"Retirer des raccourcis   Ctrl+D");
+
+        if (prefs.bookmarkBar) {
+            float x = sidebar+5;
+            addControl(importer,{x,40,151,26},L"Importer depuis un autre navigateur   Ctrl+Maj+I",-2);
+            x += 153;
+            for (int i=0; i<int(links.size()); ++i) {
+                auto& link = links[i];
+                if (x + link.width > width-12) break;
+                addControl(barEntry,{x,40,link.width,26},link.label+L"\n"+link.page.url,i);
+                x += link.width+2;
+            }
+        }
+
+        int countPins = int(prefs.pins.size());
+        int smallRows = std::min(countPins,std::max(1,int((height-pinsY-194)/40)));
+        int wideRows = std::min((countPins+2)/3,std::max(1,int((height-pinsY-194)/54)));
+        pinRows = prefs.compact ? smallRows : wideRows;
+        pinTop = std::clamp(pinTop,0,(prefs.compact ? countPins : (countPins+2)/3)-pinRows);
+        float tile = (expandedWidth(width)-32)/3;
+        splitY = pinsY+std::lerp(smallRows*40.f,wideRows*54.f,openness);
+        for (int j=0; j<pinRows*(prefs.compact ? 1 : 3); ++j) {
+            int i = pinTop*(prefs.compact ? 1 : 3)+j;
+            if (i>=countPins) break;
+            float y = pinsY+std::lerp(40.f*j,54.f*(j/3),openness);
+            float h = std::lerp(32.f,46.f,openness);
+            if (y+h>splitY) continue;
+            int linked = pinnedTab(prefs.pins[i].url);
+            auto& site = linked<0 ? prefs.pins[i] : tabs[linked]->page;
+            addControl(pin,{8+(tile+8)*(j%3)*openness,y,std::lerp(38.f,tile,openness),h},
+                       title(site)+L"\n"+hostName(site.url),i);
+        }
+        float newY = splitY+std::lerp(4.f,34.f,openness);
+        addControl(add,{8,newY,sidebar-16,32},L"Nouvel onglet   Ctrl+T");
+        tabsY = newY+tabHeight;
+        tabRows = std::max(1,int((height-tabsY-47)/tabHeight));
+        tabOrder.clear();
+        for (int i=0; i<int(tabs.size()); ++i)
+            if (tabs[i]->pinUrl.empty()) tabOrder.push_back(i);
+        tabTop = std::clamp(tabTop,0,std::max(0,int(tabOrder.size())-tabRows));
+        for (int row=tabTop; row<std::min(int(tabOrder.size()),tabTop+tabRows); ++row) {
+            int i = tabOrder[row];
+            float y = tabsY+tabHeight*(row-tabTop);
+            auto& t = *tabs[i];
+            if (tabs.size()==1 && t.page.url.empty()) break;
+            auto tipText = title(t.page);
+            if (!t.page.url.empty()) tipText += L"\n" + hostName(t.page.url);
+            if (!t.page.url.empty() && !t.live()) tipText += L"  ·  Déchargé";
+            else if (t.sleeping) tipText += L"  ·  En veille";
+            else if (t.protectedPage()) tipText += L"  ·  Gardé en mémoire";
+            addControl(tab,{8,y,sidebar-16,32},tipText,i);
+            if (openness>.5f)
+                addControl(closeTab,{sidebar-37,y+4,24,24},L"Fermer l’onglet   Ctrl+W",i);
+        }
+        if (sidebar>=182) {
+            addControl(favorites,{7,height-35,28,28},L"Favoris   Ctrl+Maj+O",-2);
+            addControl(history,{39,height-35,28,28},L"Historique   Ctrl+H",-2);
+            float extra = prefs.showMemory ? std::min(67.f,sidebar-136) : 0;
+            addControl(memory,{sidebar-68-extra,height-35,28+extra,28},L"Économie de mémoire");
+        }
+        addControl(glass,{sidebar-37-4*(1-openness),height-35,28,28},L"Paramètres d’apparence");
+    }
+    if (panel!=none) return hubControls();
+    float sw = std::min(490.f, page.Width-66);
+    searchBox = {page.X + (page.Width-sw)/2,page.Y + page.Height*.388f,sw,54};
+    if (current().page.url.empty() && prefs.landscape) {
+        addControl(search, searchBox);
+        addControl(go, {searchBox.GetRight()-47,searchBox.Y+7,40,40}, L"Rechercher");
+    } else if (current().failed || current().slow) {
+        addControl(retry, {page.X+page.Width/2-70,page.Y+page.Height/2+30,140,38}, L"Réessayer");
+    }
+}
+
+void Window::layout() {
+    KillTimer(window,slideTimer);
+    slideDuration = 0;
+    if (!ready || IsIconic(window)) return;
+    RECT area{};
+    GetClientRect(window, &area);
+    if (area.right<=0 || area.bottom<=0) return;
+    float factor = layoutScale(window,prefs.density,area.right,area.bottom);
+    if (factor!=scale || !editFont) resetFont(factor);
+    width = area.right / scale;
+    height = area.bottom / scale;
+    recalculate();
+    int top = tabTop, pins = pinTop;
+    ensureVisible();
+    if (top!=tabTop || pins!=pinTop) recalculate();
+    placeContent();
+    redraw(true);
+}
+
+void Window::placeContent() {
+    auto rect = pixels(page,scale);
+    int w = rect.right-rect.left, h = rect.bottom-rect.top;
+    // Keep a single viewport while the native clip slides around its center.
+    int viewport = slideDuration ? rect.right-std::lround(54*scale) : w;
+    int inset = (viewport-w)/2;
+    resize({0,0,viewport,h});
+    SetWindowPos(content,nullptr,rect.left-inset,rect.top,viewport,h,SWP_NOACTIVATE | SWP_NOZORDER);
+    int radius = std::lround(scale*2*pageRadius);
+    HRGN clip = full ? nullptr : CreateRoundRectRgn(inset,0,inset+w+1,h+1,radius,radius);
+    if (!SetWindowRgn(content,clip,TRUE) && clip) DeleteObject(clip);
+    if (flyout && !flyout->settings) positionExtension();
+    positionField();
+}
+
+void Window::toggleSidebar() {
+    cancelDrag();
+    stopTabMotion();
+    int firstPin = pinTop*(prefs.compact ? 1 : 3);
+    prefs.compact = !prefs.compact;
+    pinTop = firstPin/(prefs.compact ? 1 : 3);
+    slideFrom = openness;
+    slideStart = GetTickCount64();
+    float distance = std::abs(slideFrom-(prefs.compact ? 0.f : 1.f));
+    slideDuration = UINT(std::lround(170*distance));
+    if (animations && !minimized && !full && slideDuration>16 && SetTimer(window,slideTimer,15,nullptr)) {
+        animateSidebar();
+    } else layout();
+    changed();
+}
+
+void Window::animateSidebar() {
+    if (!slideDuration) return;
+    float t = float(GetTickCount64()-slideStart)/slideDuration;
+    if (t>=1 || !animations || minimized || full) return layout();
+    openness = std::lerp(slideFrom,prefs.compact ? 0.f : 1.f,t*t*(3-2*t));
+    recalculate();
+    int top = tabTop, pins = pinTop;
+    ensureVisible();
+    if (top!=tabTop || pins!=pinTop) recalculate();
+    placeContent();
+    if (panel!=none || (!current().controller && prefs.landscape)) InvalidateRect(window,nullptr,FALSE);
+    else {
+        invalidate({0,0,240,height});
+        invalidate({0,0,width,page.Y});
+    }
+}
+
+void Window::invalidate(RectF box) {
+    auto rect = pixels(box, scale);
+    InflateRect(&rect, 2, 2);
+    InvalidateRect(window, &rect, FALSE);
+}
+
+void Window::redraw(bool pageChanged) {
+    if (!ready) return;
+    auto old = urlBox;
+    recalculate();
+    if (tooltip.hwnd || tipDue) {
+        auto* hovered = control(hot);
+        if (!hovered || hovered->tip!=tip) hideTooltip();
+    }
+    if (editing==location && !urlBox.Equals(old)) positionField();
+    bool visible = panel == none && current().pageReady;
+    bool switching = visible != bool(GetWindowLongPtr(content, GWL_STYLE) & WS_VISIBLE);
+    if (switching)
+        ShowWindow(content, visible ? SW_SHOWNA : SW_HIDE);
+    if (pageChanged || switching || panel!=none) InvalidateRect(window, nullptr, FALSE);
+    else {
+        invalidate({0,0,sidebar,height});
+        invalidate({sidebar,0,width-sidebar,page.Y});
+    }
+    if (switching && !visible && !minimized) UpdateWindow(window);
+}
+
+void Window::notify(const std::wstring& text) {
+    message = text;
+    SetTimer(window, dismiss, 2500, nullptr);
+    redraw();
+}
+
+void Window::selected() {
+    closeDownloads();
+    if (dragging) cancelDrag();
+    bool entering = !control({tab,prefs.active});
+    closeExtension();
+    if (panel!=none) showHub(none);
+    hideField();
+    recalculate();
+    ensureVisible();
+    setHot({});
+    if (entering && control({tab,prefs.active})) animateTabs(0,0,0,prefs.active);
+    if (IsWindowVisible(window)) focusPage();
+}
+
+void Window::ensureVisible() {
+    if (full || inSettings()) return;
+    if (!current().pinUrl.empty()) {
+        int row = pinIndex(current().pinUrl)/(prefs.compact ? 1 : 3);
+        pinTop = std::clamp(pinTop,std::max(0,row-pinRows+1),row);
+    } else {
+        int row = int(std::lower_bound(tabOrder.begin(),tabOrder.end(),prefs.active)-tabOrder.begin());
+        tabTop = std::clamp(tabTop,std::max(0,row-tabRows+1),row);
+    }
+}
+
+void Window::positionField() {
+    if (editing == none) return;
+    auto b = editing == filter ? hub.search : editing == search ? searchBox : urlBox;
+    if (editing==homeField) {
+        auto* row = control({preference,pref::home});
+        if (!row || row->box.Y<pane.list.Y || row->box.GetBottom()>pane.list.GetBottom()) return hideField();
+        b = row->box;
+    }
+    b.X += editing == search ? 48 : editing == filter ? 36 : 32;
+    b.Width -= editing == search ? 103 : editing == filter ? 48 : current().page.url.empty() ? 42 : 65;
+    b.Y += (b.Height-19) / 2;
+    b.Height = 19;
+    RECT r = pixels(b, scale);
+    SetWindowPos(edit, HWND_TOP, r.left, r.top, std::max(12L,r.right-r.left), r.bottom-r.top, SWP_NOACTIVATE);
+}
+
+void Window::focusField(Action field) {
+    if (field==search && (!prefs.landscape || !current().page.url.empty())) field = location;
+    if (full && field == location) setFull(false);
+    if (panel != none && field != filter && field!=homeField) showHub(none);
+    if (editing != field) {
+        editing = field;
+        positionField();
+        if (editing==none) return;
+        SetWindowText(edit, field == homeField ? options.homepage.c_str() :
+                      field == filter ? hub.query.c_str() : field == search ? L"" : current().page.url.c_str());
+        ShowWindow(edit, SW_SHOWNA);
+    }
+    SetFocus(edit);
+    SendMessage(edit, EM_SETSEL, 0, -1);
+    if (field==homeField) redraw(true);
+    else invalidate(field == filter ? hub.search : field == search ? searchBox : urlBox);
+}
+
+void Window::hideField() {
+    if (editing == none) return;
+    auto old = editing;
+    editing = none;
+    if (GetFocus()==edit) SetFocus(window);
+    ShowWindow(edit, SW_HIDE);
+    if (old==homeField) invalidate(pane.view);
+    else invalidate(old == filter ? hub.search : old == search ? searchBox : urlBox);
+}
+
+void Window::submit() {
+    if (editing==filter) {
+        if (inSettings()) {
+            hideField();
+            settingsKey(VK_TAB,false);
+            return;
+        }
+        if (!hub.entries.empty()) hubAction({openEntry,0});
+        return;
+    }
+    std::wstring input(GetWindowTextLength(edit)+1, L'\0');
+    input.resize(GetWindowText(edit, input.data(), int(input.size())));
+    if (editing==homeField) {
+        if (!isWebUrl(input) && !input.empty() && isWebUrl(L"https://"+input)) input = L"https://"+input;
+        if (!input.empty() && !isWebUrl(input)) return notify(L"Saisis une adresse HTTP ou HTTPS valide");
+        options.homepage = input;
+        hideField();
+        return saveOptions();
+    }
+    auto url = brume::address(input,options[pref::engine]);
+    if (url.empty()) {
+        notify(L"Adresse non valide");
+        SetFocus(edit);
+        return;
+    }
+    hideField();
+    SetFocus(window);
+    visit(url);
+}
+
+void Window::stopTabMotion() {
+    if (!rows.start) return;
+    KillTimer(window,rowsTimer);
+    rows = {};
+    invalidate({0,tabsY-2,sidebar,height-tabsY+2});
+}
+
+void Window::animateTabs(int begin,int end,float offset,int entering) {
+    stopTabMotion();
+    if (!animations || minimized || full || !ready || slideDuration || dragging) return;
+    if (SetTimer(window,rowsTimer,15,nullptr))
+        rows = {begin,end,entering,offset,0,GetTickCount64()};
+}
+
+RectF Window::tabBounds(const Control& control) const {
+    auto r = control.box;
+    int index = control.target.index;
+    if (rows.start) {
+        float remaining = 1-rows.progress;
+        if (index>=rows.begin && index<rows.end) r.Y += std::round(rows.offset*remaining*scale)/scale;
+        if (index==rows.entering && control.target.action==tab) {
+            float inset = std::round(7*remaining*scale)/scale;
+            r.X += inset;
+            r.Width -= inset;
+        }
+    }
+    return r;
+}
+
+Target Window::hit(POINT point) const {
+    for (auto it = controls.rbegin(); it != controls.rend(); ++it) {
+        auto action = it->target.action;
+        auto r = (action==tab || action==closeTab) ? tabBounds(*it) : it->box;
+        if (action==preference && !pane.list.Contains(point.x/scale,point.y/scale)) continue;
+        if ((action==tab || action==closeTab) && r.GetBottom()>height-38) continue;
+        if (r.Contains(point.x / scale, point.y / scale)) return it->target;
+    }
+    return {};
+}
+
+Control* Window::control(Target target) {
+    for (auto& c : controls) if (c.target == target) return &c;
+    return nullptr;
+}
+
+void Window::invalidateTarget(Target target) {
+    if (target.action==closeTab) target.action = tab;
+    if (auto* c = control(target)) {
+        if (panel==addons)
+            for (auto& card : hub.cards) if (card.box.IntersectsWith(c->box)) return invalidate(card.box);
+        invalidate(c->box);
+    }
+}
+
+void Window::hideTooltip() {
+    if (tipDue || tooltip.hwnd) {
+        KillTimer(window,tipTimer);
+        tipDue = 0;
+        tooltip.close();
+    }
+    if (nativeTips && tips) SendMessage(tips,TTM_POP,0,0);
+}
+
+void Window::revealTooltip() {
+    if (!tooltip.hwnd) return;
+    auto elapsed = GetTickCount64()-tooltip.start;
+    if (elapsed>=8000) return hideTooltip();
+    float t = animations ? std::min(1.f,elapsed/90.f) : 1;
+    float remaining = (1-t)*(1-t);
+    auto pt = tipPosition;
+    pt.y += std::lround(2*scale*remaining);
+    tooltip.present(pt,BYTE(255-110*remaining));
+    if (t>=1) SetTimer(window,tipTimer,8000-UINT(elapsed),nullptr);
+}
+
+void Window::setHot(Target target) {
+    if (target == hot) return;
+    bool reshow = tooltip.hwnd!=nullptr;
+    hideTooltip();
+    auto animate = [](Target t) {
+        return t.action==pin || t.action==tab || t.action==add || t.action==barEntry ||
+               t.action==extensionButton || t.index==-2 || t.action==collapse || t.action==menu ||
+               t.action==glass || t.action==memory || t.action==back || t.action==forward ||
+               t.action==reload || t.action==bookmark || t.action==downloads ||
+               t.action==section || t.action==preference || t.action==chooseEngine;
+    };
+    invalidateTarget(fading);
+    invalidateTarget(hot);
+    float current = std::lerp(hoverFrom,1.f,hoverProgress);
+    hoverFrom = target==fading ? fadeFrom*(1-hoverProgress) : 0;
+    fadeFrom = current;
+    fading = animations && !dragging && animate(hot) ? hot : Target{};
+    hot = target;
+    invalidateTarget(hot);
+    if (animations && (animate(hot) || fading.action!=none) && SetTimer(window,hoverTimer,16,nullptr)) {
+        hoverProgress = 0;
+        hoverStart = GetTickCount64();
+    } else {
+        hoverProgress = 1;
+        KillTimer(window,hoverTimer);
+    }
+    auto* c = control(hot);
+    tip = c ? c->tip : L"";
+    if (!nativeTips) {
+        if (!tip.empty() && !dragging && pressed.action==none && !slideDuration) {
+            UINT delay = reshow ? 160 : 460;
+            if (SetTimer(window,tipTimer,delay,nullptr)) tipDue = GetTickCount64()+delay;
+        }
+        return;
+    }
+    TOOLINFO tool{};
+    tool.cbSize = sizeof(tool);
+    tool.hwnd = window;
+    tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    tool.uId = reinterpret_cast<UINT_PTR>(window);
+    tool.lpszText = tip.data();
+    SendMessage(tips, TTM_UPDATETIPTEXT, 0, LPARAM(&tool));
+}
+
+void Window::scroll(int delta, float y) {
+    stopTabMotion();
+    if (y < splitY) pinTop -= delta;
+    else tabTop -= delta;
+    redraw();
+}
+void Window::setFull(bool show) {
+    if (show == full) return;
+    hideField();
+    full = show;
+    if (show) {
+        GetWindowPlacement(window, &placement);
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info);
+        auto r = info.rcMonitor;
+        SetWindowLongPtr(window, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
+        SetWindowPos(window, HWND_TOP, r.left, r.top, r.right-r.left, r.bottom-r.top, SWP_FRAMECHANGED);
+    } else {
+        SetWindowLongPtr(window, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
+        SetWindowPlacement(window, &placement);
+        SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+    }
+    layout();
+}
+
+void Window::webFullscreen(bool show) {
+    if (show && !full) {
+        siteFull = true;
+        setFull(true);
+    } else if (!show && siteFull) {
+        siteFull = false;
+        setFull(false);
+    }
+}
+
+void Window::confirmDrop(Target target, LPCWSTR text) {
+    if (!animations || !control(target) || !SetTimer(window,landingTimer,16,nullptr))
+        return notify(text);
+    KillTimer(window,dismiss);
+    message.clear();
+    landed = target;
+    landedAt = GetTickCount64();
+}
+
+void Window::addFavorite(const Page& page, const Icon& icon) {
+    if (!library.addToBar(page)) return notify(L"Impossible d’enregistrer le favori");
+    if (icon) rememberIcon(page.url,icon);
+    readBookmarks();
+    if (panel==favorites) fetchEntries();
+    redraw(panel==favorites);
+    confirmDrop({barEntry,0},L"Ajouté aux favoris");
+}
+
+void Window::putPin(Page page, const Icon& icon, int position) {
+    if (!isWebUrl(page.url)) return;
+    int previous = pinIndex(page.url);
+    if (previous<0 && int(prefs.pins.size())>=maxPages) return notify(L"Limite de raccourcis atteinte");
+    if (previous>=0) prefs.pins.erase(prefs.pins.begin()+previous);
+    int index = std::min(position,int(prefs.pins.size()));
+    if (icon) rememberIcon(page.url,icon);
+    prefs.pins.insert(prefs.pins.begin()+index,std::move(page));
+    int row = index/(prefs.compact ? 1 : 3);
+    pinTop = std::clamp(pinTop,std::max(0,row-std::max(1,pinRows)+1),row);
+    recalculate();
+    if (current().pinUrl.empty()) ensureVisible();
+    changed();
+    confirmDrop({pin,index},L"Épinglé dans les raccourcis");
+}
+
+void Window::togglePin(const Page& page, const Icon& icon) {
+    if (page.url.empty()) return notify(L"Ouvre un site pour l’épingler");
+    int i = pinIndex(page.url);
+    if (i<0) return putPin(page,icon,int(prefs.pins.size()));
+    int linked = pinnedTab(page.url);
+    if (linked>=0) tabs[linked]->pinUrl.clear();
+    prefs.pins.erase(prefs.pins.begin()+i);
+    if (linked==prefs.active) {
+        recalculate();
+        ensureVisible();
+    }
+    changed();
+    notify(L"Raccourci retiré");
+}
+
+void Window::Overlay::create(HWND owner,float scale,SIZE dimensions,const std::function<void(Graphics&)>& draw) {
+    close();
+    size = dimensions;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = size.cx;
+    info.bmiHeader.biHeight = -size.cy;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    dc = CreateCompatibleDC(nullptr);
+    image = CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    if (!dc || !image || !SelectObject(dc,image)) return close();
+    {
+        Bitmap bitmap(size.cx,size.cy,4*size.cx,PixelFormat32bppPARGB,static_cast<BYTE*>(bits));
+        Graphics g(&bitmap);
+        g.Clear(Color(0u));
+        g.ScaleTransform(scale,scale);
+        draw(g);
+    }
+    // A separate input-transparent layer stays above the native WebView child.
+    hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        L"STATIC",L"",WS_POPUP | WS_DISABLED,0,0,size.cx,size.cy,owner,nullptr,GetModuleHandle(nullptr),nullptr);
+    if (!hwnd) return close();
+    start = GetTickCount64();
+}
+
+void Window::Overlay::present(POINT pt, BYTE alpha) {
+    if (!hwnd) return;
+    if (opacity!=alpha) {
+        POINT origin{};
+        BLENDFUNCTION blend{AC_SRC_OVER,0,alpha,AC_SRC_ALPHA};
+        if (!UpdateLayeredWindow(hwnd,nullptr,&pt,&size,dc,&origin,0,&blend,ULW_ALPHA)) return;
+        opacity = alpha;
+    }
+    SetWindowPos(hwnd,nullptr,pt.x,pt.y,0,0,SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE | SWP_SHOWWINDOW);
+}
+
+void Window::Overlay::close() {
+    if (hwnd) DestroyWindow(hwnd);
+    if (dc) DeleteDC(dc);
+    if (image) DeleteObject(image);
+    *this = {};
+}
+
+void Window::startDrag() {
+    stopTabMotion();
+    auto* row = control(pressed);
+    if (!row) return;
+    if (pressed.action==tab && (pressed.index<0 || pressed.index>=int(tabs.size()) ||
+        tabs[pressed.index].get()!=dragSource)) return;
+    if (pressed.action==pin && (pressed.index<0 || pressed.index>=int(prefs.pins.size()))) return;
+    auto& data = dragSource ? dragSource->page : prefs.pins[pressed.index];
+    auto icon = dragSource && dragSource->icon ? dragSource->icon : iconFor(data.url);
+    dragging = true;
+    if (nativeTips) SendMessage(tips,TTM_ACTIVATE,FALSE,0);
+    setHot({});
+    invalidateTarget(pressed);
+
+    float w = std::clamp(std::round(width*.185f),188.f,234.f)-16;
+    float grip = pressed.action==tab && !prefs.compact ? pressPoint.x/scale-row->box.X : w/2;
+    pill.grip = {std::lround((grip+4)*scale),std::lround(10*scale)};
+    pill.create(window,scale,{std::lround((w+20)*scale),std::lround(58*scale)},
+                [&](Graphics& g) { drawPill(g,w,data,icon); });
+}
+
+void Window::positionPill() {
+    if (!pill.hwnd) return;
+    auto pt = pill.pointer;
+    RECT bounds{};
+    GetClientRect(window,&bounds);
+    if (!PtInRect(&bounds,pt)) {
+        if (IsWindowVisible(pill.hwnd)) ShowWindow(pill.hwnd,SW_HIDE);
+        return;
+    }
+    float t = animations && dropProgress<1 ? std::min(1.f,(GetTickCount64()-pill.start)/100.f) : 1;
+    float remaining = (1-t)*(1-t);
+    auto alpha = BYTE(255-80*remaining);
+    LONG edge = std::lround(2*scale);
+    pt.x = std::clamp(pt.x-pill.grip.x,-edge,std::max(-edge,bounds.right-pill.size.cx+edge));
+    pt.y += pill.grip.y+std::lround(4*scale*remaining);
+    if (pt.y+pill.size.cy>bounds.bottom) pt.y = pill.pointer.y-pill.size.cy-pill.grip.y;
+    ClientToScreen(window,&pt);
+    pill.present(pt,alpha);
+}
+
+void Window::invalidateDrop(Target target) {
+    if (target.action==addBookmark) invalidate(prefs.bookmarkBar ? RectF{sidebar,38,page.Width,30} : urlBox);
+    if (target.action==pin) invalidate({0,pinsY-6,sidebar,tabsY-pinsY+6});
+    if (target.action==tab) invalidate({0,tabsY-8,sidebar,height-tabsY+8});
+}
+
+void Window::updateDrag(POINT pt) {
+    pill.pointer = pt;
+    auto target = dropTarget(pt);
+    if (target!=drop || !dropStart) {
+        invalidateDrop(lastDrop);
+        lastDrop = drop;
+        drop = target;
+        dropStart = GetTickCount64();
+        dropProgress = animations && SetTimer(window,dragTimer,15,nullptr) ? 0.f : 1.f;
+        invalidateDrop(lastDrop);
+        invalidateDrop(drop);
+    }
+    positionPill();
+    SetCursor(LoadCursor(nullptr,drop.action==none ? IDC_NO : IDC_HAND));
+}
+
+float Window::dragOffset(int index) const {
+    if (!dragging || !animations || pressed.action!=tab || index==pressed.index) return 0;
+    auto shift = [&](Target t) {
+        if (t.action!=tab) return 0.f;
+        if (index>pressed.index && index<=t.index) return -6.f;
+        if (index<pressed.index && index>=t.index) return 6.f;
+        return 0.f;
+    };
+    return std::lerp(shift(lastDrop),shift(drop),dropProgress);
+}
+
+Target Window::dropTarget(POINT pt) const {
+    float x = pt.x/scale, y = pt.y/scale;
+    if (full || x<0 || y<0 || x>=width || y>=height) return {};
+    auto cell = hit(pt);
+    if (pressed.action==tab && !tabOrder.empty() && x<sidebar && y>=tabsY && y<height-40) {
+        int row = tabTop+int((y-tabsY)/tabHeight);
+        return {tab,tabOrder[std::min({row,tabTop+tabRows-1,int(tabOrder.size())-1})]};
+    }
+    if (pressed.action==tab && (pressed.index<0 || pressed.index>=int(tabs.size()) ||
+        tabs[pressed.index].get()!=dragSource || dragSource->page.url.empty())) return {};
+    if (prefs.bookmarkBar ? (x>=sidebar && x<page.GetRight() && y>=38 && y<page.Y) : urlBox.Contains(x,y))
+        return {addBookmark};
+    if (x<sidebar && y>=pinsY-2 && (y<tabsY-tabHeight || cell.action==add)) {
+        if (cell.action==pin) return cell;
+        return {pin,int(prefs.pins.size())};
+    }
+    return {};
+}
+
+void Window::cancelDrag() {
+    bool active = dragging;
+    if (active) {
+        KillTimer(window,dragTimer);
+        pill.close();
+        lastDrop = {};
+        dropStart = 0;
+        dropProgress = 1;
+    }
+    pressed = {};
+    dragSource = nullptr;
+    dragging = false;
+    drop = {};
+    if (GetCapture()==window) ReleaseCapture();
+    if (active && ready) {
+        if (nativeTips) SendMessage(tips,TTM_ACTIVATE,TRUE,0);
+        setHot({});
+        redraw();
+    }
+}
+
+void Window::finishDrag(Target destination) {
+    Target origin = pressed;
+    auto* source = dragSource;
+    cancelDrag();
+    if (destination.action==none || origin.index<0) return;
+    Page page;
+    Icon icon;
+    if (origin.action==tab) {
+        if (origin.index>=int(tabs.size()) || tabs[origin.index].get()!=source) return;
+        if (destination.action==tab) {
+            move(origin.index,destination.index);
+            if (animations && origin.index!=destination.index && control(destination)) {
+                if (origin.index<destination.index) animateTabs(origin.index,destination.index,9,destination.index);
+                else animateTabs(destination.index+1,origin.index+1,-9,destination.index);
+                confirmDrop(destination,L"Onglet déplacé");
+            }
+            return;
+        }
+        page = source->page;
+        icon = source->icon;
+    } else if (origin.action==pin && origin.index<int(prefs.pins.size())) {
+        page = prefs.pins[origin.index];
+        icon = iconFor(page.url);
+    } else return;
+    if (!isWebUrl(page.url)) return;
+    if (destination.action==pin) putPin(std::move(page),icon,destination.index);
+    if (destination.action==addBookmark) {
+        if (!prefs.bookmarkBar) command({bookmarks});
+        addFavorite(page,icon);
+    }
+}
+
+void Window::popup(Target t, POINT pt) {
+    Page favorite;
+    if (t.action==barEntry && t.index>=0 && t.index<int(links.size())) favorite = links[t.index].page;
+    if (t.action==openEntry && panel==favorites && t.index>=0 && t.index<int(hub.entries.size()))
+        favorite = hub.entries[t.index].page;
+    HMENU list = CreatePopupMenu();
+    auto item = [list](Action a, const wchar_t* name, bool checked = false) {
+        AppendMenu(list, MF_STRING | (checked ? MF_CHECKED : 0), UINT_PTR(a), name);
+    };
+    auto line = [list] { AppendMenu(list, MF_SEPARATOR, 0, nullptr); };
+    std::wstring url = favorite.url;
+    Icon icon;
+    if (t.action==pin) url = prefs.pins[t.index].url;
+    if (t.action==tab || t.action==closeTab) {
+        url = tabs[t.index]->page.url;
+        icon = tabs[t.index]->icon;
+    }
+    if (!url.empty()) {
+        if (!icon) icon = iconFor(url);
+        AppendMenu(list,MF_STRING | MF_DISABLED,0,hostName(url).c_str());
+        line();
+    }
+    if (t.action==extensionButton && t.index>=0 && t.index<int(shortcuts.size())) {
+        item(extensionButton,L"Ouvrir le panneau");
+        if (!library.panelPages(shortcuts[t.index].id).options.empty())
+            item(extensionSettings,L"Paramètres de l’extension");
+        line();
+        item(manageExtension,L"Gérer cette extension");
+    } else if (!favorite.url.empty()) {
+        bool pinned = pinIndex(favorite.url)>=0;
+        item(duplicate,L"Ouvrir dans un nouvel onglet");
+        item(saveEntry,pinned ? L"Retirer des raccourcis" : L"Épingler dans les raccourcis");
+        if (t.action==openEntry && library.hiddenFromBar(favorite.url)) item(showBookmark,L"Remettre dans la barre de favoris");
+        else item(hideBookmark,L"Retirer de la barre de favoris");
+        line();
+        item(eraseEntry,L"Supprimer le favori");
+    } else if (t.action == tab || t.action == closeTab) {
+        auto& pageTab = *tabs[t.index];
+        item(duplicate, L"Dupliquer l’onglet");
+        if (!pageTab.page.url.empty()) {
+            item(bookmark,pinIndex(pageTab.page.url)<0 ? L"Épingler dans les raccourcis" : L"Retirer des raccourcis");
+            item(addBookmark,L"Ajouter aux favoris");
+            line();
+            item(toggleKeep, L"Toujours garder en mémoire", pageTab.keep);
+        }
+        line();
+        item(closeTab, L"Fermer l’onglet\tCtrl+W");
+    } else if (t.action == pin) {
+        item(duplicate, L"Ouvrir dans un nouvel onglet");
+        item(addBookmark, L"Ajouter aux favoris");
+        if (pinnedTab(url)>=0) item(closeTab,L"Fermer l’onglet");
+        line();
+        item(removePin, L"Retirer des raccourcis");
+    } else if (t.action == glass) {
+        const wchar_t* sizes[] = {L"Très compacte\t90 %", L"Compacte\t100 %",
+                                  L"Confortable\t115 %", L"Grande\t130 %"};
+        AppendMenu(list,MF_STRING | MF_DISABLED,0,L"Taille de l’interface");
+        for (int i=0; i<4; ++i)
+            AppendMenu(list,MF_STRING | (prefs.density==i ? MF_CHECKED : 0),300+i,sizes[i]);
+        line();
+        for (auto style : {Backdrop::frosted, Backdrop::clear, Backdrop::solid}) {
+            auto name = style == Backdrop::clear ? L"Bureau sans flou" :
+                        style == Backdrop::frosted ? L"Bureau flouté" : L"Opaque";
+            AppendMenu(list, MF_STRING | (prefs.backdrop == style ? MF_CHECKED : 0), 200 + int(style), name);
+        }
+        line();
+        item(bookmarks, L"Barre de favoris\tCtrl+Maj+B", prefs.bookmarkBar);
+        item(artwork, L"Paysage et horloge", prefs.landscape);
+    } else if (t.action == memory) {
+        refreshMemory(true);
+        AppendMenu(list, MF_STRING | MF_DISABLED, 0, (L"Brume · RAM privée\t"+memoryTotal).c_str());
+        AppendMenu(list, MF_STRING | MF_DISABLED, 0, memoryDetails.c_str());
+        line();
+        for (int n : {1,3,6}) {
+            auto text = n == 1 ? L"Minimum\t1 page" : n == 3 ? L"Équilibré\t3 pages" : L"Rapide\t6 pages";
+            AppendMenu(list, MF_STRING | (prefs.limit == n ? MF_CHECKED : 0), 100+n, text);
+        }
+        line();
+        item(eco,L"Mode Éco global",prefs.eco);
+        item(showMemory,L"Afficher la RAM dans le volet",prefs.showMemory);
+        item(release, L"Décharger les onglets inactifs");
+    } else {
+        item(add, L"Nouvel onglet\tCtrl+T");
+        item(restore, L"Rouvrir l’onglet fermé\tCtrl+Maj+T");
+        item(bookmark, pinIndex(current().page.url) < 0 ? L"Épingler à gauche\tCtrl+D" : L"Retirer des raccourcis\tCtrl+D");
+        item(favorites, L"Favoris\tCtrl+Maj+O");
+        item(history, L"Historique\tCtrl+H");
+        item(importer, L"Importer mes données…");
+        item(settings, L"Paramètres\tCtrl+,");
+        item(addons, L"Extensions…");
+        item(downloads, L"Téléchargements\tCtrl+J");
+        line();
+        item(collapse, prefs.compact ? L"Déployer le volet\tCtrl+B" : L"Réduire le volet\tCtrl+B");
+        item(glass, L"Paramètres d’apparence…");
+        item(memory, L"Économie de mémoire…");
+        item(fullscreen, L"Plein écran\tF11", full);
+        line();
+        item(exit, L"Quitter Brume\tAlt+F4");
+    }
+    UINT pick = showMenu(list,pt,t,icon);
+    if (!pick || !ready) return;
+    if (!favorite.url.empty()) {
+        if (Action(pick)==duplicate) return open(favorite);
+        return editFavorite(Action(pick),favorite);
+    }
+    if (pick>=300) command({density,int(pick)-300});
+    else if (pick >= 200) {
+        prefs.backdrop = Backdrop(pick-200);
+        updateBackdrop();
+        changed();
+    } else if (pick > 100 && t.action==memory) {
+        prefs.limit = int(pick) - 100;
+        maintain();
+        changed();
+    } else if (Action(pick)==addBookmark && t.action==pin) {
+        auto& page = prefs.pins[t.index];
+        addFavorite(page,iconFor(page.url));
+    } else if (Action(pick)==closeTab && t.action==pin) {
+        int linked = pinnedTab(url);
+        if (linked>=0) command({closeTab,linked});
+    } else if (Action(pick) == duplicate && t.action == pin) open(prefs.pins[t.index]);
+    else if (Action(pick) == memory || Action(pick) == glass) popup({Action(pick)}, pt);
+    else command({Action(pick), t.index});
+}
+
+void Window::command(Target t) {
+    hideTooltip();
+    if (t.action==homePage) return openHomePage();
+    if (t.action==settings) return showSection(pref::general);
+    if (inSettings()) {
+        if (t.action==section || t.action==preference || t.action==chooseEngine || t.action==clearFilter ||
+            t.action==filter || (panel==settings && (t.action==pageUp || t.action==pageDown)))
+            return settingsAction(t);
+        if (t.action==back || t.action==closeTab) return showHub(none);
+        if (t.action==none) return;
+    }
+    if (t.action >= favorites) return hubAction(t);
+    if (t.action == density) {
+        if (t.index>=0 && t.index<4) {
+            prefs.density = t.index;
+            layout();
+            changed();
+        }
+        return;
+    }
+    if (t.action==extensionButton) return openExtension(t.index,false);
+    if (t.action == barEntry) {
+        if (t.index<0 || t.index>=int(links.size())) return;
+        auto link = links[t.index].page;
+        if (panel!=none) showHub(none);
+        if (current().page.url.empty()) visit(link.url);
+        else open(link);
+        return;
+    }
+    if (panel!=none && (t.action==pin || t.action==fullscreen || t.action==downloads ||
+                       t.action==reload || t.action==back || t.action==forward)) showHub(none);
+    int index = t.index < 0 ? prefs.active : t.index;
+    if (t.action != pin && t.action != removePin && index >= int(tabs.size())) return;
+    auto& active = current();
+    switch (t.action) {
+    default: break;
+    case menu:
+    case glass:
+    case memory: {
+        POINT p{};
+        if (auto* c = control(t)) {
+            p = {std::lround(c->box.X*scale),std::lround(c->box.GetBottom()*scale)};
+            ClientToScreen(window, &p);
+        } else GetCursorPos(&p);
+        popup(t, p);
+        break;
+    }
+    case collapse: toggleSidebar(); break;
+    case bookmarks:
+        prefs.bookmarkBar = !prefs.bookmarkBar;
+        if (prefs.bookmarkBar) readBookmarks();
+        layout();
+        changed();
+        break;
+    case artwork:
+        if (editing==search) hideField();
+        prefs.landscape = !prefs.landscape;
+        redraw(true);
+        changed();
+        break;
+    case minimize: ShowWindow(window, SW_MINIMIZE); break;
+    case maximize: ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE); break;
+    case exit: PostMessage(window, WM_CLOSE, 0, 0); break;
+    case fullscreen: setFull(!full); break;
+    case back: if (active.web && active.back) active.web->GoBack(); break;
+    case forward: if (active.web && active.forward) active.web->GoForward(); break;
+    case retry: retryPage(); break;
+    case reload: refresh(); break;
+    case location:
+    case search: focusField(t.action); break;
+    case go: if (editing == search) submit(); else focusField(search); break;
+    case focus: hideField(); if (!inSettings()) focusPage(); break;
+    case downloads: showDownloads(); break;
+    case bookmark: togglePin(tabs[index]->page,tabs[index]->icon); break;
+    case addBookmark: addFavorite(tabs[index]->page,tabs[index]->icon); break;
+    case removePin:
+        if (index < int(prefs.pins.size())) togglePin(prefs.pins[index]);
+        break;
+    case pin: openPin(index); break;
+    case tab: select(index); break;
+    case closeTab: {
+        int top = tabTop;
+        bool row = control({tab,index})!=nullptr;
+        close(index);
+        if (row && tabTop==top)
+            animateTabs(index,int(tabs.size()),tabHeight);
+        break;
+    }
+    case add:
+        if (!active.page.url.empty()) {
+            if (int(tabs.size()) >= maxPages) return notify(L"Limite d’onglets atteinte");
+            open();
+        }
+        focusField(search);
+        break;
+    case restore: reopen(); break;
+    case next: select((prefs.active + 1) % int(tabs.size())); break;
+    case previous: select((prefs.active + int(tabs.size()) - 1) % int(tabs.size())); break;
+    case first: select(0); break;
+    case last: select(int(tabs.size()) - 1); break;
+    case duplicate: open(tabs[index]->page); break;
+    case toggleKeep:
+        tabs[index]->keep = !tabs[index]->keep;
+        scheduleEco(*tabs[index]);
+        maintain();
+        redraw();
+        break;
+    case showMemory:
+        prefs.showMemory = !prefs.showMemory;
+        refreshMemory();
+        changed();
+        break;
+    case eco:
+        setEco(!prefs.eco);
+        notify(prefs.eco ? L"Mode Éco activé pour toutes les pages" : L"Mode Éco désactivé");
+        break;
+    case release:
+        maintain(true);
+        notify(L"Mémoire libérée");
+        break;
+    case zoomIn:
+    case zoomOut:
+    case zoomReset:
+        if (active.controller) {
+            double zoom = 1;
+            active.controller->get_ZoomFactor(&zoom);
+            zoom = t.action == zoomReset ? options.defaultZoom() : zoom * (t.action == zoomIn ? 1.1 : 1/1.1);
+            active.controller->put_ZoomFactor(std::clamp(zoom,.25,5.));
+        }
+        break;
+    }
+}
+
+bool Window::shortcut(UINT key, bool async) {
+    return dispatchShortcut(key,async,GetKeyState(VK_CONTROL)<0,GetKeyState(VK_SHIFT)<0,GetKeyState(VK_MENU)<0);
+}
+
+bool Window::dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool alt) {
+    hideTooltip();
+    if (dragging && (ctrl || alt || key==VK_ESCAPE || key==VK_F11)) {
+        cancelDrag();
+        if (key==VK_ESCAPE) return true;
+    }
+    Target t;
+    if (inSettings() && !async && !ctrl && !alt && editing==none && settingsKey(key,shift)) return true;
+    if (ctrl && !alt) {
+        switch (key) {
+        case VK_OEM_COMMA: t = {settings}; break;
+        case 'F': if (inSettings()) t = {filter}; break;
+        case 'H': t = {history}; break;
+        case 'O': if (shift) t = {favorites}; break;
+        case 'I': if (shift) t = {importer}; break;
+        case 'L': case 'K': case 'E': t = {location}; break;
+        case 'T': t = {shift ? restore : add}; break;
+        case 'W': case VK_F4: t = {closeTab}; break;
+        case 'D': t = {bookmark}; break;
+        case 'J': t = {downloads}; break;
+        case 'B': t = {shift ? bookmarks : collapse}; break;
+        case 'R': t = {reload}; break;
+        case VK_TAB: t = {shift ? previous : next}; break;
+        case VK_NEXT: t = {next}; break;
+        case VK_PRIOR: t = {previous}; break;
+        case '9': t = {last}; break;
+        case VK_ADD: case VK_OEM_PLUS: t = {zoomIn}; break;
+        case VK_SUBTRACT: case VK_OEM_MINUS: t = {zoomOut}; break;
+        case '0': case VK_NUMPAD0: t = {zoomReset}; break;
+        default: if (key >= '1' && key <= '8') t = {tab, int(key - '1')};
+        }
+    } else if (alt) {
+        if (key == VK_LEFT) t = {back};
+        if (key == VK_RIGHT) t = {forward};
+        if (key == VK_HOME) t = {homePage};
+        if (key == VK_F4) t = {exit};
+    } else {
+        if (key == VK_F5) t = {reload};
+        if (key == VK_F6) t = {location};
+        if (key == VK_F11) t = {fullscreen};
+        if (key == VK_ESCAPE) {
+            if (flyout) {
+                PostMessage(flyout->hwnd,WM_CLOSE,0,0);
+                return true;
+            }
+            if (editing==homeField) t = {focus};
+            else if (inSettings() && (editing==filter || !hub.query.empty())) t = {clearFilter};
+            else if (panel==importer && hub.connections) t = {accounts};
+            else if (panel != none) t = {leaveHub};
+            else if (editing != none) t = {focus};
+            else if (full && !siteFull) t = {fullscreen};
+            else if (current().loading) t = {reload};
+        }
+    }
+    if (t.action == none) return false;
+    if (async) PostMessage(window, commandMessage, WPARAM(t.action), t.index);
+    else command(t);
+    return true;
+}
+
+bool Window::translate(MSG& m) {
+    if (m.hwnd != window && m.hwnd != edit) return false;
+    if (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) {
+        if (m.hwnd == edit && m.wParam == VK_RETURN) {
+            submit();
+            return true;
+        }
+        if (m.hwnd == edit && m.wParam == 'A' && GetKeyState(VK_CONTROL) < 0) {
+            SendMessage(edit, EM_SETSEL, 0, -1);
+            return true;
+        }
+        return shortcut(UINT(m.wParam), false);
+    }
+    if (m.message == WM_CHAR && m.hwnd == window && m.wParam >= 32 && panel==none && current().page.url.empty()) {
+        focusField(search);
+        SendMessage(edit, WM_CHAR, m.wParam, m.lParam);
+        return true;
+    }
+    return false;
+}
+
+LRESULT CALLBACK Window::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    auto* self = reinterpret_cast<Window*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        self = static_cast<Window*>(reinterpret_cast<CREATESTRUCT*>(l)->lpCreateParams);
+        self->window = hwnd;
+        SetWindowLongPtr(hwnd, GWLP_USERDATA, LONG_PTR(self));
+    }
+    if (self) return self->handleMessage(msg, w, l);
+    return DefWindowProc(hwnd, msg, w, l);
+}
+LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
+    POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+    switch (msg) {
+    case WM_NCCALCSIZE:
+        if (w && !IsIconic(window)) {
+            auto& target = reinterpret_cast<NCCALCSIZE_PARAMS*>(l)->rgrc[0];
+            if (IsZoomed(window) && !full) {
+                MONITORINFO info{};
+                info.cbSize = sizeof(info);
+                if (GetMonitorInfo(MonitorFromRect(&target,MONITOR_DEFAULTTONEAREST),&info))
+                    target = info.rcWork;
+            }
+            int cx = target.right-target.left, cy = target.bottom-target.top;
+            if (ready && cx>0 && cy>0 && (cx!=std::lround(width*scale) || cy!=std::lround(height*scale))) {
+                // Give the renderer the final viewport before Windows exposes the new client area.
+                float dpi = layoutScale(window,prefs.density,cx,cy);
+                auto rect = pixels(pageBounds(cx/dpi,cy/dpi,prefs.compact ? 0.f : 1.f,prefs.bookmarkBar,full),dpi);
+                resize({0,0,rect.right-rect.left,rect.bottom-rect.top});
+            }
+        }
+        return 0;
+    case WM_GETMINMAXINFO: {
+        auto* info = reinterpret_cast<MINMAXINFO*>(l);
+        float dpi = GetDpiForWindow(window)/96.f;
+        info->ptMinTrackSize = {std::lround(764*dpi),std::lround(478*dpi)};
+        return 0;
+    }
+    case WM_NCHITTEST: {
+        if (full || !ready) return HTCLIENT;
+        ScreenToClient(window, &pt);
+        float x = pt.x/scale, y = pt.y/scale;
+        if (!IsZoomed(window)) {
+            bool left = x<6, right = x>width-6;
+            if (y<6) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+            if (y>height-6) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+        }
+        if (hit(pt).action == none && (inSettings() ? y<40 : (y<page.Y || x<sidebar))) return HTCAPTION;
+        return HTCLIENT;
+    }
+    case WM_KILLFOCUS:
+    case WM_ACTIVATE:
+        if (msg==WM_KILLFOCUS || LOWORD(w)==WA_INACTIVE) hideTooltip();
+        break;
+    case WM_ACTIVATEAPP:
+        if (!w) setHot({});
+        if (!w && dragging) cancelDrag();
+        if (!w && flyout && !flyout->settings) PostMessage(flyout->hwnd,WM_CLOSE,0,0);
+        break;
+    case WM_MOVE:
+        closeDownloads();
+        if (ready) hideTooltip();
+        if (dragging) positionPill();
+        if (ready && current().controller) current().controller->NotifyParentWindowPositionChanged();
+        if (ready && flyout && !flyout->settings) positionExtension();
+        break;
+    case WM_SIZE:
+        if (ready) {
+            closeDownloads();
+            hideTooltip();
+            if (dragging && (w==SIZE_MINIMIZED || l)) cancelDrag();
+            if (w==SIZE_MINIMIZED) closeExtension();
+            visibility(w == SIZE_MINIMIZED);
+            if (w != SIZE_MINIMIZED) {
+                layout();
+                UpdateWindow(window);
+                if (IsWindowVisible(content)) UpdateWindow(content);
+            }
+        }
+        return 0;
+    case WM_DPICHANGED: {
+        hideTooltip();
+        if (dragging) cancelDrag();
+        auto& suggested = *reinterpret_cast<RECT*>(l);
+        SetWindowPos(window, nullptr, suggested.left, suggested.top, suggested.right-suggested.left,
+                     suggested.bottom-suggested.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        RECT area{};
+        GetClientRect(window,&area);
+        if (scale!=layoutScale(window,prefs.density,area.right,area.bottom)) layout();
+        return 0;
+    }
+    case WM_DWMCOMPOSITIONCHANGED:
+    case WM_THEMECHANGED:
+    case WM_SETTINGCHANGE:
+        if (ready) {
+            updateBackdrop(msg!=WM_SETTINGCHANGE);
+            if (!animations && slideDuration) layout();
+        }
+        break;
+    case WM_ERASEBKGND:
+        fillGlass(HDC(w),0xff252525);
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        auto dc = BeginPaint(window, &ps);
+        if (ready && !IsRectEmpty(&ps.rcPaint)) render(dc, ps.rcPaint);
+        EndPaint(window, &ps);
+        return 0;
+    }
+    case WM_MEASUREITEM:
+    case WM_DRAWITEM:
+    case WM_ENTERIDLE:
+        if (menuEvent(msg,l)) return TRUE;
+        break;
+    case WM_CTLCOLOREDIT:
+        if (HWND(l) == edit) {
+            SetBkColor(HDC(w), fieldColor);
+            SetTextColor(HDC(w), RGB(248,248,248));
+            return LRESULT(editBrush);
+        }
+        break;
+    case WM_COMMAND:
+        if (HWND(l) == edit && HIWORD(w) == EN_KILLFOCUS) hideField();
+        if (HWND(l) == edit && HIWORD(w)==EN_CHANGE && editing==filter) {
+            std::wstring query(GetWindowTextLength(edit)+1,L'\0');
+            query.resize(GetWindowText(edit,query.data(),int(query.size())));
+            hub.query = std::move(query);
+            hub.offset = 0;
+            if (inSettings()) {
+                pane.keyboard = {};
+                pane.scroll = pane.goal = 0;
+                pane.slide = 0;
+                if (panel==settings && current().page.url.empty())
+                    extensionHost(!hub.query.empty() || pane.category==pref::privacy ||
+                                  pane.category==pref::passwords || pane.category==pref::permissions);
+            } else fetchEntries();
+            redraw(true);
+        }
+        return 0;
+    case WM_MOUSEMOVE: {
+        if (!tracking) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+            TrackMouseEvent(&track);
+            tracking = true;
+        }
+        if (!dragging && (pressed.action==tab || pressed.action==pin) && GetCapture()==window &&
+            (std::abs(pt.y-pressPoint.y)>5*scale || std::abs(pt.x-pressPoint.x)>5*scale)) startDrag();
+        if (dragging) {
+            updateDrag(pt);
+            return 0;
+        }
+        auto target = hit(pt);
+        setHot(target);
+        SetCursor(LoadCursor(nullptr,target.action==location || target.action==search ? IDC_IBEAM :
+                            target.action==none ? IDC_ARROW : IDC_HAND));
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        tracking = false;
+        setHot({});
+        return 0;
+    case WM_PARENTNOTIFY:
+        if (editing!=none && (LOWORD(w)==WM_LBUTTONDOWN || LOWORD(w)==WM_RBUTTONDOWN ||
+            LOWORD(w)==WM_MBUTTONDOWN || LOWORD(w)==WM_XBUTTONDOWN) &&
+            ChildWindowFromPointEx(window,pt,CWP_SKIPINVISIBLE)==content) hideField();
+        break;
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+    case WM_NCRBUTTONDOWN:
+    case WM_NCMBUTTONDOWN:
+    case WM_NCXBUTTONDOWN:
+        hideTooltip();
+        if (editing!=none) {
+            hideField();
+            UpdateWindow(window);
+        }
+        break;
+    case WM_MBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_XBUTTONDOWN:
+        hideTooltip();
+        if (editing!=none && hit(pt).action!=editing) hideField();
+        break;
+    case WM_LBUTTONDBLCLK:
+    case WM_LBUTTONDOWN:
+        hideTooltip();
+        pane.keyboard = {};
+        if (landed.action!=none) {
+            KillTimer(window,landingTimer);
+            invalidateTarget(landed);
+            landed = {};
+        }
+        if (dragging) cancelDrag();
+        pressed = hit(pt);
+        dragSource = pressed.action==tab ? tabs[pressed.index].get() : nullptr;
+        if (flyout && !flyout->settings && pressed.action!=extensionButton) closeExtension();
+        if (editing==homeField && pressed.action==preference && pressed.index==pref::home) {
+            pressed = {};
+            SetFocus(edit);
+            return 0;
+        }
+        if (pressed.action!=editing && !(editing==search && pressed.action==go)) hideField();
+        pressPoint = pt;
+        SetCapture(window);
+        return 0;
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+        hideTooltip();
+        cancelDrag();
+        return 0;
+    case WM_LBUTTONUP: {
+        if (dragging) {
+            finishDrag(dropTarget(pt));
+            return 0;
+        }
+        auto dest = hit(pt);
+        auto start = pressed;
+        bool same = start.action!=tab || (start.index<int(tabs.size()) && tabs[start.index].get()==dragSource);
+        cancelDrag();
+        if (same && dest==start) command(dest);
+        return 0;
+    }
+    case WM_MBUTTONUP: {
+        auto t = hit(pt);
+        if (dragging) return 0;
+        if (t.action == tab || t.action == closeTab) command({closeTab,t.index});
+        if (t.action == pin) openPin(t.index,true);
+        if (t.action == barEntry) open(links[t.index].page,true);
+        return 0;
+    }
+    case WM_RBUTTONUP: {
+        if (dragging) {
+            cancelDrag();
+            return 0;
+        }
+        if (flyout && !flyout->settings) closeExtension();
+        auto t = hit(pt);
+        if (t.action==location || t.action==filter || t.action==search) {
+            focusField(t.action);
+            ClientToScreen(window,&pt);
+            editMenu(pt);
+            return 0;
+        }
+        if (panel==favorites && (t.action==saveEntry || t.action==eraseEntry)) t.action = openEntry;
+        if (t.action==tab || t.action==closeTab || t.action==pin || t.action==memory || t.action==extensionButton ||
+            t.action==barEntry || (t.action==openEntry && panel==favorites)) {
+            ClientToScreen(window, &pt);
+            popup(t, pt);
+        }
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+        setHot({});
+        ScreenToClient(window, &pt);
+        if (panel==settings) {
+            scrollSettings(-GET_WHEEL_DELTA_WPARAM(w)*.88f);
+            return 0;
+        }
+        if (panel!=none && (inSettings() || pt.x>=sidebar*scale)) {
+            auto a = GET_WHEEL_DELTA_WPARAM(w)>0 ? pageUp : pageDown;
+            if (control({a})) hubAction({a});
+            return 0;
+        }
+        if (pt.x < sidebar*scale) {
+            scroll(GET_WHEEL_DELTA_WPARAM(w) > 0 ? 1 : -1, pt.y/scale);
+            if (dragging) updateDrag(pt);
+            return 0;
+        }
+        break;
+    case WM_XBUTTONUP:
+        command({GET_XBUTTON_WPARAM(w) == XBUTTON1 ? back : forward});
+        return TRUE;
+    case WM_TIMER:
+        if (!ready) return 0;
+        if (w==settingsTimer) {
+            animateSettings();
+            return 0;
+        }
+        if (w==ecoTimer) {
+            KillTimer(window,ecoTimer);
+            trimPage();
+            return 0;
+        }
+        if (w==trimTimer) {
+            finishTrim();
+            return 0;
+        }
+        if (w==restartTimer) {
+            resumeStarts();
+            return 0;
+        }
+        if (w==tipTimer) {
+            if (tipDue) {
+                auto now = GetTickCount64();
+                if (now>=tipDue) showTooltip();
+                else SetTimer(window,tipTimer,UINT(tipDue-now),nullptr);
+            } else revealTooltip();
+            return 0;
+        }
+        if (w==slideTimer) {
+            animateSidebar();
+            return 0;
+        }
+        if (w==rowsTimer) {
+            if (!rows.start) return 0;
+            float t = std::min(1.f,(GetTickCount64()-rows.start)/145.f);
+            if (!animations || minimized || t>=1) stopTabMotion();
+            else {
+                rows.progress = 1-(1-t)*(1-t)*(1-t);
+                invalidate({0,tabsY-2,sidebar,height-tabsY+2});
+            }
+            return 0;
+        }
+        if (w==dragTimer) {
+            if (!dragging) return 0;
+            float t = animations ? std::min(1.f,(GetTickCount64()-dropStart)/120.f) : 1;
+            dropProgress = 1-(1-t)*(1-t)*(1-t);
+            positionPill();
+            invalidateDrop(lastDrop);
+            invalidateDrop(drop);
+            if (t>=1) {
+                lastDrop = {};
+                KillTimer(window,dragTimer);
+            }
+            return 0;
+        }
+        if (w==landingTimer) {
+            invalidateTarget(landed);
+            if (!animations || GetTickCount64()-landedAt>=360 || !control(landed)) {
+                KillTimer(window,landingTimer);
+                landed = {};
+            }
+            return 0;
+        }
+        if (w==hoverTimer) {
+            float t = std::min(1.f,(GetTickCount64()-hoverStart)/105.f);
+            hoverProgress = t*(2-t);
+            invalidateTarget(hot);
+            invalidateTarget(fading);
+            if (t>=1) {
+                fading = {};
+                KillTimer(window,hoverTimer);
+            }
+        }
+        if (w == hubTimer) pollHub();
+        if (w == saveTimer) save();
+        if (w == dismiss) {
+            KillTimer(window, dismiss);
+            message.clear();
+            redraw();
+        }
+        if (w == housekeeping) {
+            maintain();
+            refreshMemory();
+            SYSTEMTIME now{};
+            GetLocalTime(&now);
+            if (!minimized && prefs.landscape && current().page.url.empty() && minute != now.wMinute) {
+                minute = now.wMinute;
+                invalidate({page.X,page.Y,page.Width,searchBox.Y-page.Y});
+            }
+        }
+        return 0;
+    case deferredMessage: drain(); return 0;
+    case commandMessage: if (ready) command({Action(w),int(l)}); return 0;
+    case WM_CLOSE:
+        cancelDrag();
+        closeDownloads();
+        closeExtension();
+        shutdown();
+        DestroyWindow(window);
+        return 0;
+    case WM_ENDSESSION: if (w) save(); break;
+    case WM_DESTROY:
+        hideTooltip();
+        cancelDrag();
+        closeExtension();
+        shutdown();
+        if (editFont) DeleteObject(editFont);
+        if (editBrush) DeleteObject(editBrush);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProc(window, msg, w, l);
+}
+
+}

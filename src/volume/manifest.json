@@ -1,0 +1,16 @@
+{
+    "manifest_version": 3,
+    "name": "Volume Brume",
+    "version": "1.0",
+    "description": "Règle séparément le niveau des lecteurs audio et vidéo de chaque onglet.",
+    "icons": {"48": "icon.png"},
+    "action": {"default_popup": "popup.html"},
+    "permissions": ["storage"],
+    "background": {"service_worker": "worker.js"},
+    "content_scripts": [{
+        "matches": ["https://*/*", "http://*/*"],
+        "js": ["media.js"],
+        "all_frames": true,
+        "run_at": "document_start"
+    }]
+}

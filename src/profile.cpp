@@ -1,0 +1,341 @@
+#include "profile.h"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <string_view>
+
+namespace brume {
+namespace {
+
+using std::wstring;
+using std::wstring_view;
+
+constexpr size_t maxUrl = 16384;
+constexpr size_t maxTitle = 512;
+constexpr size_t maxFile = 8 * 1024 * 1024;
+constexpr wchar_t digits[] = L"0123456789";
+
+std::string utf8(wstring_view text) {
+    if (text.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), int(text.size()),
+                                nullptr, 0, nullptr, nullptr);
+    std::string result(n, '\0');
+    if (n) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), int(text.size()),
+                               result.data(), n, nullptr, nullptr);
+    return result;
+}
+
+bool control(wchar_t c) {
+    return c < 32 || (c >= 127 && c <= 159) || (c >= 0x2028 && c <= 0x202e)
+        || (c >= 0x2066 && c <= 0x2069);
+}
+
+bool startsWith(wstring_view text, wstring_view prefix) {
+    return text.size() >= prefix.size() &&
+        CompareStringOrdinal(text.data(), int(prefix.size()), prefix.data(), int(prefix.size()), TRUE) == CSTR_EQUAL;
+}
+
+struct Host {
+    wstring name;
+    bool local = false;
+};
+
+Host authority(wstring_view input) {
+    if (input.empty() || input.size() > 1024 || input.find_first_of(L"@%\\ ") != wstring_view::npos)
+        return {};
+
+    Host host;
+    if (input.front() == L'[') {
+        size_t end = input.find(L']');
+        if (end == wstring_view::npos) return {};
+        IN6_ADDR addr{};
+        if (InetPtonW(AF_INET6, wstring(input.substr(1, end - 1)).c_str(), &addr) != 1) return {};
+        host.name = input.substr(0, end + 1);
+        input.remove_prefix(end + 1);
+        host.local = IN6_IS_ADDR_LOOPBACK(&addr) || IN6_IS_ADDR_LINKLOCAL(&addr)
+            || (addr.s6_addr[0] & 0xfe) == 0xfc;
+    } else {
+        auto name = input.substr(0, input.find(L':'));
+        if (name.empty()) return {};
+        wchar_t ascii[255];
+        int n = IdnToAscii(IDN_USE_STD3_ASCII_RULES, name.data(), int(name.size()), ascii, 255);
+        if (!n || n > 254) return {};
+        host.name.assign(ascii, n);
+        for (auto& c : host.name)
+            if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        input.remove_prefix(name.size());
+
+        auto last = wstring_view(host.name);
+        if (last.ends_with(L'.')) last.remove_suffix(1);
+        if (last.empty() || last.size() > 253) return {};
+        last.remove_prefix(last.rfind(L'.') + 1);
+        host.local = host.name == L"localhost" || host.name.ends_with(L".localhost");
+        if (last.find_first_not_of(digits) == wstring_view::npos ||
+            (last.starts_with(L"0x") && last.find_first_not_of(L"0123456789abcdef", 2) == wstring_view::npos)) {
+            IN_ADDR addr{};
+            if (InetPtonW(AF_INET, host.name.c_str(), &addr) != 1) return {};
+            auto [a, b, c, d] = addr.S_un.S_un_b;
+            host.local = a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31)
+                || (a == 192 && b == 168) || (a == 169 && b == 254);
+        }
+    }
+    if (!input.empty()) {
+        if (input.front() != L':' || input.size() < 2 || input.size() > 6 ||
+            input.find_first_not_of(digits, 1) != wstring_view::npos) return {};
+        int port = 0;
+        for (wchar_t c : input.substr(1)) port = port * 10 + c - L'0';
+        if (port < 1 || port > 65535) return {};
+        host.name += input;
+    }
+    return host;
+}
+
+size_t protocol(wstring_view url) {
+    if (startsWith(url, L"https://")) return 8;
+    if (startsWith(url, L"http://")) return 7;
+    return 0;
+}
+
+wstring search(wstring_view text, int provider) {
+    constexpr const wchar_t* engines[] = {
+        L"https://duckduckgo.com/?q=", L"https://www.google.com/search?q=",
+        L"https://www.bing.com/search?q=", L"https://www.qwant.com/?q=",
+        L"https://www.ecosia.org/search?q=", L"https://www.startpage.com/sp/search?query=",
+        L"https://search.brave.com/search?q=", L"https://search.yahoo.com/search?p="
+    };
+    constexpr wchar_t hex[] = L"0123456789ABCDEF";
+    wstring result = engines[provider>=0 && provider<int(std::size(engines)) ? provider : 0];
+    auto bytes = utf8(text);
+    if (bytes.empty()) return {};
+    for (unsigned char c : bytes) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '.' || c == '_' || c == '~') {
+            result += wchar_t(c);
+        } else {
+            result += L'%';
+            result += hex[c >> 4];
+            result += hex[c & 15];
+        }
+        if (result.size() > maxUrl) return {};
+    }
+    return result;
+}
+
+bool searchPrefix(wstring_view text) {
+    for (auto prefix : {L"site:", L"intitle:", L"inurl:", L"intext:", L"filetype:", L"ext:",
+                        L"define:", L"before:", L"after:", L"related:", L"c++:", L"std::"})
+        if (startsWith(text, prefix)) return true;
+    return false;
+}
+
+bool replaceFile(const std::filesystem::path& file, const std::string& data) {
+    auto temp = file.wstring() + L"." + std::to_wstring(GetCurrentProcessId())
+        + L"." + std::to_wstring(GetTickCount64()) + L".tmp";
+    HANDLE out = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    bool ok = WriteFile(out, data.data(), DWORD(data.size()), &written, nullptr)
+        && written == data.size() && FlushFileBuffers(out);
+    if (!CloseHandle(out)) ok = false;
+    if (ok && MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return true;
+    DeleteFileW(temp.c_str());
+    return false;
+}
+
+}
+
+wstring hostName(const wstring& url) {
+    size_t prefix = protocol(url);
+    if (!prefix || url.size() > maxUrl || url.find_first_of(L" \\<>\"") != wstring::npos
+        || std::any_of(url.begin(), url.end(), control)
+        || !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, url.data(), int(url.size()), nullptr, 0, nullptr, nullptr))
+        return {};
+    auto rest = wstring_view(url).substr(prefix);
+    return authority(rest.substr(0, rest.find_first_of(L"/?#"))).name;
+}
+
+bool isWebUrl(const wstring& url) {
+    return !hostName(url).empty();
+}
+
+wstring address(const wstring& input, int provider) {
+    if (input.size() > maxUrl) return {};
+    size_t begin = input.find_first_not_of(L" \t\r\n");
+    if (begin == wstring::npos) return {};
+    auto text = wstring_view(input).substr(begin, input.find_last_not_of(L" \t\r\n") - begin + 1);
+    if (std::any_of(text.begin(), text.end(), control)) return {};
+
+    size_t prefix = protocol(text);
+    bool relative = text.starts_with(L"//");
+    auto rest = text.substr(relative ? 2 : prefix);
+    auto host = rest.substr(0, rest.find_first_of(L"/?#"));
+    if (!prefix && !relative && !host.starts_with(L'[')) {
+        if (searchPrefix(text)) return search(text,provider);
+        if (host.find(L':') != host.rfind(L':')) {
+            IN6_ADDR addr{};
+            if (InetPtonW(AF_INET6, wstring(host).c_str(), &addr) == 1)
+                return address(L"[" + wstring(host) + L"]" + wstring(rest.substr(host.size())));
+        }
+        auto name = host.substr(0, host.find(L':'));
+        bool domain = name.find(L'.') != wstring_view::npos || (name.size() == 9 && startsWith(name, L"localhost"));
+        if (host.size() != name.size() && name.find(L' ') == wstring_view::npos && !domain) return {};
+        if (!domain || host.find(L' ') != wstring_view::npos) return search(text,provider);
+    }
+    auto normalized = authority(host);
+    if (normalized.name.empty()) return {};
+    wstring result = (prefix == 7 || (!prefix && normalized.local)) ? L"http://" : L"https://";
+    result += normalized.name;
+    for (wchar_t c : rest.substr(host.size())) {
+        if (c == L' ') result += L"%20";
+        else result += c;
+    }
+    return isWebUrl(result) ? result : wstring{};
+}
+
+bool savePreferences(const std::filesystem::path& file,const pref::Preferences& prefs) {
+    std::string data = "BrumePrefs/1";
+    for (int v : prefs.value) data += " "+std::to_string(v);
+    for (auto line : {&prefs.homepage,&prefs.destination}) {
+        if (line->size()>32767 || std::any_of(line->begin(),line->end(),control)) return false;
+        auto encoded = utf8(*line);
+        if (encoded.empty() && !line->empty()) return false;
+        data += "\n"+encoded;
+    }
+    return replaceFile(file,data+"\n");
+}
+
+pref::Preferences loadPreferences(const std::filesystem::path& file) {
+    std::ifstream input(file,std::ios::binary | std::ios::ate);
+    if (!input || input.tellg()>std::streamoff(256*1024)) return {};
+    input.seekg(0);
+    std::string line,version;
+    if (!std::getline(input,line)) return {};
+    std::istringstream row(line);
+    if (!(row>>version) || version!="BrumePrefs/1") return {};
+    pref::Preferences result;
+    for (auto& v : result.value) {
+        if (row.eof()) break;
+        if (!(row>>v)) return {};
+    }
+    for (auto& item : pref::items) {
+        int v = result[item.key];
+        if (v<0 || item.button() || (item.toggle() ? v>1 : pref::choice(item.choices,v).empty()))
+            result[item.key]=item.initial;
+    }
+    for (auto text : {&result.homepage,&result.destination}) {
+        if (!std::getline(input,line)) return {};
+        if (line.empty()) continue;
+        int n = MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,line.data(),int(line.size()),nullptr,0);
+        if (!n || n>32767) return {};
+        text->resize(n);
+        MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,line.data(),int(line.size()),text->data(),n);
+        if (std::any_of(text->begin(),text->end(),control)) return {};
+    }
+    if (!isWebUrl(result.homepage)) result.homepage.clear();
+    if (!std::filesystem::path(result.destination).is_absolute()) result.destination.clear();
+    return result;
+}
+
+bool saveSession(const std::filesystem::path& file, const Session& session) {
+    if (session.pins.size() > maxPages || session.tabs.size() > maxPages) return false;
+    bool linked = std::any_of(session.tabPins.begin(),session.tabPins.end(),[](int pin) { return pin>=0; });
+    std::string data = (linked ? "Brume/5 " : "Brume/4 ") + std::to_string(session.active) + " " + std::to_string(session.compact)
+        + " " + std::to_string(int(session.backdrop)) + " " + std::to_string(session.limit)
+        + " " + std::to_string(session.landscape)
+        + " " + std::to_string(session.bookmarkBar) + " " + std::to_string(session.density)
+        + " " + std::to_string(session.eco) + " " + std::to_string(session.showMemory)
+        + " " + std::to_string(session.pins.size()) + " " + std::to_string(session.tabs.size()) + "\n";
+    for (auto pages : {&session.pins, &session.tabs}) {
+        for (auto& page : *pages) {
+            if (page.url.empty() ? pages == &session.pins : !isWebUrl(page.url)) return false;
+            auto title = page.title.substr(0, maxTitle);
+            if (!title.empty() && IS_HIGH_SURROGATE(title.back())) title.pop_back();
+            std::replace_if(title.begin(), title.end(), control, L' ');
+            auto line = utf8(page.url + L"\t" + title + L"\n");
+            if (line.empty() || data.size() + line.size() > maxFile) return false;
+            data += line;
+        }
+    }
+    if (linked) {
+        if (session.tabPins.size()!=session.tabs.size()) return false;
+        std::vector<bool> used(session.pins.size());
+        for (size_t i=0; i<session.tabs.size(); ++i) {
+            int pin = session.tabPins[i];
+            if (pin<-1 || pin>=int(used.size())) return false;
+            if (pin>=0) {
+                if (used[pin] || session.tabs[i].url.empty()) return false;
+                used[pin] = true;
+            }
+            data += std::to_string(pin) + (i+1==session.tabs.size() ? "\n" : " ");
+        }
+        if (data.size()>maxFile) return false;
+    }
+    return replaceFile(file, data);
+}
+
+Session loadSession(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    if (!in || in.tellg() <= 0 || in.tellg() > std::streamoff(maxFile)) return {};
+    in.seekg(0);
+    Session result;
+    std::string line, version;
+    size_t pins, tabs;
+    int style;
+    if (!std::getline(in, line) || in.eof() || line.size() > 100) return {};
+    std::istringstream header(line);
+    if (!(header >> version >> result.active >> result.compact >> style >> result.limit >> result.landscape)
+        || style < 0 || style > 2) return {};
+    result.backdrop = Backdrop(style);
+    if (version == "Brume/1") {
+        result.landscape = false;
+        if (result.backdrop == Backdrop::clear) result.backdrop = Backdrop::frosted;
+    } else {
+        if (version != "Brume/2" && version != "Brume/3" && version != "Brume/4" && version != "Brume/5") return {};
+        if (!(header >> result.bookmarkBar >> result.density)
+            || result.density < 0 || result.density > 3) return {};
+        if (version != "Brume/2" && !(header >> result.eco)) return {};
+        if ((version == "Brume/4" || version == "Brume/5") && !(header >> result.showMemory)) return {};
+    }
+    if (!(header >> pins >> tabs) || pins > maxPages || tabs > maxPages || !header.eof()) return {};
+
+    for (size_t i = 0; i < pins + tabs; ++i) {
+        if (!std::getline(in, line) || in.eof() || line.size() > 3 * (maxUrl + maxTitle + 1)) return {};
+        int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line.data(), int(line.size()), nullptr, 0);
+        if (!n || n > int(maxUrl + maxTitle + 1)) return {};
+        wstring fields(n, L'\0');
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line.data(), int(line.size()), fields.data(), n);
+        auto split = fields.find(L'\t');
+        if (split == wstring::npos || fields.size() - split - 1 > maxTitle) return {};
+        Page page{fields.substr(0, split), fields.substr(split + 1)};
+        if ((page.url.empty() ? i < pins : !isWebUrl(page.url)) ||
+            std::any_of(page.title.begin(), page.title.end(), control)) return {};
+        (i < pins ? result.pins : result.tabs).push_back(std::move(page));
+    }
+    if (version=="Brume/5") {
+        if (!std::getline(in,line) || in.eof() || line.size()>4*tabs) return {};
+        std::istringstream links(line);
+        std::vector<bool> used(pins);
+        for (auto& page : result.tabs) {
+            int pin;
+            if (!(links>>pin) || pin<-1 || pin>=int(pins)) return {};
+            if (pin>=0) {
+                if (used[pin] || page.url.empty()) return {};
+                used[pin] = true;
+            }
+            result.tabPins.push_back(pin);
+        }
+        if (!links.eof()) return {};
+    }
+    if (!in.eof() && in.peek() != EOF) return {};
+    result.active = std::clamp(result.active, 0, std::max(0, int(tabs) - 1));
+    result.limit = std::clamp(result.limit, 1, 32);
+    return result;
+}
+
+}

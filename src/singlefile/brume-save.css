@@ -1,0 +1,23 @@
+body {
+    width: 290px;
+    margin: 0;
+    color: #f4f7f6;
+    background: #232829;
+    font: 14px/1.5 "Segoe UI", sans-serif;
+}
+main { padding: 18px; }
+strong { font-size: 17px; }
+p { color: #c5d0cf; margin: 6px 0 16px; }
+button {
+    border: 0;
+    padding: 9px 14px;
+    background: #9fdfc3;
+    width: 100%;
+    border-radius: 9px;
+    color: #16392f;
+    font: 600 14px "Segoe UI", sans-serif;
+    cursor: pointer;
+}
+button:hover { background: #b6eed5; }
+button:disabled { opacity: .7; cursor: progress; }
+output:not(:empty) { display: block; margin-top: 12px; }

@@ -1,0 +1,303 @@
+#pragma once
+
+#include "browser.h"
+#include <commctrl.h>
+#include "extensions.h"
+#include <future>
+
+namespace brume {
+
+RECT pixels(Gdiplus::RectF box, float scale);
+bool useSystemPopups();
+inline constexpr UINT hubTimer = 4;
+inline constexpr UINT settingsTimer = 14;
+inline constexpr float tabHeight = 34, pinsY = 40, pageRadius = 6;
+inline constexpr float densityScale[] = {.9f,1.f,1.15f,1.3f};
+inline constexpr wchar_t windowClass[] = L"Brume.MainWindow";
+enum class Action {
+    none, collapse, back, forward, reload, location, bookmark, downloads, menu,
+    minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, search, go,
+    retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
+    previous, first, last, zoomIn, zoomOut, zoomReset,
+    bookmarks, barEntry, extensionButton, density, eco, showMemory, addBookmark,
+    favorites, history, importer, addons, leaveHub, filter, openEntry, saveEntry,
+    eraseEntry, clearHistory, pageUp, pageDown, pickSource, pickFolder, pickFile,
+    category, commitImport, cancelImport, importWarnings, installLite, installClassic, installLocal, toggleExtension,
+    removeExtension, securePass, installSecurePass, installBitwarden, hideBookmark, showBookmark,
+    manageExtension, extensionSettings, accounts, googleLogin, youtube, vault, importGuide,
+    installDark, installVolume, installSponsor, installSpeed, installPrivacy, explore, installed, launchExtension,
+    installCapture, installDeepL, installPip, installLanguage, installShazam, installDislike,
+    installKeepa, installSingle, installConsent, settings, section, preference, chooseEngine, clearFilter, homePage, homeField
+};
+
+struct Target {
+    Action action = Action::none;
+    int index = -1;
+    bool operator==(const Target&) const = default;
+};
+
+struct Control {
+    Target target;
+    Gdiplus::RectF box;
+    std::wstring tip;
+};
+
+class Window : public Browser {
+public:
+    using Browser::Browser;
+    ~Window() override;
+    bool create(const std::wstring& url = {});
+    HWND handle() const { return window; }
+    bool translate(MSG& message);
+
+protected:
+    void redraw(bool pageChanged = false) override;
+    void notify(const std::wstring& message) override;
+    bool shortcut(UINT key, bool async) override;
+    bool dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool alt);
+    void webFullscreen(bool show) override;
+    void selected() override;
+    void draw(Gdiplus::Graphics& g);
+    void render(HDC dc, RECT rect);
+    void command(Target target);
+    void recalculate();
+    void updateBackdrop(bool force = true);
+    virtual UINT trackMenu(HMENU list, POINT pt);
+    virtual std::filesystem::path extensionsDirectory() const;
+
+    std::vector<Control> controls;
+    float width = 0, height = 0, scale = 1, sidebar = 0;
+    Gdiplus::RectF page, urlBox, searchBox;
+    HWND edit = nullptr;
+    struct Overlay {
+        HWND hwnd = nullptr;
+        HDC dc = nullptr;
+        HBITMAP image = nullptr;
+        SIZE size{};
+        BYTE opacity = 0;
+        ULONGLONG start = 0;
+
+        void create(HWND owner, float scale, SIZE dimensions, const std::function<void(Gdiplus::Graphics&)>& draw);
+        void present(POINT pt, BYTE alpha);
+        void close();
+    };
+    struct DragPill : Overlay {
+        POINT grip{}, pointer{};
+    } pill;
+    Overlay tooltip;
+    void showTooltip();
+    Action editing = Action::none;
+    Backdrop backdrop = Backdrop::solid;
+    Action panel = Action::none;
+    void preview(Source source);
+    void showHub(Action next);
+    void installModule(const std::filesystem::path& path);
+    virtual bool confirmInstall(const std::wstring& question);
+    virtual std::filesystem::path captureDestination();
+    void readBookmarks();
+    std::vector<Shortcut> shortcuts;
+    struct ExtensionView {
+        HWND hwnd = nullptr;
+        std::wstring id, origin, url, link;
+        ComPtr<ICoreWebView2Controller> controller;
+        ComPtr<ICoreWebView2> web;
+        bool loaded = false, settings = false, shown = false;
+        bool securePass = false, signingIn = false;
+        int targetWindow = 0;
+        UINT64 navigation = 0;
+        ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> sizes;
+        SIZE size{380,600};
+    };
+    std::shared_ptr<ExtensionView> flyout;
+    void closeExtension();
+    struct DownloadMenu {
+        static constexpr int outside = -1, close = -2, clear = -3;
+        static constexpr int width = 386, header = 52, row = 64, footer = 44;
+        HWND hwnd = nullptr;
+        int hover = outside, pressed = outside, offset = 0, rows = 0;
+        POINT start{};
+        bool button = false;
+        int height() const { return rows ? header+rows*row+footer : 166; }
+    } downloadMenu;
+    void drawDownloads(Gdiplus::Graphics& g);
+
+private:
+    void showDownloads();
+    void closeDownloads();
+    void positionDownloads();
+    void downloadsChanged(bool started) override;
+    void downloadAction(int index);
+    static LRESULT CALLBACK downloadProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
+    static constexpr UINT tipTimer = 13;
+    HWND tips = nullptr;
+    bool nativeTips = false;
+    ULONGLONG tipDue = 0;
+    POINT tipPosition{};
+    void hideTooltip();
+    void revealTooltip();
+    HBRUSH editBrush = nullptr;
+    HFONT editFont = nullptr;
+    bool tracking = false, dragging = false;
+    bool full = false, siteFull = false;
+    WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
+    int pinTop = 0, tabTop = 0, pinRows = 0, tabRows = 0;
+    std::vector<int> tabOrder;
+    float splitY = 0, tabsY = 0;
+    float openness = 1, slideFrom = 1;
+    ULONGLONG slideStart = 0;
+    UINT slideDuration = 0;
+    float pinStep() const { return prefs.compact ? 40.f : 54.f; }
+    UINT32 extensionProcess = 0;
+    struct BarLink {
+        Page page;
+        std::wstring label;
+        float width;
+    };
+    std::vector<BarLink> links;
+    bool onBar(const std::wstring& url) const override;
+    void updateShortcuts(const std::vector<Extension>& items);
+    std::wstring volumeId() const;
+    std::wstring securePassId() const;
+    void markSecurePassUpdated() const;
+    bool securePassUpdated() const;
+    void restoreVolume(const Tab& tab) override;
+    void checkExtensions(ICoreWebView2* web) override;
+    void indexModule(const std::wstring& id, const std::filesystem::path& folder);
+    void openExtension(int index, bool settings);
+    void showExtension(const Shortcut& item, const std::wstring& path, bool settings);
+    void positionExtension();
+    void revealExtension();
+    void attachExtension();
+    static LRESULT CALLBACK extensionProc(HWND hwnd, UINT message, WPARAM w, LPARAM l);
+    Target hot, pressed, fading, drop, lastDrop, landed;
+    struct {
+        int begin = 0, end = 0, entering = -1;
+        float offset = 0, progress = 1;
+        ULONGLONG start = 0;
+    } rows;
+    float dropProgress = 1;
+    ULONGLONG dropStart = 0;
+    ULONGLONG landedAt = 0;
+    Tab* dragSource = nullptr;
+    ULONGLONG hoverStart = 0;
+    float hoverProgress = 1, hoverFrom = 0, fadeFrom = 0;
+    BOOL animations = FALSE;
+    POINT pressPoint{};
+    std::wstring message, tip;
+    int minute = -1;
+    struct {
+        Gdiplus::RectF area, search;
+        int offset = 0, rows = 4;
+        std::wstring query, notice, origin, selectedId;
+        std::vector<Visit> entries;
+        std::vector<Source> sources;
+        std::vector<Extension> extensions;
+        struct Listing {
+            std::wstring id;
+            Icon icon;
+        };
+        struct Card {
+            Gdiplus::RectF box;
+            int product, extension;
+        };
+        std::vector<Listing> catalog;
+        std::vector<Card> cards;
+        std::vector<int> matches;
+        bool installedOnly = false;
+        bool loading = false, firstLoad = false, connections = false;
+        std::wstring vaultId;
+        bool include[3]{true,true,true};
+        ImportData data;
+        std::future<ImportData> reading;
+        std::future<Added> writing;
+        int generation = 0;
+    } hub;
+
+    struct {
+        pref::Section category = pref::general;
+        Gdiplus::RectF view, list;
+        float left = 0, scroll = 0, maxScroll = 0, goal = 0, from = 0;
+        ULONGLONG transition = 0, slide = 0, flip = 0;
+        int toggled = -1;
+        Target keyboard;
+    } pane;
+    bool inSettings() const { return panel==Action::settings || panel==Action::addons; }
+    void settingsControls();
+    void drawSettings(Gdiplus::Graphics& g);
+    void settingsAction(Target target);
+    void showSection(pref::Section category);
+    void animateSettings();
+    void scrollSettings(float delta);
+    bool settingsKey(UINT key, bool shift);
+    int settingValue(pref::Key key) const;
+    void setPreference(pref::Key key, int value);
+    void chooseFolder();
+    void sitePermissions();
+    void openHomePage();
+    void runPageTool(Action action);
+    void exportCapture(std::filesystem::path path);
+
+    void hubControls();
+    void storeControls();
+    void drawStore(Gdiplus::Graphics& g);
+    void prepareStore();
+    std::filesystem::path bundledExtension(Action action) const;
+    Gdiplus::RectF accountCard(int index) const;
+    bool vaultAvailable() const;
+    void drawHub(Gdiplus::Graphics& g);
+    void hubAction(Target target);
+    void pollHub();
+    void fetchEntries();
+    void importSelected();
+    ExtensionResult whenChanged(bool modified);
+    void showSources();
+
+    static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
+    LRESULT handleMessage(UINT msg, WPARAM w, LPARAM l);
+    void layout();
+    void toggleSidebar();
+    void animateSidebar();
+    void placeContent();
+    void resetFont(float factor);
+    void positionField();
+    void focusField(Action field);
+    void hideField();
+    void submit();
+    void setFull(bool show);
+    struct PopupStyle;
+    PopupStyle* shownMenu = nullptr;
+    std::wstring memoryTotal, memoryDetails, memoryBadge;
+    void refreshMemory(bool opening = false);
+    bool menuEvent(UINT message, LPARAM param);
+    UINT showMenu(HMENU list, POINT pt, Target target = {}, const Icon& icon = {});
+    void handlePageMenus(ICoreWebView2* web) override;
+    static LRESULT CALLBACK editProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+    void editMenu(POINT pt);
+    void popup(Target target, POINT pt);
+    void editFavorite(Action action, const Page& page);
+    void addFavorite(const Page& page, const Icon& icon);
+    void togglePin(const Page& page, const Icon& icon = {});
+    void putPin(Page page, const Icon& icon, int position);
+    Target dropTarget(POINT pt) const;
+    void startDrag();
+    void updateDrag(POINT pt);
+    void positionPill();
+    void drawPill(Gdiplus::Graphics& g, float w, const Page& page, const Icon& icon);
+    float dragOffset(int index) const;
+    void animateTabs(int begin, int end, float offset, int entering = -1);
+    void stopTabMotion();
+    Gdiplus::RectF tabBounds(const Control& control) const;
+    void invalidateDrop(Target target);
+    void finishDrag(Target destination);
+    void cancelDrag();
+    void drawDropTargets(Gdiplus::Graphics& g);
+    void confirmDrop(Target target, LPCWSTR message);
+    void invalidateTarget(Target target);
+    void setHot(Target target);
+    void ensureVisible();
+    void scroll(int delta, float y);
+    void invalidate(Gdiplus::RectF box);
+    Target hit(POINT pt) const;
+    Control* control(Target target);
+};
+}

@@ -1,0 +1,1362 @@
+#include "window.h"
+#include "catalog.h"
+#include "landscape.h"
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wincodec.h>
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+
+namespace brume {
+using namespace Gdiplus;
+using enum Action;
+
+namespace {
+const Color light(0xfff8f8f8), muted(0xffd3d3d3), faint(0xffa6a6a6), peach(0xffffbd91),
+            mint(0xff9fdfc3), focusColor(0xff303030), highlight(0x18ffffff), edge(0x24ffffff);
+const wchar_t* body = L"Segoe UI";
+const wchar_t* bold = L"Segoe UI Semibold";
+
+void rounded(GraphicsPath& path, RectF b, float r) {
+    float d = std::min({2*r,b.Width,b.Height});
+    path.AddArc(b.X,b.Y,d,d,180,90);
+    path.AddArc(b.GetRight()-d,b.Y,d,d,270,90);
+    path.AddArc(b.GetRight()-d,b.GetBottom()-d,d,d,0,90);
+    path.AddArc(b.X,b.GetBottom()-d,d,d,90,90);
+    path.CloseFigure();
+}
+
+void box(Graphics& g, RectF b, float radius, Color fill, Color outline = Color(0u)) {
+    GraphicsPath path;
+    rounded(path,b,radius);
+    SolidBrush paint(fill);
+    g.FillPath(&paint,&path);
+    if (outline.GetAlpha()) {
+        Pen pen(outline,1);
+        g.DrawPath(&pen,&path);
+    }
+}
+
+struct LabelRenderer {
+    struct Style {
+        std::wstring family;
+        float size;
+        StringAlignment align;
+        bool filename;
+        ComPtr<IDWriteTextFormat> format;
+    };
+    std::vector<Style> styles;
+    ComPtr<IDWriteFactory> write;
+    ComPtr<ID2D1Factory> drawing;
+    ComPtr<IWICImagingFactory> imaging;
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<ID2D1RenderTarget> target;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    int width = 0, height = 0;
+
+    LabelRenderer() {
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),
+                            reinterpret_cast<IUnknown**>(write.GetAddressOf()));
+        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,drawing.GetAddressOf());
+        CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&imaging));
+    }
+
+    bool fit(int w, int h) {
+        if (!write || !drawing || !imaging || w<1 || h<1) return false;
+        if (brush && w<=width && h<=height) return true;
+        brush.Reset();
+        target.Reset();
+        width = std::max(width,w);
+        height = std::max(height,h);
+        auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
+        if (FAILED(imaging->CreateBitmap(width,height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,&bitmap)) ||
+            FAILED(drawing->CreateWicBitmapRenderTarget(bitmap.Get(),props,&target))) return false;
+        target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        return SUCCEEDED(target->CreateSolidColorBrush(D2D1::ColorF(0u),&brush));
+    }
+
+    IDWriteTextFormat* style(float size, const wchar_t* family, StringAlignment align, bool filename) {
+        if (!write) return nullptr;
+        for (auto& s : styles)
+            if (s.size==size && s.align==align && s.filename==filename && s.family==family) return s.format.Get();
+        auto weight = family==bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD :
+                      wcscmp(family,L"Segoe UI Light")==0 ? DWRITE_FONT_WEIGHT_LIGHT : DWRITE_FONT_WEIGHT_NORMAL;
+        ComPtr<IDWriteTextFormat> format;
+        if (FAILED(write->CreateTextFormat(weight==DWRITE_FONT_WEIGHT_NORMAL ? family : body,nullptr,weight,
+            DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"fr-FR",&format))) return nullptr;
+        format->SetTextAlignment(align==StringAlignmentNear ? DWRITE_TEXT_ALIGNMENT_LEADING :
+                                 align==StringAlignmentFar ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_CENTER);
+        format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,filename ? UINT('.') : 0u,filename ? 1u : 0u};
+        ComPtr<IDWriteInlineObject> ellipsis;
+        if (SUCCEEDED(write->CreateEllipsisTrimmingSign(format.Get(),&ellipsis)))
+            format->SetTrimming(&trim,ellipsis.Get());
+        if (styles.size()>=48) styles.clear();
+        styles.push_back({family,size,align,filename,std::move(format)});
+        return styles.back().format.Get();
+    }
+
+    float measure(const std::wstring& str, float size, const wchar_t* family, int* fit = nullptr) {
+        auto format = style(size,family,StringAlignmentNear,false);
+        ComPtr<IDWriteTextLayout> layout;
+        DWRITE_TEXT_METRICS metrics{};
+        if (fit) *fit = int(str.size());
+        if (!format || FAILED(write->CreateTextLayout(str.data(),UINT(str.size()),format,100000,100,&layout)) ||
+            FAILED(layout->GetMetrics(&metrics))) return str.size()*size*.6f;
+        if (fit && metrics.width>258) {
+            BOOL trailing, inside;
+            DWRITE_HIT_TEST_METRICS hit{};
+            if (SUCCEEDED(layout->HitTestPoint(258,50,&trailing,&inside,&hit))) *fit = hit.textPosition;
+        }
+        return std::ceil(metrics.widthIncludingTrailingWhitespace);
+    }
+
+    bool paint(Graphics& g, PointF at, int w, int h, const std::wstring& str, float size,
+               Color ink, const wchar_t* family, StringAlignment align, bool filename) {
+        if (!fit(w,h)) return false;
+        auto format = style(size,family,align,filename);
+        if (!format) return false;
+
+        auto area = D2D1::RectF(0,0,float(w),float(h));
+        target->BeginDraw();
+        target->PushAxisAlignedClip(area,D2D1_ANTIALIAS_MODE_ALIASED);
+        target->Clear(D2D1::ColorF(0u,0.f));
+        brush->SetColor(D2D1::ColorF(ink.GetValue() & 0xffffff,ink.GetAlpha()/255.f));
+        target->DrawText(str.data(),UINT(str.size()),format,D2D1::RectF(1,0,w-1.f,float(h)),brush.Get());
+        target->PopAxisAlignedClip();
+        if (FAILED(target->EndDraw())) {
+            brush.Reset();
+            return false;
+        }
+
+        WICRect rect{0,0,w,h};
+        ComPtr<IWICBitmapLock> lock;
+        UINT stride, bytes;
+        BYTE* data;
+        if (FAILED(bitmap->Lock(&rect,WICBitmapLockRead,&lock)) || FAILED(lock->GetStride(&stride)) ||
+            FAILED(lock->GetDataPointer(&bytes,&data))) return false;
+        Bitmap label(w,h,stride,PixelFormat32bppPARGB,data);
+        auto state = g.Save();
+        g.ResetTransform();
+        g.SetInterpolationMode(InterpolationModeNearestNeighbor);
+        g.SetPixelOffsetMode(PixelOffsetModeHalf);
+        g.DrawImage(&label,INT(at.X),INT(at.Y),w,h);
+        g.Restore(state);
+        return true;
+    }
+};
+
+float deviceScale(Graphics& g) {
+    PointF unit{1,0};
+    Matrix matrix;
+    g.GetTransform(&matrix);
+    matrix.TransformVectors(&unit,1);
+    return unit.X;
+}
+
+PointF devicePoint(Graphics& g, float x, float y) {
+    PointF point{x,y};
+    g.TransformPoints(CoordinateSpaceDevice,CoordinateSpaceWorld,&point,1);
+    point.X = std::round(point.X);
+    point.Y = std::round(point.Y);
+    return point;
+}
+
+thread_local std::unique_ptr<LabelRenderer> renderer;
+
+LabelRenderer& labels() {
+    if (!renderer) renderer = std::make_unique<LabelRenderer>();
+    return *renderer;
+}
+
+void text(Graphics& g, const std::wstring& str, RectF rect, float size, Color ink,
+          const wchar_t* family = body, StringAlignment align = StringAlignmentNear, bool filename = false) {
+    if (str.empty() || rect.Width<4 || !g.IsVisible(rect)) return;
+    float scale = deviceScale(g);
+    auto origin = devicePoint(g,rect.X,rect.Y);
+    int w = std::lround(rect.Width*scale), h = std::lround(rect.Height*scale);
+    if (labels().paint(g,origin,w,h,str,size*scale,ink,family,align,filename)) return;
+    Font font(family,size,FontStyleRegular,UnitPixel);
+    SolidBrush brush(ink);
+    StringFormat format(StringFormatFlagsNoWrap);
+    format.SetAlignment(align);
+    format.SetLineAlignment(StringAlignmentCenter);
+    format.SetTrimming(StringTrimmingEllipsisCharacter);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    g.DrawString(str.data(),INT(str.size()),&font,rect,&format,&brush);
+}
+
+void line(Graphics& g, Color color, float a, float b, float c, float d, float thickness = 1) {
+    Pen p(color,thickness);
+    p.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    g.DrawLine(&p,a,b,c,d);
+}
+
+void circle(Graphics& g, float x, float y, float r, Color ink) {
+    SolidBrush brush(ink);
+    g.FillEllipse(&brush,x-r,y-r,2*r,2*r);
+}
+
+void magnifier(Graphics& g, float x, float y, Color ink) {
+    Pen pen(ink,1.25f);
+    g.DrawEllipse(&pen,x-6,y-6,9.5f,9.5f);
+    line(g,ink,x+2,y+2,x+6,y+6,1.25f);
+}
+
+void glyph(Graphics& g, Action action, float x, float y, Color ink, bool on = false) {
+    auto state = g.Save();
+    float dpi = deviceScale(g);
+    auto point = devicePoint(g,x,y);
+    bool caption = action==minimize || action==maximize || action==exit;
+    float scale = caption ? dpi : std::round(14*dpi)/16;
+    float stroke = std::max(1.f,std::round(dpi*(caption ? 1.f : 1.35f)*4)/4);
+    float center = int(std::round(stroke))%2 ? 0.f : -.5f;
+    g.ResetTransform();
+    g.TranslateTransform(point.X+center,point.Y+center);
+    g.ScaleTransform(scale,scale);
+    auto snap = [scale](float value) { return std::round(value*scale)/scale; };
+    Pen p(ink,stroke/scale);
+    p.SetLineJoin(LineJoinRound);
+    p.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    auto l = [&](float ax,float ay,float bx,float by) { g.DrawLine(&p,snap(ax),snap(ay),snap(bx),snap(by)); };
+    switch (action) {
+    case history:
+        g.DrawArc(&p,-7,-7,14,14,190,309);
+        l(-7,-5,-7,-1); l(-7,-1,-3,-1); l(0,-4,0,0); l(0,0,3,2);
+        break;
+    case favorites: {
+        PointF shape[] = {{-5.8f,7.5f},{-5.8f,-7.5f},{5.8f,-7.5f},{5.8f,7.5f},{0,3.8f}};
+        g.DrawPolygon(&p,shape,5);
+        break;
+    }
+    case importer:
+        l(-4,-3,-4,-6); l(-4,-6,6,-6); l(6,-6,6,6); l(6,6,-4,6); l(-4,6,-4,3);
+        l(-8,0,2,0); l(2,0,-1,-3); l(2,0,-1,3);
+        break;
+    case addons: {
+        GraphicsPath path;
+        path.AddLine(-7,-6,-2,-6);
+        path.AddArc(-2,-10,5,5,145.f,250.f);
+        path.AddLine(3,-6,7,-6);
+        path.AddLine(7,-6,7,-2);
+        path.AddArc(4,-2,5,5,270.f,-180.f);
+        path.AddLine(7,3,7,7);
+        path.AddLine(7,7,3,7);
+        path.AddArc(-2,4,5,5,0.f,-180.f);
+        path.AddLine(-2,7,-7,7);
+        path.AddLine(-7,7,-7,3);
+        path.AddArc(-11,-2,5,5,55.f,250.f);
+        path.CloseFigure();
+        g.DrawPath(&p,&path);
+        break;
+    }
+    case collapse: {
+        GraphicsPath path;
+        rounded(path,{-8,-7,16,14},3);
+        g.DrawPath(&p,&path);
+        l(-2.5f,-7,-2.5f,7);
+        break;
+    }
+    case back:
+    case forward:
+    case go: {
+        float s = action == back ? -1.f : 1.f;
+        l(-7,0,7,0); l(7*s,0,1*s,-6); l(7*s,0,1*s,6);
+        break;
+    }
+    case reload:
+        g.DrawArc(&p,-7,-7,14,14,8,303);
+        l(5.5f,-8,5.5f,-4); l(5.5f,-4,1,-4);
+        break;
+    case bookmark: {
+        PointF shape[10];
+        for (int i=0;i<10;++i) {
+            float a = float(i)*.62831853f, r = i%2 ? 4.7f : 8.6f;
+            shape[i] = {r*std::sin(a),-r*std::cos(a)};
+        }
+        SolidBrush gold(ink);
+        if (on) g.FillPolygon(&gold,shape,10);
+        g.DrawPolygon(&p,shape,10);
+        break;
+    }
+    case downloads:
+        l(0,-8,0,3); l(-4,-1,0,3); l(4,-1,0,3);
+        l(-7,4,-7,7); l(-7,7,7,7); l(7,7,7,4);
+        break;
+    case add: l(-6,0,6,0); l(0,-6,0,6); break;
+    case menu:
+        for (float dx : {-6.f,0.f,6.f}) circle(g,dx,0,1.45f,ink);
+        break;
+    case memory:
+        g.DrawBezier(&p,-5,5,-12,-6,2,-5,7,-9);
+        g.DrawBezier(&p,7,-9,8,0,6,10,-5,5);
+        l(-8,8,2,-2);
+        break;
+    case glass:
+        g.DrawEllipse(&p,-7,-7,14,14);
+        if (on) {
+            SolidBrush brush(ink);
+            g.FillPie(&brush,-7,-7,14,14,90,180);
+        } else l(-6,6,6,-6);
+        break;
+    case location:
+        l(-6,-3,6,-3); l(-6,3,6,3);
+        circle(g,-2,-3,2.4f,ink); circle(g,2,3,2.4f,ink);
+        break;
+    case minimize:
+    case maximize:
+    case exit:
+    case closeTab: {
+        if (action == minimize) l(-5,0,5,0);
+        else if (action == maximize) {
+            if (on) {
+                l(-3,-4,-3,-6); l(-3,-6,6,-6); l(6,-6,6,3); l(6,3,4,3);
+                g.DrawRectangle(&p,-5,-3,9,9);
+            } else g.DrawRectangle(&p,-snap(5),-snap(5),2*snap(5),2*snap(5));
+        } else {
+            float r = action == exit ? 4.8f : 4;
+            l(-r,-r,r,r); l(-r,r,r,-r);
+        }
+        break;
+    }
+    default: break;
+    }
+    g.Restore(state);
+}
+
+void siteFallback(Graphics& g, const Page& page, float x, float y) {
+    if (page.url.empty()) return mark(g,x-10,y-10,20,peach);
+    auto name = hostName(page.url);
+    if (name.starts_with(L"www.")) name.erase(0,4);
+    if (name == L"youtube.com") {
+        box(g,{x-10,y-7,20,14},4,Color(0xffff343d));
+        PointF tri[] = {{x-2,y-3.5f},{x-2,y+3.5f},{x+4,y}};
+        SolidBrush white(Color::White);
+        g.FillPolygon(&white,tri,3);
+    } else if (name == L"fr.wikipedia.org") {
+        circle(g,x,y,9.5f,light);
+        text(g,L"W",{x-10,y-10,20,20},14,Color(0xff1d2330),L"Georgia",StringAlignmentCenter);
+    } else if (name == L"github.com") {
+        circle(g,x,y,9.5f,light);
+        SolidBrush shadow(Color(0xff1a1e2b));
+        g.FillEllipse(&shadow,x-6,y-4,12.f,9.f);
+        PointF ears[] = {{x-5,y-6},{x-5,y-2},{x+5,y-2},{x+5,y-6},{x,y-3}};
+        g.FillPolygon(&shadow,ears,5);
+        g.FillRectangle(&shadow,x-2.4f,y+4,4.8f,6.f);
+        Pen tail(Color(0xff1a1e2b),1.2f);
+        g.DrawBezier(&tail,x-2,y+6,x-5,y+7,x-5,y+4,x-7,y+4);
+    } else {
+        static Color palette[] = {Color(0xffb7cafa),Color(0xfff7c09d),mint,Color(0xffdeb7eb)};
+        wchar_t first = name.empty() ? L'?' : wchar_t(std::towupper(name[0]));
+        box(g,{x-9,y-9,18,18},5,palette[first%4]);
+        text(g,std::wstring(1,first),{x-10,y-11,20,21},12,Color(0xff182336),bold,StringAlignmentCenter);
+    }
+}
+
+void bitmapIcon(Graphics& g, const Icon& icon, float x, float y, float size=16) {
+    auto state = g.Save();
+    auto point = devicePoint(g,x-size/2,y-size/2);
+    int side = std::lround(size*deviceScale(g));
+    g.ResetTransform();
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    g.SetInterpolationMode(int(icon->GetWidth())==side ? InterpolationModeNearestNeighbor :
+                           InterpolationModeHighQualityBicubic);
+    ImageAttributes edges;
+    edges.SetWrapMode(WrapModeTileFlipXY);
+    g.DrawImage(icon.get(),Rect(INT(point.X),INT(point.Y),side,side),0,0,
+                icon->GetWidth(),icon->GetHeight(),UnitPixel,&edges);
+    g.Restore(state);
+}
+
+void siteIcon(Graphics& g, const Page& page, const Icon& icon, float x, float y, float size=16) {
+    if (icon) return bitmapIcon(g,icon,x,y,size);
+    auto state = g.Save();
+    auto point = devicePoint(g,x,y);
+    float factor = std::round(size*deviceScale(g))/20;
+    g.ResetTransform();
+    g.TranslateTransform(point.X,point.Y);
+    g.ScaleTransform(factor,factor);
+    siteFallback(g,page,0,0);
+    g.Restore(state);
+}
+
+void home(Graphics& g, RectF page, RectF searchBox, bool hover, bool typing, bool send, int engine) {
+    auto state = g.Save();
+    GraphicsPath mask;
+    rounded(mask,page,pageRadius);
+    g.SetClip(&mask,CombineModeIntersect);
+    landscape(g,page);
+    float center = page.X + page.Width/2;
+    float clockSize = std::clamp(page.Height*.13f,48.f,112.f);
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t time[12]{}, date[100]{};
+    GetTimeFormatEx(L"fr-FR",0,&now,L"HH':'mm",time,12);
+    GetDateFormatEx(L"fr-FR",0,&now,L"dddd d MMMM",date,100,nullptr);
+    float dateY = searchBox.Y - clockSize*1.48f - 18;
+    CharUpperBuffW(date,int(std::wcslen(date)));
+    std::wstring day;
+    for (wchar_t c : date) if (c) {
+        day += c;
+        day += wchar_t(0x200a);
+    }
+    text(g,day,{center-225,dateY-7,450,27},13,Color(0xfff8ebe4),bold,StringAlignmentCenter);
+    auto clockRect = RectF{page.X,dateY+5,page.Width,clockSize*1.4f};
+    text(g,time,clockRect,clockSize,Color(0xfffdfbfc),L"Segoe UI Light",StringAlignmentCenter);
+    auto b = searchBox;
+    box(g,{b.X,b.Y+4,b.Width,b.Height},26,Color(0x14101010));
+    box(g,b,26,typing ? focusColor : hover ? Color(0xe0303030) : Color(0xba252525),
+        typing ? peach : Color(0x68ffffff));
+    magnifier(g,b.X+25,b.Y+27,muted);
+    if (!typing) text(g,L"Rechercher sur "+pref::choice(pref::engines,engine),{b.X+46,b.Y-1,b.Width-100,54},
+                      15,Color(0xffededed));
+    circle(g,b.GetRight()-27,b.Y+27,18,send ? Color(0xffffd6b7) : Color(0xffffd9c4));
+    glyph(g,go,b.GetRight()-27,b.Y+27,Color(0xff282828));
+    g.Restore(state);
+    Pen rim(edge,1);
+    g.DrawPath(&rim,&mask);
+}
+
+void softShadow(Graphics& g,RectF face) {
+    for (int i=8;i>=1;--i) {
+        auto shadow = face;
+        shadow.Inflate(float(i),float(i));
+        shadow.Y += 3;
+        box(g,shadow,10+i,Color(BYTE(2+(9-i)*2),0,0,0));
+    }
+}
+}
+
+Window::~Window() {
+    renderer.reset();
+}
+
+void Window::showTooltip() {
+    hideTooltip();
+    auto* c = control(hot);
+    if (!c || tip.empty() || nativeTips || dragging || pressed.action!=none || slideDuration ||
+        minimized || full || !ready || !IsWindowVisible(window)) return;
+    auto [action,index] = hot;
+    std::wstring label = c->tip, detail, key;
+    const Page* site = nullptr;
+    Icon icon;
+    if (action==tab) {
+        site = &tabs[index]->page;
+        icon = tabs[index]->icon;
+    } else if (action==pin) site = &prefs.pins[index];
+    else if (action==barEntry) site = &links[index].page;
+    else if (action==extensionButton) icon = iconFor(shortcuts[index].id);
+    if (site && !icon) icon = iconFor(site->url);
+    if (auto pos=label.rfind(L'\n');pos!=std::wstring::npos) {
+        detail = label.substr(pos+1);
+        label.resize(pos);
+    } else if (!site && action!=pickSource && action!=openEntry) {
+        if (auto cut=label.find(L"   ");cut!=std::wstring::npos) {
+            key = label.substr(cut+3);
+            label.resize(cut);
+        }
+    }
+    for (auto& ch : label) if (ch<32) ch=L' ';
+
+    auto px = [&](float n) { return std::lround(n*scale); };
+    auto measure = [&](const std::wstring& str,float size,const wchar_t* family,int* fit=nullptr) {
+        return labels().measure(str,size,family,fit)+4;
+    };
+    float fontSize = detail.empty() ? 12.f : 13.f;
+    float iconWidth = (!detail.empty() && (site || icon)) ? 21.f : 0;
+    float keyWidth = key.empty() ? 0 : measure(key,11,body)+12;
+    float content = detail.empty() ? 0 : measure(detail,12,body)+iconWidth;
+    std::vector<std::wstring> lines;
+    while (!label.empty() && lines.size()<3) {
+        int fit = 0;
+        float measured = measure(label,fontSize,bold,&fit);
+        size_t n = label.size();
+        if (lines.size()<2 && fit>0 && fit<int(n)) {
+            auto space = label.rfind(L' ',fit);
+            n = space==std::wstring::npos || space==0 ? size_t(fit) : space;
+            if (n>1 && IS_HIGH_SURROGATE(label[n-1])) --n;
+        }
+        auto& line = lines.emplace_back(label.substr(0,n));
+        content = std::max(content,(n==label.size() ? measured : measure(line,fontSize,bold))+
+                                    (key.empty() ? 0 : keyWidth+14));
+        label.erase(0,label.find_first_not_of(L' ',n));
+    }
+    if (lines.empty()) return;
+    float w = std::min(content,264.f)+28;
+    float h = lines.size()*18.f+(detail.empty() ? 16 : 45);
+    RectF face{10,8,w,h};
+    tooltip.create(window,scale,{px(w+20),px(h+22)},[&](Graphics& g) {
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        softShadow(g,face);
+        box(g,face,10,Color(0xff242426),Color(0x33ffffff));
+        float x = face.X+14;
+        float top = face.Y+(detail.empty() ? 8 : 11);
+        float span = w-28;
+        for (auto& line : lines) {
+            text(g,line,{x,top,span-(key.empty() ? 0 : keyWidth+14),18},fontSize,light,bold);
+            top += 18;
+        }
+        if (!detail.empty()) {
+            float y = top+7;
+            if (site) siteIcon(g,*site,icon,x+8,y+9,15);
+            else if (icon) bitmapIcon(g,icon,x+8,y+9,15);
+            text(g,detail,{x+iconWidth,y,span-iconWidth,18},12,Color(0xffb7b7bf));
+        }
+        if (!key.empty()) {
+            RectF badge{x+span-keyWidth,face.Y+(face.Height-19)/2,keyWidth,19};
+            box(g,badge,5,Color(0x11ffffff),edge);
+            text(g,key,badge,11,muted,body,StringAlignmentCenter);
+        }
+    });
+    if (!tooltip.hwnd) return;
+
+    RECT area{};
+    GetClientRect(window,&area);
+    MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&area),2);
+    auto anchor = pixels(c->box,scale);
+    MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&anchor),2);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    RECT work{};
+    if (GetMonitorInfo(MonitorFromRect(&anchor,MONITOR_DEFAULTTONEAREST),&info) &&
+        IntersectRect(&work,&area,&info.rcWork)) area = work;
+    LONG right = area.right-tooltip.size.cx;
+    LONG bottom = area.bottom-tooltip.size.cy;
+    LONG x = (anchor.left+anchor.right-tooltip.size.cx)/2;
+    LONG y = anchor.bottom;
+    POINT side{px(sidebar),0};
+    ClientToScreen(window,&side);
+    if (c->box.GetRight()<=sidebar && side.x<=right) {
+        x = side.x;
+        y = (anchor.top+anchor.bottom-tooltip.size.cy)/2;
+    } else if (y>bottom) y = anchor.top-tooltip.size.cy;
+    tipPosition = {std::clamp(x,area.left,std::max(area.left,right)),
+                   std::clamp(y,area.top,std::max(area.top,bottom))};
+    if (animations && SetTimer(window,tipTimer,15,nullptr)) revealTooltip();
+    else {
+        tooltip.present(tipPosition,255);
+        SetTimer(window,tipTimer,8000,nullptr);
+    }
+}
+
+void Window::drawPill(Graphics& g, float w, const Page& page, const Icon& icon) {
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    RectF face{10,8,w,36};
+    softShadow(g,face);
+    GraphicsPath outline;
+    rounded(outline,face,10);
+    LinearGradientBrush fill(PointF(0,face.Y),PointF(0,face.GetBottom()),
+                             Color(0xffc1c4c9),Color(0xffafb2b8));
+    g.FillPath(&fill,&outline);
+    Pen rim(Color(0x64ffffff),1);
+    g.DrawPath(&rim,&outline);
+    float middle = face.Y+face.Height/2;
+    siteIcon(g,page,icon,face.X+18,middle,16);
+    auto label = page.url.empty() ? L"Accueil" : page.title.empty() ? hostName(page.url) : page.title;
+    text(g,label,{face.X+34,face.Y-.5f,w-46,face.Height},13,Color(0xff17191d));
+}
+
+void Window::drawDropTargets(Graphics& g) {
+    if (drop.action==none) return;
+    auto cue = Color(BYTE(155+90*dropProgress),190,210,220);
+    auto marker = [&](float x,float y,float end,bool vertical) {
+        if (vertical) line(g,cue,x,y+3,x,end,1.8f);
+        else line(g,cue,x+3,y,end,y,1.8f);
+        Pen rim(cue,1.8f);
+        g.DrawEllipse(&rim,x-3,y-3,6.f,6.f);
+    };
+    if (drop.action==tab) {
+        if (auto* at = control(drop)) {
+            auto r = at->box;
+            bool after = drop.index>=pressed.index;
+            float y = after ? r.GetBottom()+1 : r.Y-1;
+            marker(r.X+5,y+dragOffset(drop.index)/2,r.GetRight()-2,false);
+        }
+        return;
+    }
+    if (drop.action==addBookmark) {
+        if (!prefs.bookmarkBar) {
+            box(g,urlBox,7,Color(0x0dffffff),cue);
+            return;
+        }
+        auto* entry = control({importer,-2});
+        if (!entry) return;
+        float x = entry->box.GetRight()+5;
+        float y = entry->box.Y+entry->box.Height/2;
+        marker(x,y-9,y+10,true);
+        RectF slot{x+6,y-11,28*std::lerp(.8f,1.f,dropProgress),22};
+        box(g,slot,6,Color(BYTE(18+16*dropProgress),255,255,255));
+        glyph(g,bookmark,slot.X+slot.Width/2,y,cue,true);
+        return;
+    }
+    if (drop.action!=pin) return;
+    if (pressed.action!=pin && (pressed.index<0 || pressed.index>=int(tabs.size()) ||
+        tabs[pressed.index].get()!=dragSource)) return;
+    int previous = pressed.action==pin ? pressed.index : pinIndex(dragSource->page.url);
+    if (auto* at = control(drop)) {
+        auto r = at->box;
+        if (previous==drop.index) {
+            box(g,r,9,Color(0x12ffffff),cue);
+            return;
+        }
+        bool after = previous>=0 && previous<drop.index;
+        if (prefs.compact) marker(r.X+4,after ? r.GetBottom()+4 : r.Y-4,r.GetRight()-4,false);
+        else marker(after ? r.GetRight()+4 : r.X-4,r.Y+5,r.GetBottom()-4,true);
+        return;
+    }
+    int count = int(prefs.pins.size());
+    if (!prefs.compact && count%3 && control({pin,count-1}) && previous<0) {
+        auto r = control({pin,count-1})->box;
+        r.X = r.GetRight()+8;
+        box(g,r,9,Color(0x10ffffff),Color(BYTE(70+65*dropProgress),190,210,220));
+        glyph(g,add,r.X+r.Width/2,r.Y+r.Height/2,cue);
+    } else {
+        marker(13,splitY-4,sidebar-10,false);
+    }
+}
+
+void Window::draw(Graphics& g) {
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    if (inSettings()) return drawSettings(g);
+    SolidBrush shell(backdrop == Backdrop::clear ? Color(0xc7232323) :
+                     backdrop == Backdrop::frosted ? Color(0xaa242424) : Color(0xff252525));
+    g.FillRectangle(&shell,0.f,0.f,width,height);
+    RectF visible;
+    g.GetVisibleClipBounds(&visible);
+    auto& active = current();
+    if (visible.IntersectsWith(page) && panel!=none) drawHub(g);
+    if (visible.IntersectsWith(page) && panel==none && !active.pageReady) {
+        if (active.page.url.empty()) {
+            if (prefs.landscape) home(g,page,searchBox,hot.action==search,editing==search,hot.action==go,options[pref::engine]);
+            else box(g,page,pageRadius,Color(0x1bffffff));
+        } else {
+            box(g,page,pageRadius,Color(0xff2c2c2c),edge);
+            float x = page.X + page.Width/2, y = page.Y + page.Height/2;
+            mark(g,x-20,y-73,40,peach);
+            auto caption = active.failed ? L"Impossible d’ouvrir cette page" :
+                           active.slow ? L"Cette page met du temps à répondre" : L"Ouverture de " + hostName(active.page.url);
+            text(g,caption,{page.X,y-20,page.Width,32},16,light,bold,StringAlignmentCenter);
+            if (active.failed || active.slow) {
+                box(g,{x-70,y+30,140,38},11,peach);
+                text(g,L"Réessayer",{x-70,y+30,140,38},14,focusColor,bold,StringAlignmentCenter);
+            }
+        }
+    }
+    if (full) return;
+    auto labelInk = [&](Color color) {
+        float fade = std::clamp((openness-.3f)/.7f,0.f,1.f);
+        return Color(BYTE(255*fade),color.GetRed(),color.GetGreen(),color.GetBlue());
+    };
+    if (openness>.45f) {
+        text(g,L"Espace",{16,splitY+2,sidebar-32,26},12,labelInk(muted),bold);
+        line(g,Color(BYTE(25*openness),255,255,255),70,splitY+16,sidebar-14,splitY+16,1);
+    }
+    auto& b = urlBox;
+    bool empty = active.page.url.empty();
+    bool typing = editing==location;
+    box(g,b,7,typing ? focusColor : hot.action==location ? Color(0x2bffffff) : Color(0x20ffffff),
+        typing ? Color(0x8ddedede) : Color(0u));
+    if (empty) magnifier(g,b.X+15,b.Y+15,Color(0xffc6c6c6));
+    else glyph(g,location,b.X+15,b.Y+15,muted);
+    if (!typing) {
+        auto label = empty ? (b.Width<330 ? L"Rechercher" : L"Saisir un terme à rechercher ou une adresse")
+                           : active.page.url;
+        text(g,label,{b.X+31,b.Y,b.Width-(empty ? 40 : 64),b.Height},14,empty ? muted : light);
+    }
+    if (active.loading && panel==none)
+        line(g,Color(0xffeaeaea),b.X+7,b.GetBottom(),b.X+b.Width*.65f,b.GetBottom(),1.5f);
+
+    for (auto& c : controls) {
+        auto [a,i] = c.target;
+        auto r = c.box;
+        if (a==tab || a==closeTab) {
+            r = tabBounds(c);
+            if (r.GetBottom()>height-38) continue;
+            if (dragging) r.Y += std::round(dragOffset(i)*scale)/scale;
+        }
+        if (dragging && a==barEntry) {
+            float shift = drop.action==addBookmark ? .85f+.15f*dropProgress :
+                          lastDrop.action==addBookmark ? 1-dropProgress : 0;
+            r.X += std::round(42*shift);
+            if (r.GetRight()>width-10) continue;
+        }
+        if (!visible.IntersectsWith(r)) continue;
+        float x = r.X + r.Width/2, y = r.Y + r.Height/2;
+        bool hovered = hot == c.target;
+        if (a==location || a==search || a==go || a==retry || (a>=favorites && i!=-2)) continue;
+        float amount = hovered ? std::lerp(hoverFrom,1.f,hoverProgress) :
+                       fading==c.target ? fadeFrom*(1-hoverProgress) : 0;
+        bool lifted = dragging && c.target==pressed;
+        Color hoverFill(BYTE(24*amount),255,255,255);
+        if (a==importer || a==barEntry) {
+            if (amount || a==panel) box(g,r,5,a==panel ? highlight : hoverFill);
+            if (a==importer) glyph(g,a,r.X+13,y,light);
+            else {
+                auto& link = links[i];
+                siteIcon(g,link.page,iconFor(link.page.url),r.X+13,y,15);
+            }
+            text(g,a==importer ? L"Importer mes données" : links[i].label,
+                 {r.X+23,r.Y,r.Width-26,r.Height},12,Color(0xfff1f1f1));
+        } else if (a==extensionButton) {
+            if ((flyout && shortcuts[i].id==flyout->id) || shortcuts[i].id==hub.selectedId) box(g,r,6,highlight);
+            else if (amount) box(g,r,6,hoverFill);
+            if (auto icon = iconFor(shortcuts[i].id)) bitmapIcon(g,icon,x,y);
+            else {
+                box(g,{x-8,y-8,16,16},5,Color(0xffb3d4d7));
+                text(g,shortcuts[i].name.substr(0,1),{x-10,y-10,20,19},11,focusColor,bold,StringAlignmentCenter);
+            }
+        } else if (a==pin) {
+            auto& data = prefs.pins[i];
+            int linked = pinnedTab(data.url);
+            bool chosen = linked==prefs.active && panel==none;
+            float lift = animations ? std::round(amount*scale)/scale : 0;
+            r.Y -= lift;
+            float opacity = std::clamp(std::abs(2*openness-1)*2.5f-1.5f,0.f,1.f);
+            if (opacity>0) {
+                auto stroke = chosen ? Color(BYTE(100*opacity),159,223,195) :
+                                       Color(BYTE((14+32*amount)*opacity),255,255,255);
+                box(g,r,9,Color(BYTE((chosen ? 44+10*amount : 25+26*amount)*opacity),255,255,255),stroke);
+                if (chosen) box(g,{x-7,r.GetBottom()-5,14,3},1.5f,Color(BYTE(255*opacity),159,223,195));
+                else if (linked>=0) circle(g,x,r.GetBottom()-4,2,Color(BYTE(230*opacity),159,223,195));
+            }
+            siteIcon(g,data,iconFor(data.url),std::round(x),y-lift,18);
+            if (lifted) box(g,r,9,Color(0x63202021));
+        } else if (a==tab) {
+            auto& t = *tabs[i];
+            bool chosen = i==prefs.active && panel==none;
+            bool pointed = hovered || hot==Target{closeTab,i};
+            bool dormant = !t.live() && !t.page.url.empty();
+            if (lifted) box(g,r,8,Color(0x0dffffff),Color(0x1dffffff));
+            else if (chosen) {
+                float strength = rows.entering==i ? rows.progress : 1;
+                box(g,r,8,Color(BYTE(39*strength),255,255,255),Color(BYTE(16*strength),255,255,255));
+            }
+            else if (pointed || amount) box(g,r,6,hot.action==closeTab ? highlight : hoverFill);
+            siteIcon(g,t.page,t.icon ? t.icon : iconFor(t.page.url),r.X+19-2*openness,y);
+            if (openness>.3f) {
+                std::wstring name = t.page.url.empty() ? L"Accueil" :
+                                    t.page.title.empty() ? hostName(t.page.url) : t.page.title;
+                bool status = dormant || t.protectedPage() || t.sleeping;
+                float space = lifted ? 10 : pointed || chosen ? 32 : status ? 27 : 8;
+                text(g,name,{r.X+32,r.Y,r.Width-32-space,r.Height},14,labelInk(lifted ? faint : dormant ? muted : light));
+                if (status && !lifted && !pointed && !chosen) {
+                    if (dormant || t.sleeping) {
+                        Pen stroke(faint,1.2f);
+                        g.DrawEllipse(&stroke,r.GetRight()-20,y-3,6.f,6.f);
+                    } else circle(g,r.GetRight()-17,y,2.5f,t.audio ? mint : peach);
+                }
+            }
+        } else if (a==add) {
+            if (amount) box(g,r,6,hoverFill);
+            glyph(g,add,r.X+19-2*openness,y,hovered ? light : muted);
+            if (openness>.3f)
+                text(g,L"Nouvel onglet",{r.X+32,r.Y,r.Width-40,r.Height},14,labelInk(hovered ? light : muted));
+        } else {
+            if (a==closeTab && dragging && pressed==Target{tab,i}) continue;
+            if (a==closeTab && (i!=prefs.active || panel!=none) && hot!=Target{tab,i} && !hovered) continue;
+            bool on = (a==bookmark && pinIndex(active.page.url)>=0) ||
+                      (a==glass && backdrop!=Backdrop::solid) || (a==maximize && IsZoomed(window));
+            Color ink = a==bookmark && on ? peach : a==memory && prefs.eco ? mint : hovered || a==panel ? light : muted;
+            if ((a==back && !active.back) || (a==forward && !active.forward)) ink = Color(0x9dcacaca);
+            if (amount || a==panel) box(g,r,6,a==exit ? Color(0xffbb384c) : a==panel ? highlight : hoverFill);
+            if (a==memory && prefs.showMemory) {
+                x = r.GetRight()-14;
+                text(g,memoryBadge,{r.X,r.Y,r.Width-27,r.Height},11.5f,hovered ? light : muted,body,StringAlignmentFar);
+            }
+            glyph(g,a==reload && active.loading ? closeTab : a,x,y,ink,on);
+            if (a==downloads && std::any_of(transfers.begin(),transfers.end(),[](auto& item) { return !!item->operation; }))
+                circle(g,x+7,y-6,2.5f,mint);
+        }
+    }
+    auto bar = [&](float top, float step, int offset, int rows, int total) {
+        if (rows>=total || rows<=0) return;
+        float available = rows*step-6, h = std::max(16.f,available*rows/total);
+        float y = top + (available-h)*offset/(total-rows);
+        box(g,{sidebar-5,y,2,h},1,Color(0x55ffffff));
+    };
+    bar(pinsY,pinStep(),pinTop,pinRows,prefs.compact ? int(prefs.pins.size()) : int(prefs.pins.size()+2)/3);
+    bar(tabsY,tabHeight,tabTop,tabRows,int(tabOrder.size()));
+    if (landed.action!=none) {
+        if (auto* at = control(landed)) {
+            float t = std::min(1.f,(GetTickCount64()-landedAt)/360.f);
+            float strength = (1-t)*(1-t);
+            box(g,landed.action==tab ? tabBounds(*at) : at->box,landed.action==pin ? 9 : 6,
+                Color(BYTE(40*strength),212,224,233),Color(BYTE(155*strength),190,210,220));
+        }
+    }
+    if (dragging) drawDropTargets(g);
+    if (!dragging && !message.empty() && editing!=location) {
+        auto note = b;
+        box(g,note,7,focusColor,edge);
+        text(g,message,{note.X+10,note.Y,note.Width-20,note.Height},13,mint,bold,StringAlignmentCenter);
+    }
+}
+
+namespace {
+std::wstring downloadSize(long long bytes) {
+    if (bytes<1024) return std::to_wstring(bytes)+L" o";
+    double value = bytes/1024.;
+    const wchar_t* unit = L"Ko";
+    if (value>=1024) { value /= 1024; unit = L"Mo"; }
+    if (value>=1024) { value /= 1024; unit = L"Go"; }
+    wchar_t result[48]{};
+    swprintf(result,48,value<10 ? L"%.1f %ls" : L"%.0f %ls",value,unit);
+    if (auto dot = wcschr(result,L'.')) *dot = L',';
+    return result;
+}
+
+std::wstring downloadStatus(const Download& item) {
+    if (!item.error.empty()) return item.error;
+    if (item.operation) {
+        auto done = downloadSize(item.file.bytes);
+        if (item.total<=0) return done+L"  ·  En cours";
+        return done+L" sur "+downloadSize(item.total)+L"  ·  "+
+               std::to_wstring(std::clamp(int(100.*item.file.bytes/item.total),0,100))+L" %";
+    }
+    if (!item.available) return L"Fichier introuvable";
+    std::tm local{};
+    std::time_t date = item.file.time;
+    localtime_s(&local,&date);
+    wchar_t time[40]{};
+    std::wcsftime(time,40,L"%d/%m à %H:%M",&local);
+    return downloadSize(item.file.bytes)+L"  ·  "+time;
+}
+}
+
+void Window::drawDownloads(Graphics& g) {
+    auto& menu = downloadMenu;
+    float w = menu.width, h = float(menu.height());
+    g.Clear(Color(0xff242526));
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    glyph(g,downloads,26,25,mint);
+    text(g,L"Téléchargements",{44,0,w-100,50},16,light,bold);
+    if (menu.hover==menu.close) box(g,{w-42,10,30,30},7,highlight);
+    glyph(g,closeTab,w-27,25,muted);
+    if (transfers.empty()) {
+        line(g,edge,18,50,w-18,50);
+        text(g,L"Aucun téléchargement",{12,72,w-24,28},15,light,bold,StringAlignmentCenter);
+        text(g,L"Tes derniers fichiers apparaîtront ici.",{12,98,w-24,24},13,muted,body,StringAlignmentCenter);
+        return;
+    }
+    for (int i=0; i<menu.rows; ++i) {
+        int index = menu.offset+i;
+        const auto& item = *transfers[index];
+        float y = menu.header+menu.row*(i+.5f);
+        bool over = menu.hover==index;
+        bool issue = !item.operation && !item.available;
+        auto accent = issue ? peach : item.operation ? Color(0xffaacfff) : mint;
+        auto face = over ? Color(0x17ffffff) : index==0 ? Color(0x0dffffff) : Color(0u);
+        box(g,{9,y-30,w-18,60},10,face,index==0 ? Color(0x18ffffff) : Color(0u));
+        box(g,{21,y-18,36,36},9,Color(28,accent.GetRed(),accent.GetGreen(),accent.GetBlue()));
+        auto stroke = [&](float x1,float y1,float x2,float y2) {
+            line(g,accent,39+x1,y+y1,39+x2,y+y2,1.45f);
+        };
+        if (item.operation) glyph(g,downloads,39,y,accent);
+        else {
+            stroke(-7,-9,2,-9); stroke(2,-9,7,-4); stroke(7,-4,7,9); stroke(7,9,-7,9); stroke(-7,9,-7,-9);
+            stroke(2,-9,2,-4); stroke(2,-4,7,-4);
+            if (issue) { stroke(0,-1,0,2); circle(g,39,y+5,1,accent); }
+            else { stroke(-3,2,-1,4); stroke(-1,4,3,0); }
+        }
+        float top = y-(item.operation ? 24 : 21);
+        auto name = item.file.path.filename().wstring();
+        text(g,name.empty() ? L"Fichier" : name,{68,top,w-130,22},14,light,bold,StringAlignmentNear,true);
+        text(g,downloadStatus(item),{68,top+22,w-126,18},12.5f,issue ? peach : Color(0xffb8bdbf));
+        float x = w-37;
+        if (over && menu.button && !issue) box(g,{x-15,y-15,30,30},7,highlight);
+        if (item.operation) {
+            float span = w-134;
+            box(g,{69,y+21,span,3},1.5f,Color(0x28ffffff));
+            if (item.total>0) {
+                float done = std::clamp(float(item.file.bytes)/item.total,0.f,1.f);
+                if (done>0) box(g,{69,y+21,std::max(3.f,span*done),3},1.5f,accent);
+            } else box(g,{69,y+21,span*.28f,3},1.5f,accent);
+            glyph(g,closeTab,x,y,over && menu.button ? peach : muted);
+        } else if (item.available) {
+            Pen pen(over ? mint : muted,1.4f);
+            PointF folder[]{{x-8,y-6},{x-2,y-6},{x,y-4},{x+8,y-4},{x+8,y+6},{x-8,y+6},{x-8,y-6}};
+            g.DrawLines(&pen,folder,7);
+            g.DrawLine(&pen,x-8,y-1,x+8,y-1);
+        }
+    }
+    if (int(transfers.size())>menu.rows) {
+        float step = float(menu.row*menu.rows)/transfers.size();
+        box(g,{w-6,menu.header+menu.offset*step,2,step*menu.rows},1,Color(0x66ffffff));
+    }
+    line(g,edge,18,h-40,w-18,h-40);
+    bool clear = std::any_of(transfers.begin(),transfers.end(),[](auto& item) { return !item->operation; });
+    bool drag = std::any_of(transfers.begin(),transfers.end(),[](auto& item) { return item->available; });
+    if (drag) {
+        for (int j=0; j<6; ++j) circle(g,22.f+5*(j%2),h-24+5*(j/2),1.25f,faint);
+        text(g,L"Glisser pour copier",{36,h-38,200,37},12.5f,muted);
+    } else text(g,clear ? L"Aucun fichier disponible" : L"Téléchargement en cours",{19,h-38,230,37},12.5f,faint);
+    if (clear) text(g,L"Effacer la liste",{w-126,h-38,106,37},12.5f,menu.hover==menu.clear ? light : mint,bold,StringAlignmentFar);
+}
+
+void Window::render(HDC dc, RECT rect) {
+    auto paint = [&](RECT region) {
+        RECT part{};
+        if (!IntersectRect(&part,&rect,&region) || !RectVisible(dc,&part)) return;
+        int w = part.right-part.left, h = part.bottom-part.top;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* data = nullptr;
+        HBITMAP buffer = CreateDIBSection(dc,&info,DIB_RGB_COLORS,&data,nullptr,0);
+        if (!buffer) return;
+        HDC memoryDC = CreateCompatibleDC(dc);
+        auto old = SelectObject(memoryDC, buffer);
+        {
+            Bitmap surface(w,h,w*4,PixelFormat32bppPARGB,static_cast<BYTE*>(data));
+            Graphics graphics(&surface);
+            graphics.Clear(Color(0u));
+            graphics.TranslateTransform(-float(part.left),-float(part.top));
+            graphics.ScaleTransform(scale,scale);
+            draw(graphics);
+        }
+        BitBlt(dc,part.left,part.top,w,h,memoryDC,0,0,SRCCOPY);
+        SelectObject(memoryDC,old);
+        DeleteDC(memoryDC);
+        DeleteObject(buffer);
+    };
+    if (current().pageReady && panel==none && !full) {
+        auto area = pixels(page,scale);
+        LONG margin = std::lround(14*scale);
+        LONG left = area.left+margin, right = area.right-margin;
+        paint({0,0,left,rect.bottom});
+        paint({left,0,right,area.top+margin});
+        paint({right,0,rect.right,rect.bottom});
+        paint({left,area.bottom-margin,right,rect.bottom});
+    } else paint(rect);
+}
+
+}
+namespace brume {
+
+void Window::drawSettings(Graphics& g) {
+    auto state = g.Save();
+    const float left = pane.left;
+    LinearGradientBrush surface(PointF(0,0),PointF(width,height),Color(0xff1d2424),Color(0xff17191d));
+    g.FillRectangle(&surface,0.f,0.f,width,height);
+    SolidBrush sidebarFill(Color(0xff222729));
+    g.FillRectangle(&sidebarFill,0.f,0.f,left,height);
+    line(g,Color(0x10ffffff),left,0,left,height);
+    auto symbol = [&](LPCWSTR name,RectF r,float size,Color ink) {
+        text(g,name,r,size,ink,L"Segoe MDL2 Assets",StringAlignmentCenter);
+    };
+    auto hover = [&](Target t) {
+        return hot==t ? std::lerp(hoverFrom,1.f,hoverProgress) : fading==t ? fadeFrom*(1-hoverProgress) : 0.f;
+    };
+    text(g,L"Paramètres",{58,4,left-60,40},19,light,bold);
+    auto q = hub.search;
+    box(g,q,10,editing==filter ? focusColor : Color(0xff191e20),editing==filter ? mint : edge);
+    symbol(L"\ue721",{q.X+3,q.Y,32,q.Height},14,muted);
+    if (editing!=filter)
+        text(g,hub.query.empty() ? (panel==addons ? L"Filtrer les extensions" : L"Rechercher") : hub.query,
+             {q.X+35,q.Y,q.Width-(hub.query.empty() ? 41.f : 67.f),q.Height},13.5f,hub.query.empty() ? faint : light);
+    for (auto& c : controls) {
+        auto [a,i] = c.target;
+        auto r = c.box;
+        bool over = c.target==hot;
+        if (a==section) {
+            bool on = pane.category==i;
+            float amount = hover(c.target);
+            if (on || amount>0) box(g,r,9,on ? Color(0x239fdfc3) : Color(BYTE(20*amount),255,255,255));
+            if (on) line(g,mint,r.X+2,r.Y+r.Height/2-7,r.X+2,r.Y+r.Height/2+7,2.6f);
+            auto ink = on ? mint : over ? light : muted;
+            symbol(pref::groups[i].icon,{r.X+7,r.Y,30,r.Height},15.5f,ink);
+            text(g,pref::groups[i].name,{r.X+43,r.Y,r.Width-46,r.Height},left<230 ? 12.5f : 14.f,ink,on ? bold : body);
+        } else if (a==leaveHub || a==clearFilter || a==minimize || a==maximize || a==exit) {
+            if (over) box(g,r,7,a==exit ? Color(0xffb33e50) : highlight);
+            glyph(g,a==leaveHub ? back : a==clearFilter ? closeTab : a,
+                  r.X+r.Width/2,r.Y+r.Height/2,over ? light : muted,IsZoomed(window));
+        }
+    }
+    if (height>738) {
+        mark(g,25,height-46,23,mint);
+        text(g,L"Brume",{57,height-54,130,38},15,muted,bold);
+    }
+    auto contentState = g.Save();
+    float fade = 0;
+    if (pane.transition) {
+        float t = std::min(1.f,float(GetTickCount64()-pane.transition)/190);
+        fade = (1-t)*(1-t)*(1-t);
+        g.TranslateTransform(0,std::round(12*fade));
+    }
+    auto view = pane.view;
+    if (panel==addons) drawStore(g);
+    else {
+        const auto& group = pref::groups[pane.category];
+        bool searching = !hub.query.empty();
+        auto title = searching ? L"Résultats" : group.name;
+        auto hint = searching ? L"Tous les paramètres qui correspondent à ta recherche." : group.description;
+        box(g,{view.X,view.Y+2,43,43},13,Color(0x1e9fdfc3),Color(0x269fdfc3));
+        symbol(searching ? L"\ue721" : group.icon,{view.X,view.Y+2,43,43},21,mint);
+        text(g,title,{view.X+59,view.Y-5,view.Width-59,34},25,light,bold);
+        text(g,hint,{view.X+59,view.Y+27,view.Width-59,25},13.5f,Color(0xffacb9b8));
+        auto clip = g.Save();
+        g.SetClip(pane.list,CombineModeIntersect);
+        bool any = false;
+        for (auto& c : controls) {
+            auto [a,i] = c.target;
+            if (a!=preference && a!=chooseEngine) continue;
+            any = true;
+            auto r = c.box;
+            float cy = r.Y+r.Height/2;
+            float amount = hover(c.target);
+            bool on = a==chooseEngine && i==options[pref::engine];
+            box(g,r,13,on ? Color(0xff253b35) : Color(0xff272c30),on ? mint : Color(0x17ffffff));
+            if (amount>0) box(g,r,13,Color(BYTE(13*amount),255,255,255));
+            if (a==chooseEngine) {
+                constexpr DWORD colors[]={0xfff3986b,0xff85baff,0xff64d3cb,0xffc7a8fc,0xff92d997,0xff92a7f6,0xffff946e,0xffc59bff};
+                Color accent(colors[i]);
+                auto name = pref::choice(pref::engines,i);
+                float mid = r.X+35;
+                circle(g,mid,cy,18,Color(39,accent.GetRed(),accent.GetGreen(),accent.GetBlue()));
+                text(g,name.substr(0,1),{mid-18,cy-18,36,36},18,accent,bold,StringAlignmentCenter);
+                text(g,name,{r.X+68,r.Y,r.Width-115,r.Height},16,on ? mint : light,bold);
+                if (on) {
+                    circle(g,r.GetRight()-28,cy,11,mint);
+                    symbol(L"\ue73e",{r.GetRight()-38,cy-10,20,20},12,focusColor);
+                } else {
+                    Pen outline(Color(0x70ffffff),1.2f);
+                    g.DrawEllipse(&outline,r.GetRight()-37,cy-9,18.f,18.f);
+                }
+                continue;
+            }
+            auto key = pref::Key(i);
+            if (key==pref::home && editing==homeField) {
+                box(g,{r.X+15,cy-18,r.Width-30,36},9,focusColor,mint);
+                continue;
+            }
+            auto& item = pref::info(key);
+            int value = settingValue(key);
+            float right = r.GetRight()-20;
+            std::wstring detail = item.hint;
+            if (key==pref::home) detail = options.homepage.empty() ? L"Nouvel onglet de Brume" : options.homepage;
+            if (key==pref::folder) detail = options.destination.empty() ? L"Dossier Téléchargements de Windows" : options.destination;
+            float room = item.toggle() ? 91.f : item.button() ? 74.f : 218.f;
+            bool danger = key==pref::reset || key==pref::clearPasswords || key==pref::eraseHistory ||
+                          key==pref::siteData || key==pref::cookies || key==pref::clearAutofill || key==pref::clearDownloads;
+            text(g,item.label,{r.X+20,cy-23,r.Width-room-18,23},14.8f,danger ? peach : light,bold);
+            text(g,detail,{r.X+20,cy+1,r.Width-room-18,22},13,Color(0xffb3bdc1));
+            if (item.toggle()) {
+                float t = float(value);
+                if (pane.flip && pane.toggled==i) {
+                    float d = std::min(1.f,float(GetTickCount64()-pane.flip)/140);
+                    t = std::lerp(1-t,t,d*(2-d));
+                }
+                auto channel = [t](float a,float b) { return BYTE(std::lerp(a,b,t)); };
+                box(g,{right-42,cy-11,42,22},11,Color(255,channel(85,159),channel(94,223),channel(99,195)));
+                circle(g,right-31+20*t,cy,7.8f,value ? Color(0xff183c32) : light);
+            } else if (item.button()) {
+                symbol(danger ? L"\ue74d" : L"\ue76c",{right-24,cy-14,28,28},15,danger ? peach : muted);
+            } else {
+                RectF choice{right-172,cy-17,172,34};
+                box(g,choice,9,Color(0xff202427),edge);
+                auto label = key==pref::limit && value>=12 ? std::to_wstring(value+1)+L" pages" : pref::choice(item.choices,value);
+                text(g,label,{choice.X+12,choice.Y,133,34},13.5f,light);
+                symbol(L"\ue70d",{right-31,cy-15,28,30},12,muted);
+            }
+        }
+        if (!any) text(g,L"Aucun réglage trouvé",{view.X,pane.list.Y+24,view.Width,40},16,muted,bold,StringAlignmentCenter);
+        g.Restore(clip);
+        if (pane.maxScroll>0) {
+            auto r = pane.list;
+            float h = r.Height*r.Height/(r.Height+pane.maxScroll);
+            float y = r.Y+(r.Height-h)*pane.scroll/pane.maxScroll;
+            box(g,{width-11,y,5,h},2.5f,Color(0x70c1d7d1));
+        }
+    }
+    g.Restore(contentState);
+    if (fade>0) {
+        SolidBrush fadeBrush(Color(BYTE(134*fade),26,30,31));
+        g.FillRectangle(&fadeBrush,left+1,39.f,width-left-1,height-39);
+    }
+    if (pane.keyboard.action!=none) {
+        if (auto* c = control(pane.keyboard)) {
+            auto r = c->box;
+            r.Inflate(-1,-1);
+            box(g,r,9,Color(0u),mint);
+        }
+    }
+    if (!message.empty()) {
+        RectF note{left+(width-left-480)/2,height-59,480,42};
+        box(g,note,11,Color(0xff314840),Color(0x669fdfc3));
+        text(g,message,{note.X+10,note.Y,460,42},13.5f,light,bold,StringAlignmentCenter);
+    }
+    g.Restore(state);
+}
+
+void Window::drawStore(Graphics& g) {
+    auto state = g.Save();
+    float x = hub.area.X, y = hub.area.Y, w = hub.area.Width, end = hub.area.GetBottom();
+    box(g,{x,y,35,35},10,Color(0x1d94e0c3),Color(0x2594e0c3));
+    glyph(g,addons,x+17,y+18,mint);
+    text(g,L"Extensions",{x+45,y-3,w-266,40},24,light,bold);
+    line(g,Color(0x23ffffff),x,y+88,x+w,y+88);
+    int count = int(hub.matches.size());
+    auto status = hub.firstLoad || hub.loading ? L"Chargement…" :
+                  std::to_wstring(count)+(count==1 ? L" extension" : L" extensions");
+    text(g,status,{x+w-175,y+46,175,42},12.5f,faint,body,StringAlignmentFar);
+    if (hub.cards.empty() && !hub.firstLoad && !hub.loading) {
+        float mid = y+hub.area.Height*.55f;
+        text(g,hub.query.empty() ? L"Aucune extension installée" : L"Aucun résultat",{x,mid-22,w,32},18,light,bold,StringAlignmentCenter);
+        text(g,L"Parcours la sélection dans Découvrir ou ajoute un dossier local.",
+             {x,mid+11,w,26},13,muted,body,StringAlignmentCenter);
+    }
+    for (auto& card : hub.cards) {
+        auto r = card.box;
+        int i = card.extension;
+        auto product = card.product<0 ? nullptr : &products[card.product];
+        bool active = i>=0 && hub.extensions[i].enabled;
+        bool selected = !hub.selectedId.empty() && (product ? hub.catalog[card.product].id==hub.selectedId :
+                                                    hub.extensions[i].id==hub.selectedId);
+        auto accent = product ? Color(product->color) : mint;
+        auto icon = product ? hub.catalog[card.product].icon : iconFor(hub.extensions[i].id);
+        auto name = product ? product->name : hub.extensions[i].name.c_str();
+        bool hover = (i>=0 && hot.index==i && (hot.action==toggleExtension || hot.action==removeExtension ||
+                      hot.action==launchExtension)) || (product && hot.action==product->install);
+        box(g,r,14,hover ? Color(0xff303336) : Color(0xff292b2e),
+            selected ? mint : hover ? Color(0x59ffffff) : Color(0x1affffff));
+        box(g,{r.X+16,r.Y+15,42,42},11,Color(31,accent.GetRed(),accent.GetGreen(),accent.GetBlue()));
+        if (icon) bitmapIcon(g,icon,r.X+37,r.Y+36,29);
+        else glyph(g,addons,r.X+37,r.Y+36,accent);
+        text(g,name,{r.X+68,r.Y+13,r.Width-78,24},r.Width<284 ? 14.f : 15.5f,light,bold);
+        text(g,product ? product->category : L"Extension locale",
+             {r.X+68,r.Y+36,r.Width-78,20},12.5f,accent);
+        float ty = r.Y+64+(r.Height-154)*.28f;
+        text(g,product ? product->first : L"Extension ajoutée depuis un dossier.",
+             {r.X+16,ty,r.Width-30,20},13.5f,muted);
+        if (product) text(g,product->second,{r.X+16,ty+19,r.Width-30,20},13.5f,muted);
+        if (i>=0 && !active) text(g,L"Désactivée",{r.X+16,r.GetBottom()-43,120,30},13,faint);
+    }
+    bool more = count>hub.rows;
+    if (more) {
+        auto label = std::to_wstring(1+hub.offset/hub.rows)+L" / "+std::to_wstring((count+hub.rows-1)/hub.rows);
+        text(g,label,{x+w-170,end-35,65,33},13,muted,body,StringAlignmentFar);
+    }
+    text(g,hub.notice,{x,end-35,w-(more ? 178 : 0),33},13,muted);
+    for (auto& c : controls) {
+        auto [a,i] = c.target;
+        if (a<favorites || i==-2 || a==section || a==clearFilter || a==leaveHub || a==filter) continue;
+        auto r = c.box;
+        float cx = r.X+r.Width/2, cy = r.Y+r.Height/2;
+        bool hover = c.target==hot;
+        switch (a) {
+        case explore:
+        case installed: {
+            bool on = hub.installedOnly==(a==installed);
+            auto caption = a==explore ? std::wstring(L"Découvrir") :
+                L"Installées  ("+std::to_wstring(hub.extensions.size())+L")";
+            text(g,caption,r,14,on ? mint : hover ? light : muted,bold,StringAlignmentCenter);
+            if (on) line(g,mint,r.X+3,r.GetBottom(),r.GetRight()-3,r.GetBottom(),2.5f);
+            break;
+        }
+        case installLocal:
+            box(g,r,9,hover ? highlight : Color(0x0bffffff),edge);
+            glyph(g,add,r.X+18,cy,light);
+            text(g,L"Ajouter un dossier",{r.X+32,r.Y,r.Width-37,r.Height},13,light,bold);
+            break;
+        case leaveHub:
+        case pageUp:
+        case pageDown:
+            if (hover || a!=leaveHub) box(g,r,8,hover ? highlight : Color(0x10ffffff));
+            glyph(g,a==leaveHub ? closeTab : a==pageUp ? back : forward,cx,cy,light);
+            break;
+        case toggleExtension: {
+            bool enabled = hub.extensions[i].enabled;
+            float t = float(enabled);
+            if (pane.flip && pane.toggled==i) {
+                float d = std::min(1.f,float(GetTickCount64()-pane.flip)/140);
+                t = std::lerp(1-t,t,d*(2-d));
+            }
+            box(g,{cx-19,cy-10,38,20},10,enabled ? mint : Color(0xff74767a),hover ? light : Color(0u));
+            circle(g,cx-9+18*t,cy,7,enabled ? focusColor : light);
+            break;
+        }
+        case removeExtension: {
+            if (hover) box(g,r,7,Color(0x23ffab90));
+            Pen pen(hover ? peach : faint,1.3f);
+            g.DrawRectangle(&pen,cx-5,cy-4,10.f,11.f);
+            g.DrawLine(&pen,cx-7,cy-6,cx+7,cy-6);
+            g.DrawLine(&pen,cx-2,cy-8,cx+2,cy-8);
+            break;
+        }
+        case launchExtension:
+            box(g,r,8,hover ? Color(0x389fdfc3) : Color(0x189fdfc3));
+            text(g,L"Ouvrir",r,13,mint,bold,StringAlignmentCenter);
+            break;
+        case securePass:
+            text(g,L"↗",{r.GetRight()-20,r.Y,20,20},14,hover ? light : faint);
+            break;
+        default:
+            box(g,r,9,hover ? Color(0xffb5f0d7) : mint);
+            glyph(g,add,r.X+15,cy,focusColor);
+            text(g,L"Ajouter",{r.X+29,r.Y,r.Width-30,r.Height},13,focusColor,bold);
+            break;
+        }
+    }
+    g.Restore(state);
+}
+
+void Window::drawHub(Graphics& g) {
+    if (panel==addons) return drawStore(g);
+    auto state = g.Save();
+    GraphicsPath mask;
+    rounded(mask,page,pageRadius);
+    g.SetClip(&mask,CombineModeIntersect);
+    LinearGradientBrush bg(PointF(page.X,page.Y),PointF(page.GetRight(),page.GetBottom()),
+                           Color(0xff303030),Color(0xff202020));
+    g.FillPath(&bg,&mask);
+    float x=hub.area.X, y=hub.area.Y, w=hub.area.Width, end=hub.area.GetBottom();
+    auto label = [](Action a) {
+        switch (a) {
+        case favorites: return L"Favoris";
+        case history: return L"Historique";
+        case importer: return L"Importer";
+        default: return L"Extensions";
+        }
+    };
+    text(g,L"Bibliothèque",{x-3,y-6,w-54,44},24,light,bold);
+    const Color accent(0xffe2e2e2);
+    auto note = [&](const std::wstring& str, float top, Color ink=muted) {
+        text(g,str,{x,top,w,28},13,ink);
+    };
+    auto centerNotice = [&](const std::wstring& str) {
+        text(g,str,{x,y+187,w,40},15,muted,body,StringAlignmentCenter);
+    };
+    if ((panel==favorites || panel==history) && hub.entries.empty())
+        centerNotice(hub.query.empty() ? L"Aucune page enregistrée." : L"Aucun résultat pour cette recherche.");
+    if (panel==importer) {
+        if (hub.writing.valid()) centerNotice(L"Enregistrement dans la bibliothèque…");
+        else if (hub.reading.valid()) centerNotice(L"Lecture du profil…");
+        else if (hub.connections) {
+            text(g,L"Connexions",{x,y+102,w-128,34},17,light,bold);
+            auto card = [&](int index,LPCWSTR title,LPCWSTR firstLine,LPCWSTR secondLine) {
+                auto bounds = accountCard(index);
+                box(g,bounds,12,Color(0x0bffffff),edge);
+                float left = bounds.X+17, top = bounds.Y+bounds.Height/2-36;
+                float span = w-200;
+                text(g,title,{left,top,span,24},15,light,bold);
+                text(g,firstLine,{left,top+29,span,22},13,muted);
+                text(g,secondLine,{left,top+50,span,22},13,muted);
+            };
+            card(0,L"Google et YouTube",L"Reconnecte chaque compte dans Brume.",
+                 L"Google peut refuser la connexion via WebView2.");
+            card(1,L"Mots de passe de Zen",L"Importe le CSV de Zen dans le coffre Bitwarden.",
+                 L"Les sessions ouvertes restent dans Zen.");
+        } else if (hub.origin.empty()) {
+            note(hub.notice.empty() ? L"Choisis un profil ou un export pour voir les données disponibles." :
+                 hub.notice,y+161,hub.notice.empty() ? muted : mint);
+            if (hub.sources.empty()) note(L"Aucun profil détecté. Choisis un fichier ou un dossier.",y+214);
+        } else {
+            note(hub.origin,y+103,accent);
+            if (hub.data.warnings.empty())
+                note(hub.notice.empty() ? L"Les doublons sont ignorés. Les onglets seront ouverts en veille." :
+                     hub.notice,end-72,hub.notice.empty() ? muted : peach);
+        }
+    }
+    for (auto& c:controls) {
+        auto [a,i]=c.target;
+        if (a<favorites || i==-2) continue;
+        auto r=c.box;
+        bool hover=hot==c.target;
+        float cy=r.Y+r.Height/2;
+        auto button = [&](const std::wstring& str,bool primary=false) {
+            box(g,r,7,primary ? (hover ? Color(0xfff6f6f6) : accent) : hover ? highlight : Color(0x12ffffff));
+            text(g,str,r,13,primary ? focusColor : light,bold,StringAlignmentCenter);
+        };
+        switch (a) {
+        case favorites: case history: case importer: case addons:
+            if (a==panel || hover) box(g,r,7,a==panel ? Color(0x22ffffff) : highlight);
+            text(g,label(a),r,13,a==panel ? light : muted,bold,StringAlignmentCenter);
+            break;
+        case leaveHub:
+        case removeExtension:
+        case eraseEntry:
+            if (hover) box(g,r,9,highlight);
+            glyph(g,closeTab,r.X+r.Width/2,cy,hover ? peach : light);
+            break;
+        case filter:
+            box(g,r,7,focusColor,editing==filter ? accent : edge);
+            magnifier(g,r.X+19,cy,muted);
+            if (editing!=filter) text(g,hub.query.empty() ? L"Rechercher par titre ou adresse" : hub.query,
+                {r.X+38,r.Y,r.Width-46,r.Height},14,hub.query.empty()? muted : light);
+            break;
+        case openEntry: {
+            auto& v=hub.entries[i];
+            auto domain=hostName(v.page.url);
+            if (hover) box(g,r,10,highlight);
+            siteIcon(g,v.page,iconFor(v.page.url),r.X+22,cy);
+            text(g,v.page.title.empty()?domain:v.page.title,{r.X+44,cy-21,r.Width-52,22},14,light,bold);
+            text(g,v.page.url,{r.X+44,cy,r.Width-141,20},12,muted);
+            if (panel==history && v.time>0 && v.time<32503680000LL) {
+                ULARGE_INTEGER stamp{};
+                stamp.QuadPart=(v.time+11644473600LL)*10000000LL;
+                FILETIME ft{stamp.LowPart,stamp.HighPart}, local{};
+                SYSTEMTIME date{};
+                wchar_t shortDate[32]{};
+                FileTimeToLocalFileTime(&ft,&local);
+                FileTimeToSystemTime(&local,&date);
+                GetDateFormatEx(L"fr-FR",0,&date,L"dd MMM yyyy",shortDate,32,nullptr);
+                text(g,shortDate,{r.GetRight()-93,cy,88,20},12,muted,body,StringAlignmentFar);
+            }
+            break;
+        }
+        case saveEntry: {
+            bool pinned=pinIndex(hub.entries[i].page.url)>=0;
+            if (hover) box(g,r,9,highlight);
+            glyph(g,bookmark,r.X+18,cy,pinned?peach:muted,pinned);
+            break;
+        }
+        case clearHistory: button(L"Effacer"); break;
+        case pageUp: button(L"Précédent"); break;
+        case pageDown: button(L"Suivant"); break;
+        case pickSource: {
+            box(g,r,10,hover ? highlight : Color(0x0cffffff));
+            auto& source=hub.sources[i];
+            text(g,source.name,{r.X+14,r.Y,r.Width-64,r.Height},15,light,bold);
+            glyph(g,go,r.GetRight()-26,cy,muted);
+            break;
+        }
+        case pickFile: button(L"Fichier HTML ou Arc (.md)"); break;
+        case pickFolder: button(L"Dossier de profil"); break;
+        case accounts: button(hub.connections ? L"Retour" : L"Connexions"); break;
+        case googleLogin: button(L"Compte Google",true); break;
+        case youtube: button(L"Ouvrir YouTube"); break;
+        case vault: button(vaultAvailable() ? L"Ouvrir Bitwarden" : L"Configurer Bitwarden",true); break;
+        case importGuide: button(L"Guide d’import  ↗"); break;
+        case category: {
+            size_t sizes[]={hub.data.bookmarks.size(),hub.data.history.size(),hub.data.tabs.size()};
+            std::wstring labels[]={L"Favoris",L"Historique",L"Onglets ouverts · sans les connexions"};
+            box(g,r,7,hover && sizes[i]?highlight:Color(0x10ffffff));
+            box(g,{r.X+15,cy-9,18,18},4,hub.include[i] ? accent : Color(0u),edge);
+            if (hub.include[i]) {
+                line(g,focusColor,r.X+19,cy,r.X+23,cy+4,2);
+                line(g,focusColor,r.X+23,cy+4,r.X+29,cy-4,2);
+            }
+            text(g,labels[i],{r.X+49,r.Y,w-166,r.Height},14,sizes[i] ? light : faint,bold);
+            text(g,std::to_wstring(sizes[i]),{r.GetRight()-115,r.Y,100,r.Height},14,muted,bold,StringAlignmentFar);
+            break;
+        }
+        case importWarnings:
+            text(g,L"Détails  ↗  ·  " + hub.notice,r,13,hover ? light : peach);
+            break;
+        case commitImport: button(L"Importer",true); break;
+        case cancelImport: button(L"Retour"); break;
+        default: break;
+        }
+    }
+    g.Restore(state);
+    Pen rim(edge,1);
+    g.DrawPath(&rim,&mask);
+}
+}

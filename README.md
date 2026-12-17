@@ -1,2 +1,28 @@
 # Brume
-Web browser
+
+Brume is a Windows browser built with C++20, Win32 and Microsoft Edge WebView2. It has a French interface, a vertical tab strip, pinned sites and a catalog of optional extensions. Background tabs can release their WebView while keeping their place in the sidebar.
+
+[User guide](GUIDE.md) · [Windows releases](https://github.com/jojodogm-ctrl/Brume/releases)
+
+## Build on Windows
+
+Use 64-bit Windows 11 with the WebView2 Evergreen runtime, Windows SDK 10.0.26100.0 or later, a recent x64 MinGW-w64 UCRT toolchain, Windows PowerShell, curl and tar. To build the installer, install Inno Setup 6.7.3.
+
+```powershell
+.\build.ps1 -Compiler 'C:\path\to\mingw64\bin\g++.exe' -Test
+.\installer.ps1
+```
+
+Omit `-Compiler` if g++ is on PATH. The installer script also accepts `-Compiler` for a custom path to ISCC.exe. Keep the executable, loader, notices and extensions together in `dist`. The installer is written to `.deps\installer\Brume-Setup-x64.exe`.
+
+The build checks SHA-256 digests before unpacking dependencies. Chrome Web Store links can return newer versions. If a digest changes, review the new package, manifest and integration before updating the pin. The installer script verifies the Microsoft signature on the WebView2 bootstrapper.
+
+## Tests
+
+The test harness uses temporary profiles and a local HTTP server. It exercises session restore, importers, controller lifetime, page loading, pinned tabs, extensions, downloads, keyboard shortcuts and window layout. Set `$env:BRUME_HTTPS_TEST = '1'` to include live website checks. These tests do not sign into personal accounts.
+
+The optional `-BenchmarkMsn` switch runs a separate online memory benchmark. Test output, native dependencies, browser profiles and build products stay outside the source tree tracked by Git.
+
+## Dependencies
+
+Brume uses the WebView2 SDK, Windows SQLite, yyjson and LZ4. Third-party extensions retain their own licenses. The scripts in `src` adapt selected extension interfaces for WebView2. The browser only enables catalog extensions when the user installs them.
