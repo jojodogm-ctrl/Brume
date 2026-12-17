@@ -2378,8 +2378,6 @@ public:
         wait(63);
         check(options[pref::treeTabs] && tabs.size()==5 && prefs.active==2 && loaded()==1 &&
               tabs[1]->branch.folded && !has({tab,2}),"Restore folded trees without waking other tabs");
-        rightClick({tab,1},fold);
-        pump(220);
         auto drag = [&](int from,int to) {
             auto point = center({tab,to});
             SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,center({tab,from}));
@@ -2387,6 +2385,25 @@ public:
             SendMessage(window,WM_LBUTTONUP,0,point);
             pump(220);
         };
+        auto toggle = [&] {
+            command({settings});
+            command({section,pref::appearance});
+            command({preference,pref::treeTabs});
+            command({back});
+            pump(220);
+        };
+        toggle();
+        check(has({tab,2}) && !has({fold,1}),"Reveal every tab in flat mode");
+        drag(3,1);
+        toggle();
+        save();
+        auto state = loadSession(profileDirectory()/"session.dat");
+        check(state.tabs.size()==5 && state.tabs[1].url==site.url(64) && state.active==3 &&
+              state.branches==std::vector<TabBranch>{{},{1,false},{1,true},{2,false},{}} &&
+              !has({tab,3}) && has({tab,4}),"Retain the nested sibling across a flat reorder and save");
+        moveBranch(1,2,Placement::after);
+        rightClick({tab,1},fold);
+        pump(220);
         drag(0,2);
         check(tabs[0]->page.url==site.url(61) && !tabs[0]->branch.depth,"Reject a cyclic drop");
         drag(1,4);
@@ -2442,12 +2459,29 @@ public:
         start({tab,1});
         dispatchShortcut(VK_ESCAPE,false,false,false,false);
         check(!detached && !pill.hwnd && tabs.size()==2,"Cancel an outside drop");
+        auto addChild = [&](Tab& parent,int n) -> Tab& {
+            int i = insertChild(parent);
+            auto& item = *tabs[i];
+            item.page = {site.url(n),{}};
+            return item;
+        };
+        auto& firstChild = addChild(current(),35);
+        addChild(firstChild,36);
+        addChild(current(),37);
+        firstChild.branch.folded = true;
+        changed();
+        pump(220);
         start({tab,1});
         SendMessage(window,WM_LBUTTONUP,0,outside);
-        check(detached && tabs.size()==1 && current().page.url==site.url(31) && GetCapture()!=window &&
+        check(detached && tabs.size()==4 && current().page.url==site.url(31) && GetCapture()!=window &&
               detached->current().web.Get()==web && detached->current().controller.Get()==controller &&
-              !detached->current().branch.depth && !hasChildren(0),
+              detached->current().branch==TabBranch{},
               "Transfer the live tab and restore its predecessor");
+        check(tabs[1].get()==&firstChild && firstChild.branch==TabBranch{1,true} && tabs[2]->branch.depth==2 &&
+              tabs[2]->page.url==site.url(36) && tabs[3]->page.url==site.url(37) && tabs[3]->branch.depth==1 &&
+              !has({tab,2}) && has({tab,3}),"Promote descendants in order with their folded state intact");
+        close(1,true);
+        close(1);
         HWND owner = nullptr;
         check(SUCCEEDED(controller->get_ParentWindow(&owner)) && IsChild(detached->handle(),owner) &&
               scriptResult(web,L"document.getElementById('field').value==='unfinished'")==L"true",

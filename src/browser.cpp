@@ -259,8 +259,9 @@ int Browser::insertChild(Tab& parent) {
         constexpr int limits[] = {1,2,3,5,maxPages};
         int limit = limits[options[pref::treeDepth]];
         int root = int(tabs.size())-1;
-        while (root>0 && tabs[root].get()!=&parent) --root;
-        while (tabs[root]->branch.depth>=limit) --root;
+        while (root>=0 && tabs[root].get()!=&parent) --root;
+        if (root<0) return -1;
+        while (root>0 && tabs[root]->branch.depth>=limit) --root;
         if (!hasChildren(root)) tabs[root]->branch.folded = false;
         child->branch.depth = tabs[root]->branch.depth+1;
         child->entering = true;
@@ -1077,6 +1078,7 @@ void Browser::attach(Tab& tab,bool moved) {
                 if (!parent || !environment) return;
                 if (int(tabs.size())>=maxPages) return notify(L"Limite d’onglets atteinte");
                 int index = insertChild(*parent);
+                if (index<0) return;
                 auto& child = *tabs[index];
                 if (isWebUrl(url)) child.page = {url,hostName(url)};
                 child.popup = true;

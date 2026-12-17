@@ -552,6 +552,7 @@ void Window::handlePageMenus(Tab& tab) {
                 if (pick==UINT(Action::openChild) && !link.empty()) {
                     if (int(tabs.size())>=maxPages) return notify(L"Limite d’onglets atteinte");
                     int index = insertChild(current());
+                    if (index<0) return;
                     tabs[index]->page = {link,hostName(link)};
                     changed();
                 } else if (pick>=firstWebCommand && pick-firstWebCommand<commands.size())
