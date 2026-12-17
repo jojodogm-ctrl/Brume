@@ -892,6 +892,23 @@ bool Window::animatePage(int from, int to, int duration) {
 bool Window::fadeOutPage(bool switching) {
     auto& fade = pageFade;
     auto& tab = current();
+    if (switching && tab.page.url.empty() && animations && !full && panel==none && !minimized && IsWindowVisible(window)) {
+        auto rect = pixels(page,scale);
+        auto image = std::make_shared<Bitmap>(rect.right-rect.left,rect.bottom-rect.top,PixelFormat32bppPARGB);
+        if (image->GetLastStatus()!=Ok) return false;
+        {
+            Graphics g(image.get());
+            g.Clear(Color(0xff252525));
+            g.TranslateTransform(-float(rect.left),-float(rect.top));
+            g.ScaleTransform(scale,scale);
+            draw(g);
+        }
+        fade.pending.Reset();
+        fade.frame = std::move(image);
+        if (!animatePage(255,255,240)) return false;
+        RedrawWindow(fade.layer,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+        return true;
+    }
     if (!tab.web || !animatePage(fade.opacity,255,switching ? 240 : 900)) return false;
     fade.pending.Reset();
     if (fade.opacity==255) return true;
@@ -910,17 +927,34 @@ bool Window::fadeOutPage(bool switching) {
 
 void Window::fadeInPage(bool entering) {
     if (outgoing || current().awaitingPaint || (!entering && !pageFade.to)) return;
+    if (waitingForPage()) return;
     pageFade.pending.Reset();
     int opacity = entering && !pageFade.layer ? 255 : pageFade.opacity;
     if (!opacity || !animatePage(opacity,0,155)) return stopPageFade();
     auto& t = current();
     if (t.pageReady && t.web) {
         pageFade.start = 0;
-        t.frameUntil = GetTickCount64()+280;
-        auto script = L"requestAnimationFrame(()=>requestAnimationFrame(()=>window.chrome.webview.postMessage('frame:"+
-                      std::to_wstring(t.frameUntil)+L"')))";
+        t.frameUntil = GetTickCount64()+1250;
+        auto script = LR"JS((()=>{
+            const ready = () => requestAnimationFrame(()=>requestAnimationFrame(()=>
+                window.chrome.webview.postMessage('frame:)JS"+std::to_wstring(t.frameUntil)+LR"JS(')));
+            if (performance.getEntriesByName('first-contentful-paint').length) return ready();
+            const paint = new PerformanceObserver(entries=>{
+                if (!entries.getEntriesByName('first-contentful-paint').length) return;
+                paint.disconnect();
+                ready();
+            });
+            paint.observe({type:'paint',buffered:true});
+            setTimeout(()=>paint.disconnect(),1250);
+        })())JS";
         if (FAILED(t.web->ExecuteScript(script.c_str(),nullptr))) t.frameUntil = 0;
     }
+}
+
+bool Window::waitingForPage() {
+    auto& t = current();
+    return pageFade.to && t.openingAt && !t.pageReady && !t.failed && !t.slow &&
+           GetTickCount64()-t.openingAt<12000;
 }
 
 void Window::advancePageFade() {
@@ -928,10 +962,8 @@ void Window::advancePageFade() {
     if (!fade.layer) return;
     auto now = GetTickCount64();
     if (fade.to) {
-        if (now-fade.start<UINT(fade.duration)) {
-            if (fade.pending || current().awaitingPaint) return;
-            if (outgoing && !current().pageReady && current().openingAt && !current().failed) return;
-        }
+        if (now-fade.start<UINT(fade.duration) && (fade.pending || current().awaitingPaint)) return;
+        if (waitingForPage() && (!outgoing || !fade.frame || fade.opacity<255)) return;
         if (outgoing) return finishPageSwitch();
         current().awaitingPaint = false;
         return fadeInPage(false);
@@ -977,7 +1009,8 @@ void Window::redraw(bool pageChanged) {
     }
     if (editing==location && !urlBox.Equals(old)) positionField();
     if (panel!=none || full || minimized) stopPageFade();
-    bool visible = panel == none && (current().pageReady || outgoing);
+    bool coveredPage = waitingForPage() && pageFade.frame && pageFade.opacity==255 && current().controller;
+    bool visible = panel == none && (current().pageReady || outgoing || coveredPage);
     bool switching = visible != bool(GetWindowLongPtr(content, GWL_STYLE) & WS_VISIBLE);
     if (switching && !visible) ShowWindow(content,SW_HIDE);
     if (panel==none && visible) fadeInPage(switching);
@@ -1800,7 +1833,10 @@ void Window::command(Target t) {
     case removePin:
         if (index < int(prefs.pins.size())) togglePin(prefs.pins[index]);
         break;
-    case pin: openPin(index); break;
+    case pin:
+        if (current().page.url.empty()) fadeOutPage(true);
+        openPin(index);
+        break;
     case tab: select(index); break;
     case closeTab: {
         int top = tabTop;

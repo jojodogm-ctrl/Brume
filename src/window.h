@@ -176,6 +176,7 @@ protected:
 private:
     bool fadeOutPage(bool switching) override;
     void fadeInPage(bool entering);
+    bool waitingForPage();
     void positionPageFade();
     void advancePageFade();
     void stopPageFade();

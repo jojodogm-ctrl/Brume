@@ -1951,18 +1951,43 @@ public:
         click({pin,1});
         wait(68);
         check(current().pinUrl==site.url(68) && tabs.size()==4 && current().pageReady,"Recover a background pin");
-        open({site.url(71),{}});
+        check(pump(1800,[&]{return !outgoing && !pageFade.layer;}),"Settle before opening a cold pin");
+        scriptResult(current().web.Get(),L"document.body.style.background='#f0e0d0'");
+        pump(200);
+        prefs.pins.push_back({site.url(71),L"Slow site"});
+        prefs.pins.push_back({site.url(171),L"Deferred content"});
+        recalculate();
+        click({pin,4});
+        BOOL motion = FALSE;
+        SystemParametersInfo(SPI_GETCLIENTAREAANIMATION,0,&motion,0);
         check(pump(5000,[&] {return current().navigation && current().loading && !current().pageReady;}),"Start slow page");
         pump(440);
-        screenshot(1280,820,1,L".deps/loading-page.png");
-        check(!current().pageReady && !pageFade.layer && !has({retry}),"Wait quietly for a slow first paint");
+        check(!current().pageReady && !has({retry}),"Wait quietly for a slow first paint");
+        if (motion) {
+            BOOL shown = FALSE;
+            check(!outgoing && pageFade.layer && pageFade.frame && pageFade.opacity==255 &&
+                  !(GetWindowLongPtr(pageFade.layer,GWL_EXSTYLE)&WS_EX_TRANSPARENT) && IsWindowVisible(content) &&
+                  SUCCEEDED(current().controller->get_IsVisible(&shown)) && shown,
+                  "Keep the old frame over the rendering cold pin beyond the capture timeout");
+            Color sample;
+            pageFade.frame->GetPixel(30,30,&sample);
+            check(std::abs(sample.GetRed()-240)<8 && std::abs(sample.GetBlue()-208)<8,
+                  "Keep the last painted page instead of clearing to gray");
+        }
         current().openingAt = GetTickCount64()-13000;
         maintain();
-        check(has({retry}),"A stalled navigation can be retried");
+        check(has({retry}) && pump(550,[&]{return !pageFade.layer;}),"Expose retry when a cold navigation stalls");
         old = current().view;
         click({retry});
         wait(71);
         check(current().view!=old && !has({retry}),"Replace only the stalled controller");
+        check(pump(2000,[&]{return !pageFade.layer;}),"Settle the retry before a delayed document");
+        click({pin,5});
+        wait(171);
+        pump(350);
+        if (motion) check(pageFade.frame && pageFade.opacity==255 && current().frameUntil,
+                          "Do not reveal an empty document just because navigation completed");
+        check(pump(2100,[&]{return !pageFade.layer && !outgoing;}),"Reveal delayed content once");
         click({pin,1});
         wait(68);
         prefs.limit = 1;

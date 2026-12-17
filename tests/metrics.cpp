@@ -50,6 +50,9 @@ std::string response(std::string_view request) {
                 body += "<form><input autocomplete=username><input type=password autocomplete=current-password></form>";
             if (number==67) body += "<script defer src='/deferred.js'></script>";
             if (number==71) Sleep(700);
+            if (number==171)
+                body = "<!doctype html><title>Page 171</title><body><script>setTimeout(()=>{"
+                       "document.body.style.background='#335566';document.body.textContent='Ready'},700)</script>";
             std::string preference = number==19 ?
                 "Set-Cookie: brume_density=compact; Max-Age=3600; HttpOnly; SameSite=Lax; Path=/\r\n" : "";
             return "HTTP/1.1 200 OK\r\n" + preference + "Content-Type: text/html; charset=utf-8\r\n"
