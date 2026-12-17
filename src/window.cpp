@@ -1793,8 +1793,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_PARENTNOTIFY:
         if (editing!=none && (LOWORD(w)==WM_LBUTTONDOWN || LOWORD(w)==WM_RBUTTONDOWN ||
-            LOWORD(w)==WM_MBUTTONDOWN || LOWORD(w)==WM_XBUTTONDOWN) &&
-            ChildWindowFromPointEx(window,pt,CWP_SKIPINVISIBLE)==content) hideField();
+            LOWORD(w)==WM_MBUTTONDOWN || LOWORD(w)==WM_XBUTTONDOWN)) {
+            HWND child = ChildWindowFromPointEx(window,pt,CWP_SKIPINVISIBLE);
+            if (child && (child==content || child==pageFade.layer)) hideField();
+        }
         break;
     case WM_NCLBUTTONDOWN:
     case WM_NCLBUTTONDBLCLK:

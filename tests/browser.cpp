@@ -1510,6 +1510,10 @@ public:
             BYTE alpha = 255;
             check(GetLayeredWindowAttributes(layer,nullptr,&alpha,nullptr) && alpha>0 && alpha<255,
                   "Apply intermediate opacity to the native layer");
+            click({location});
+            check(editing==location && pageFade.layer==layer,"Edit the address during the fade");
+            SendMessage(window,WM_PARENTNOTIFY,WM_LBUTTONDOWN,MAKELPARAM(wanted.left+40,wanted.top+50));
+            check(editing==none && !suggestions.hwnd,"A page click dismisses the address during the fade");
             check(pump(1500,[&]{return !pageFade.layer;}) && !IsWindow(layer),"Release the layer after the fade");
             click({pin,1});
             pageFade.start -= pageFade.duration/2;
