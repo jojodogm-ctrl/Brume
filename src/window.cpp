@@ -328,7 +328,8 @@ void Window::layoutPlayer() {
     float room = height-49-pinsY-34-tabHeight-9;
     float limit = room-(pinLines ? 54 : 0)-tabHeight;
     float automatic = room-54*pinLines-tabHeight*pages;
-    float maximum = base+(count ? queueHeader+playerRow*std::min(count,6) : 0);
+    bool offer = !count && media.openQueue;
+    float maximum = base+(count ? queueHeader+playerRow*std::min(count,6) : offer ? 34 : 0);
     p.limit = int(std::min(limit,maximum));
     int preferred = draggedHeight ? draggedHeight : options.playerHeight;
     float h = float(std::min(preferred,p.limit));
@@ -337,6 +338,7 @@ void Window::layoutPlayer() {
         h = automatic<base ? 56.f : base;
         int rows = int((std::min(automatic,maximum)-base-queueHeader)/playerRow);
         if (rows>0) h += queueHeader+rows*playerRow;
+        else if (offer && automatic>=maximum) h = maximum;
     } else h = std::max(56.f,h);
     if (transition) motion.targetHeight = h;
     if (motion.start && h==motion.targetHeight && motion.oldHeight>=56 && !compact)
@@ -385,8 +387,9 @@ void Window::layoutPlayer() {
         button(mediaVolume,32,101,w-74,std::min(h-101,22.f),L"Volume · Glisser ou utiliser la molette");
     }
 
-    p.listY = base+queueHeader;
+    if (offer && h>=base+32) button(mediaPlaylist,6,base,w-12,28,L"Afficher la file du site");
     if (!count) return;
+    p.listY = base+queueHeader;
     p.header = reveal(base+15,p.listY);
     if (p.header>.5f)
         button(mediaOpen,6,base,w-12,queueHeader,media.playlist+L"\nAfficher la playlist",0);
@@ -453,6 +456,12 @@ void Window::mediaAction(Target target) {
     auto& media = t.media;
     switch (target.action) {
     case mediaOpen: return select(player);
+    case mediaPlaylist:
+        if (media.openQueue && !media.queueUntil && SUCCEEDED(t.web->PostWebMessageAsString(L"brume:media:openqueue"))) {
+            media.queueUntil = GetTickCount64()+3500;
+            mediaChanged(t,true);
+        }
+        return;
     case mediaPreview:
         if (companion>=0 && target.row==int(tabs[companion]->view)) select(companion);
         return;
@@ -2186,8 +2195,9 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
                 if (!step) step = (delta>0)-(delta<0);
                 if (!playerLayout.rows || media.queueUntil) return 0;
                 int top = std::clamp(media.queueTop-step,0,playerLayout.maxTop);
-                if (step<0 && top+4>=playerLayout.maxTop && !media.moreUntil && media.music && t.web) {
-                    auto command = L"brume:media:more:"+std::to_wstring(media.queueVersion);
+                bool earlier = step>0 && top==0 && media.queueTop==0;
+                if (((step<0 && top+4>=playerLayout.maxTop) || earlier) && !media.moreUntil && media.music && t.web) {
+                    auto command = (earlier ? L"brume:media:earlier:" : L"brume:media:more:")+std::to_wstring(media.queueVersion);
                     if (SUCCEEDED(t.web->PostWebMessageAsString(command.c_str()))) {
                         media.moreUntil = GetTickCount64()+3200;
                         mediaChanged(t,false);

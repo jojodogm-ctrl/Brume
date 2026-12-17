@@ -1016,8 +1016,8 @@ public:
             check(!has({mediaVolume,id}),"Remove hidden volume targets");
         }
         moveTo(97);
-        pump(680);
-        check(loadPreferences(profileDirectory()/"preferences.dat").playerHeight==saved,
+        SendMessage(window,WM_TIMER,saveTimer,0);
+        check(GetCapture()==window && loadPreferences(profileDirectory()/"preferences.dat").playerHeight==saved,
               "Do not persist intermediate player heights with pending volume changes");
         ReleaseCapture();
         check(std::abs(loadPreferences(profileDirectory()/"preferences.dat").playerHeight-97)<=1,
@@ -1316,6 +1316,86 @@ public:
         click({Action::mediaMute,int(current().view)});
         check(options.mediaVolume==0,"Persist an explicit mute");
         std::puts("Volume smoothing and persistence passed");
+    }
+
+    void checkServicePlaylists(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        int page = 93;
+        for (auto host : {L"open.spotify.com",L"www.deezer.com"}) {
+            visit(site.url(page));
+            wait(page++);
+            auto& tab = current();
+            int id = int(tab.view);
+            auto script = std::wstring(L"(() => {const location=new URL('https://")+host+LR"JS(/playlist/example');
+                const isSpotify = location.hostname==='open.spotify.com';
+                const navigator = {mediaSession:{metadata:{title:'Track 0',artist:'Test'},
+                    playbackState:'playing',setActionHandler(){},setPositionState(){}}};
+                const session = navigator.mediaSession;
+                const bar = document.body.appendChild(document.createElement('div'));
+                bar.dataset.testid = isSpotify ? 'now-playing-widget' : 'player';
+                bar.innerHTML='<a href="/playlist/example">Balade 🌙</a><a href="/track/0">Track 0</a>';
+                const toggle = bar.appendChild(document.createElement('button'));
+                toggle.dataset.testid = isSpotify ? 'control-button-queue' : 'queue_button';
+                toggle.setAttribute('aria-pressed','false');
+                toggle.onclick = () => {
+                    toggle.setAttribute('aria-pressed','true');
+                    const list = document.body.appendChild(document.createElement('div'));
+                    list.dataset.testid = isSpotify ? 'queue-panel' : 'player-queue';
+                    let start = 0;
+                    const render = () => {
+                        list.replaceChildren();
+                        for (let i=start;i<start+54;i++) {
+                            const row = list.appendChild(document.createElement('div'));
+                            row.dataset.testid = isSpotify ? 'tracklist-row' : 'track-list-item';
+                            row.setAttribute('aria-rowindex',i+1);
+                            const title = 'Track '+(i===106 ? 4 : i);
+                            row.innerHTML='<a href="/track/'+i+'">'+title+'</a><a href="/artist/test">Test</a>';
+                            const play = row.appendChild(document.createElement('button'));
+                            play.dataset.testid = isSpotify ? 'play-button' : 'play_button';
+                            play.onclick = () => {
+                                bar.children[1].href='/track/'+i;
+                                session.metadata={title,artist:'Test'};
+                                window.selectedTrack=i;
+                            };
+                        }
+                    };
+                    list.onscroll=()=>{start=start===0 ? 54 : 0;render();};
+                    render();
+                };
+            )JS"+mediaScript()+LR"JS(
+                session.setActionHandler('seekto',e=>window.seekResult=e.seekTime);
+                session.setPositionState({duration:180,position:30});
+            })())JS";
+            scriptResult(tab.web.Get(),script.c_str());
+            tab.web->PostWebMessageAsString(L"brume:media:audible");
+            check(pump(3500,[&]{return has({mediaPlaylist,id}) && has({mediaSeek,id});}),
+                  "Offer the service queue without opening the site panel automatically");
+            click({mediaSeek,id});
+            check(pump(2400,[&]{return pageValue(L"Math.abs(seekResult-90)<2")==L"true";}),"Seek in a music session");
+            click({mediaPlaylist,id});
+            auto& m = tab.media;
+            check(pump(4000,[&]{return m.queue.size()==54 && m.queueTop==1 && has({mediaQueue,id,1});}) &&
+                  m.playlist==L"Balade 🌙","Read playlist title, emoji and upcoming rows");
+            pump(400);
+            auto wheel = [&](int steps) {
+                auto at = center({mediaQueue,id,m.queueTop});
+                POINT point{LOWORD(at),HIWORD(at)};
+                ClientToScreen(window,&point);
+                SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,steps*WHEEL_DELTA),MAKELPARAM(point.x,point.y));
+            };
+            wheel(-120);
+            check(pump(4500,[&]{return m.queue.size()==108 && m.queueTop==48;}),"Join virtual playlist pages");
+            wheel(-120);
+            click({mediaQueue,id,106});
+            check(pump(3800,[&]{return m.playingIndex==106 && has({mediaQueue,id,107});}),
+                  "Select the correct duplicate title near the end");
+            wheel(120);
+            click({mediaQueue,id,4});
+            check(pump(4200,[&]{return m.playingIndex==4 && m.queueTop==5;}) &&
+                  pageValue(L"selectedTrack")==L"4","Scroll back and play a previously unloaded row");
+        }
+        std::puts("Spotify and Deezer playlist paging, duplicate songs and backward playback passed");
     }
 
     void checkMusic(TestSite& site) {
@@ -3256,6 +3336,13 @@ int run() {
         Harness app(music);
         check(app.create(),"Create music window");
         app.checkMusic(site);
+    }
+    {
+        auto services = folder/"services";
+        check(std::filesystem::create_directory(services),"Music services profile");
+        Harness app(services);
+        check(app.create(),"Create music services window");
+        app.checkServicePlaylists(site);
     }
     {
         auto launch = folder / "launch";

@@ -88,7 +88,7 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     }
     if (data==L"media:blocked") return notify(L"Reprends la lecture depuis la page");
     if (data==L"media:end") {
-        if (media.music && media.visible()) {
+        if (media.music && media.visible() && (!media.queue.empty() || media.queueUntil)) {
             if (!media.queueUntil) media.queueUntil = now+3500;
             media.interrupted = true;
             return mediaChanged(tab,true);
@@ -134,10 +134,12 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     else media.pendingUntil = 0;
     auto tracks = yyjson_obj_get(state,"queue");
     int version = number(state,"queueVersion",INT_MAX);
-    bool queueChanged = media.interrupted;
+    bool openQueue = yyjson_is_true(yyjson_obj_get(state,"openQueue"));
+    bool queueChanged = media.interrupted || media.openQueue!=openQueue;
+    media.openQueue = openQueue;
     if (yyjson_is_true(yyjson_obj_get(state,"music")) && !media.music) {
         media.music = true;
-        media.queueUntil = now+3500;
+        if (!openQueue) media.queueUntil = now+3500;
         queueChanged = true;
     }
     bool resuming = media.interrupted || (media.queue.empty() && yyjson_arr_size(tracks));
@@ -158,8 +160,13 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
         } else {
             int current = number(state,"playingIndex",int(incoming.size())-1);
             auto playlist = label(state,"playlist");
-            if (current!=media.playingIndex || media.playlist!=playlist || media.queue.empty())
-                media.queueTop = current+1;
+            if (current!=media.playingIndex) media.headerUntil = 0;
+            if (current!=media.playingIndex || media.playlist!=playlist || media.queue.empty()) {
+                bool prepended = current>media.playingIndex && media.playingIndex>=0 &&
+                    media.playlist==playlist && incoming.size()>media.queue.size() &&
+                    media.queue[media.playingIndex]==incoming[current];
+                media.queueTop = prepended ? media.queueTop+current-media.playingIndex : current+1;
+            }
             media.playingIndex = current;
             media.playlist = std::move(playlist);
             media.queue = std::move(incoming);

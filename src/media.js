@@ -6,8 +6,10 @@
     const music = location.hostname === 'music.youtube.com';
     const videoSite = youtube && !music;
     const spotify = location.hostname === 'open.spotify.com';
-    const musicSite = music || spotify ||
-        /(^|\.)(deezer\.com|soundcloud\.com|bandcamp\.com|tidal\.com|qobuz\.com|music\.apple\.com)$/.test(location.hostname) ||
+    const deezer = /(^|\.)deezer\.com$/.test(location.hostname);
+    const queueSite = music || spotify || deezer;
+    const musicSite = queueSite ||
+        /(^|\.)(soundcloud\.com|bandcamp\.com|tidal\.com|qobuz\.com|music\.apple\.com)$/.test(location.hostname) ||
         /^music\.amazon\.(com|ca|fr|de|es|it|co\.uk|co\.jp|com\.au|com\.br|in)$/.test(location.hostname);
     const actions = new Map();
     let player, nativeAudio = false, watching = false, timer, last = '';
@@ -15,7 +17,7 @@
     let cover, artworkKey = '', requested = '', hasArtwork = false;
     let revision = 0, pendingLevel, levelUntil = 0;
     let tracks = [], queueVersion = 0, sentQueue = -1, songId = '', songCover, queueReady = false;
-    let playingIndex = -1, playlist = '';
+    let playingIndex = -1, playlist = '', lastList;
     let position, timeline = 0, trackKey = '';
 
     if (session) {
@@ -40,6 +42,10 @@
         let selector;
         if (spotify) selector = '[data-testid="control-button-' +
             (toggle ? 'playpause' : next ? 'skip-forward' : 'skip-back') + '"]';
+        else if (deezer) selector = ':is(.player-bottom, [data-testid="player"], [data-testid="player-controls"]) ' +
+            (toggle ? ':is([data-testid="play_button"], [data-testid="pause_button"])' :
+             next ? ':is([data-testid="next_track_button"], [data-testid="next_button"])' :
+             ':is([data-testid="previous_track_button"], [data-testid="previous_button"])');
         else if (music) selector = 'ytmusic-player-bar ' +
             (toggle ? '#play-pause-button' : next ? '.next-button' : '.previous-button');
         else if (youtube) selector = '#movie_player ' +
@@ -49,7 +55,8 @@
     }
 
     function volumeControl() {
-        return spotify && document.querySelector('[data-testid="volume-bar"] input[type="range"]');
+        if (spotify || deezer) return document.querySelector('[data-testid="volume-bar"] input[type="range"], ' +
+            '[data-testid="volume"] input[type="range"], .player-volume input[type="range"]');
     }
 
     function youtubePlayer() {
@@ -90,6 +97,7 @@
     }
 
     function songText(text) {
+        if (typeof text === 'string') return text;
         return text?.simpleText || text?.runs?.map(run => run.text).join('') || '';
     }
 
@@ -106,7 +114,110 @@
         tracks = next;
     }
 
+    function queueToggle() {
+        if (!spotify && !deezer) return null;
+        const node = document.querySelector(spotify ?
+            '[data-testid="control-button-queue"], [data-testid="queue-button"], button[aria-controls="queue"]' :
+            '[data-testid="queue_button"], [data-testid="queue-button"], .player-options .queue');
+        return node?.matches(':disabled, [aria-pressed="true"], [aria-expanded="true"]') ? null : node;
+    }
+
+    function trackId(node) {
+        const path = node?.querySelector('a[href*="/track/"]')?.getAttribute('href');
+        return path?.match(/\/track\/([^/?#]+)/)?.[1] || node?.getAttribute('data-track-id') || '';
+    }
+
+    function serviceQueue() {
+        const bar = document.querySelector('[data-testid="now-playing-widget"], [data-testid="now-playing-bar"], ' +
+            '[data-testid="player"], .player-bottom, .player-track');
+        const id = trackId(bar);
+        const explicit = document.querySelector('[data-testid="queue-panel"], [data-testid="queue-list"], ' +
+            '[data-testid="player-queue"], .queue-list, .player-queue, #queue, [data-testid="queue"]:not(button), ' +
+            ':is(section, aside, [role="region"]):is([aria-label="Queue"], [aria-label^="File d"])');
+        const list = explicit || document.querySelector('[data-testid="playlist-tracklist"], ' +
+            '[data-testid="tracklist"], [data-testid="track-list"], [role="grid"], .datagrid');
+        const provider = spotify ? 'Spotify' : 'Deezer';
+        const text = (node,selector) => node?.querySelector(selector)?.textContent.trim() || '';
+        const name = text(bar,'a[href*="/playlist/"]') ||
+            text(list,'[data-testid="playlist-title"], a[href*="/playlist/"], .playlist-title') ||
+            (!explicit && text(document,'main h1, [data-testid="entityTitle"] h1, h1')) || provider;
+        let next = [];
+        let active = -1;
+        const rowSelector = '[data-testid="tracklist-row"], [data-testid="track-list-item"], ' +
+            '[data-testid="queue-item"], [data-testid="track"], [data-testid="listRow"], [data-encore-id="listRow"], ' +
+            '[role="row"], .datagrid-row';
+        for (const row of list?.querySelectorAll(rowSelector) || []) {
+            if (row.getAttribute('aria-disabled')==='true' || row.querySelector(rowSelector)) continue;
+            const title = text(row,'a[href*="/track/"], [data-testid="track-title"], [data-testid="item-title"], ' +
+                '[data-testid="track_title"], [data-encore-id="listRowTitle"], .track-title, .song-title');
+            if (!title) continue;
+            const artist = text(row,'a[href*="/artist/"], [data-testid="artist-name"], [data-testid="track-artist"], .artist-name');
+            if (row.matches('[aria-current="true"], [data-playing="true"], .is-playing, .is-current') ||
+                row.querySelector('[data-testid="equaliser"], [data-testid="equalizer"], [data-testid="pause-button"]'))
+                active = next.length;
+            const ordinal = row.closest('[aria-rowindex], [aria-posinset], [data-index]');
+            const index = ordinal?.getAttribute('aria-rowindex') ?? ordinal?.getAttribute('aria-posinset') ??
+                ordinal?.getAttribute('data-index');
+            next.push({index:index==null ? -1 : Number(index),id:trackId(row),row,
+                title:title.slice(0,100),artist:artist.slice(0,60)});
+        }
+        const numbered = next.length && next.every((track,i)=>Number.isInteger(track.index) &&
+            track.index>=0 && (!i || track.index>next[i-1].index));
+        if (numbered) {
+            const selected = next[active];
+            if (list===lastList && name===playlist && tracks.length && tracks[0].index>=0) {
+                const earlier = tracks.filter(t=>t.index<next[0].index);
+                const later = tracks.filter(t=>t.index>next.at(-1).index);
+                const retain = t=>t.row ? {...t,row:null} : t;
+                next = [...earlier.map(retain), ...next, ...later.map(retain)];
+                active = next.indexOf(selected);
+            }
+        } else {
+            next.forEach((track,i)=>track.index=i);
+        }
+        lastList = numbered ? list : null;
+        if (active<0 && id) active = next.findIndex(track=>track.id===id);
+        if (active<0 && !id && session?.metadata) active = next.findIndex(track=>
+            track.title===session.metadata.title && (!track.artist || session.metadata.artist?.includes(track.artist)));
+        if (!explicit && active<0) next.length = 0;
+        songCover = bar?.querySelector('img')?.src || next[active]?.row?.querySelector('img')?.src;
+        syncQueue(next,active,id || next[active]?.id || '',name.slice(0,160),true);
+        return list;
+    }
+
+    function listScroller(list) {
+        for (let node=tracks.find(t=>t.row)?.row.parentElement || list; node; node=node.parentElement) {
+            if (node.scrollHeight>node.clientHeight && /auto|scroll/.test(getComputedStyle(node).overflowY)) return node;
+        }
+        return list;
+    }
+
+    function playServiceTrack(list, track, retry=true) {
+        if (!track.row?.isConnected) {
+            const visible = tracks.find(t=>t.row?.isConnected);
+            if (!retry || !visible) return;
+            const scroll = listScroller(list);
+            const height = visible.row.getBoundingClientRect().height;
+            scroll.scrollTop += height*(track.index-visible.index);
+            scroll.dispatchEvent(new Event('scroll'));
+            setTimeout(()=>{
+                if (!watching || readQueue()!==list) return;
+                const current = tracks.find(t=>t.index===track.index);
+                if (current && current.id===track.id && current.title===track.title && current.artist===track.artist)
+                    playServiceTrack(list,current,false);
+            },320);
+            return;
+        }
+        const play = track.row.querySelector('[data-testid="play-button"], [data-testid="play_button"], ' +
+            'button[data-testid="play"], button[aria-label^="Play "], button[aria-label^="Lire "], ' +
+            'button[aria-label^="\u00c9couter "], .play-button');
+        if (play) play.click();
+        else track.row.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,view:window}));
+        setTimeout(refresh,220);
+    }
+
     function readQueue() {
+        if (!music) return serviceQueue();
         const queue = document.querySelector('ytmusic-player-queue#queue') ||
             document.querySelector('ytmusic-player-queue');
         const id = new URL(location.href).searchParams.get('v');
@@ -155,9 +266,16 @@
         return queue;
     }
 
-    function extendQueue(version) {
+    function extendQueue(version, earlier) {
         const queue = readQueue();
         if (!queue || version !== queueVersion || !queueReady) return refresh();
+        if (!music) {
+            const scroll = listScroller(queue);
+            scroll.scrollTop += (earlier ? -1 : 1)*Math.max(1,scroll.clientHeight*.85);
+            scroll.dispatchEvent(new Event('scroll'));
+            setTimeout(refresh,220);
+            return;
+        }
         const end = queue.querySelector('ytmusic-continuation-item-renderer, #continuations') ||
             queue.querySelector('ytmusic-player-queue-item:last-of-type');
         const contents = queue.querySelector('#contents');
@@ -166,7 +284,7 @@
             if (node.scrollHeight>node.clientHeight) containers.add(node);
         for (const node of containers) {
             if (!node) continue;
-            node.scrollTop = node.scrollHeight;
+            node.scrollTop = earlier ? 0 : node.scrollHeight;
             node.dispatchEvent(new Event('scroll'));
         }
         setTimeout(() => { if (watching && version === queueVersion) refresh(); }, 180);
@@ -176,6 +294,7 @@
         const queue = readQueue();
         const track = tracks[index];
         if (!queue || version !== queueVersion || !track) return refresh();
+        if (!music) return playServiceTrack(queue,track);
         const click = () => {
             const row = track.row || queue.querySelectorAll('ytmusic-player-queue-item')[track.index];
             if (!row?.isConnected || (track.id && row.data?.videoId && track.id !== row.data.videoId)) return;
@@ -335,6 +454,7 @@
             last = requested = artworkKey = '';
             hasArtwork = false;
             cover = null;
+            lastList = null;
             tracks = [];
             sentQueue = -1;
             pendingLevel = undefined;
@@ -349,18 +469,19 @@
         const {current,length,seekable} = playback();
         const level = Math.round(volume * 100);
         if (level === pendingLevel || performance.now() >= levelUntil) pendingLevel = undefined;
-        if (music && watching) readQueue();
+        if (queueSite && (watching || !last)) readQueue();
         const key = [songId,meta?.title || document.title,meta?.artist,player?.currentSrc].join('\n');
         if (key !== trackKey) {
             trackKey = key;
             ++timeline;
         }
-        const queue = music && watching && sentQueue !== queueVersion ?
+        const queue = queueSite && watching && sentQueue !== queueVersion ?
             tracks.map(({title,artist}) => ({title,artist})) : undefined;
         const state = JSON.stringify({
             title: (meta?.title || document.title).slice(0,160),
             artist: (meta?.artist || location.hostname).slice(0,100),
-            paused, volume: pendingLevel ?? level, revision, music, queue, queueVersion, queueReady,
+            paused, volume: pendingLevel ?? level, revision, music:queueSite, queue, queueVersion, queueReady,
+            openQueue:!tracks.length && !!queueToggle(),
             playingIndex, playlist,
             audioOnly:musicSite || player?.localName==='audio',
             previewOnly:!youtube && !musicSite && player?.localName==='video',
@@ -376,7 +497,7 @@
         last = state;
         updateArtwork(meta);
         if (pendingLevel !== undefined) timer = setTimeout(refresh, 100);
-        else if (!paused || remote || (music && watching)) timer = setTimeout(refresh, 1000);
+        else if (!paused || remote || (queueSite && watching)) timer = setTimeout(refresh, 1000);
     }
 
     bridge.addEventListener('message', event => {
@@ -390,7 +511,10 @@
             }
             sentQueue = -1;
             if (watching) refresh();
-            else tracks = [];
+            else {
+                lastList = null;
+                tracks = [];
+            }
             return;
         }
         if (command === 'audible' || command === 'silent') {
@@ -399,12 +523,15 @@
             refresh();
             return;
         }
-        if (command.startsWith('more:') && music && watching) {
-            return extendQueue(Number(command.slice(5)));
+        if (command==='openqueue' && watching && !tracks.length) {
+            queueToggle()?.click();
+            return setTimeout(refresh,250);
+        } else if ((command.startsWith('more:') || command.startsWith('earlier:')) && queueSite && watching) {
+            return extendQueue(Number(command.split(':')[1]),command.startsWith('earlier:'));
         } else if (command.startsWith('seek:')) {
             const [,version,value] = command.split(':').map(Number);
             return seek(version,value);
-        } else if (command.startsWith('queue:') && music && watching) {
+        } else if (command.startsWith('queue:') && queueSite && watching) {
             const [,version,index] = command.split(':').map(Number);
             playQueued(version, index);
         } else if (command.startsWith('fade:')) {

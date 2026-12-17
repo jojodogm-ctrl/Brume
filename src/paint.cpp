@@ -818,6 +818,10 @@ void Window::paintPlayer(Graphics& g) {
             }
         }
     }
+    if (auto* open = control({mediaPlaylist,int(t.view)})) {
+        box(g,open->box,7,over(mediaPlaylist) ? highlight : Color(0x10ffffff));
+        text(g,L"Afficher la playlist",open->box,11.5f,light,bold,StringAlignmentCenter);
+    }
     float start = r.Y+p.listY;
     if (p.header>0) {
         float height = std::min(queueHeader,r.GetBottom()-start+queueHeader);

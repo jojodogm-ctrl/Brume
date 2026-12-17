@@ -47,7 +47,7 @@ struct MediaSession {
     int progress = -1, volume = -1, restoreVolume = 75;
     int rampLevel = 0, rampSteps = 0;
     bool previous = false, next = false, dismissed = false, watching = false, volumeReady = false;
-    bool music = false, audioOnly = false, previewOnly = false, interrupted = false;
+    bool music = false, audioOnly = false, previewOnly = false, interrupted = false, openQueue = false;
     bool loadingTrack() const { return interrupted || artworkUntil || headerUntil; }
     bool waiting() const { return loadingTrack() || queueUntil || moreUntil; }
     bool visible() const { return order && !dismissed; }
