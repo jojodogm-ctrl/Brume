@@ -76,3 +76,4 @@ foreach ($dir in @($app,$portable)) {
     if (Compare-Object $before $after) { throw 'Downgrade modified installed files' }
 }
 Write-Output 'Fresh install, selective update, repair, portable update and downgrade protection passed'
+exit 0
