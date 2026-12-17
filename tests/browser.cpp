@@ -1276,7 +1276,7 @@ public:
                     if (i===1) row.setAttribute('selected','');
                     row.querySelector('button').onclick = () => {
                         queue.querySelector('[selected]').removeAttribute('selected');
-                        row.setAttribute('selected','');
+                        window.finishSongChange = () => row.setAttribute('selected','');
                         session.metadata.title=title;
                         session.playbackState='playing';
                     };
@@ -1297,8 +1297,13 @@ public:
                 queue.dispatch = ({type,payload}) => {
                     if (type !== 'SET_INDEX') return;
                     for (const item of list) item.playlistPanelVideoRenderer.selected=false;
-                    list[payload].playlistPanelVideoRenderer.selected=true;
-                    session.metadata.title='Song '+payload;
+                    window.finishSongChange = () => {
+                        list[payload].playlistPanelVideoRenderer.selected=true;
+                        session.metadata={title:'Song '+payload,artist:'North Coast'};
+                        session.playbackState='playing';
+                    };
+                    if (payload===177) window.finishSongChange();
+                    else session.metadata=null;
                 };
             };
         )JS"+mediaScript()+L"})()";
@@ -1324,7 +1329,20 @@ public:
         check(pump(4000,[&]{return !music.media.queue.empty() && music.media.queue.front().title==L"Waterline";}) &&
               music.media.title==L"Afterglow" && music.media.preview==firstCover,
               "Ignore clicks on a removed queue item and keep the current album cover");
+        auto originalGrip = center({mediaGrip,id});
         click({mediaQueue,id,0});
+        check(pump(4000,[&]{return music.media.title==L"Waterline";}),"Start changing the queued track");
+        auto checkLoading = [&](LPARAM expected) {
+            pump(400,[&]{
+                check(has({mediaGrip,id}) && center({mediaGrip,id})==expected,
+                      "Keep player height while the music queue reloads");
+                check(!has({mediaQueue,id,0}),"Disable outgoing tracks during a queue change");
+                return false;
+            });
+        };
+        checkLoading(originalGrip);
+        scriptResult(music.web.Get(),L"finishSongChange()");
+        music.web->PostWebMessageAsString(L"brume:media:watch");
         check(pump(4000,[&]{return music.media.title==L"Waterline" && music.media.queue.size()==6 && cover(false);}) &&
               current().page.url==site.url(90),"Play a queued track without switching tabs");
         scriptResult(music.web.Get(),L"useLongQueue()");
@@ -1372,6 +1390,15 @@ public:
         check(has({mediaQueue,id,22}) && center({mediaGrip,id})==expanded,
               "Reveal the last track with a partially visible row");
         wheel(220);
+        auto version = music.media.queueVersion;
+        click({mediaQueue,id,0});
+        check(pump(3000,[&]{return music.media.interrupted;}),"Simulate a gap in playback metadata");
+        checkLoading(expanded);
+        scriptResult(music.web.Get(),L"finishSongChange()");
+        music.web->PostWebMessageAsString(L"brume:media:watch");
+        check(pump(4000,[&]{return music.media.queueVersion>version && has({mediaQueue,id,0});}) &&
+              music.media.title==L"Song 178" && center({mediaGrip,id})==expanded,
+              "Recover the queue at the same manual height with a crowded sidebar");
         drag(-220);
         check(!has({mediaQueue,id,0}) && has({mediaToggle,id}),"Drag to minimize the player");
         SendMessage(window,WM_LBUTTONDBLCLK,MK_LBUTTON,center({mediaGrip,id}));

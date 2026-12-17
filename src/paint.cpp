@@ -39,6 +39,19 @@ void box(Graphics& g, RectF b, float radius, Color fill, Color outline = Color(0
     }
 }
 
+struct Skeleton {
+    float phase = 0, opacity = 1;
+    Skeleton(bool animate, float alpha = 1) : opacity(alpha) {
+        if (animate) phase = float(GetTickCount64()%1600)*.003927f;
+    }
+
+    void bar(Graphics& g, RectF r, float weight = 1, float radius = 4) const {
+        if (opacity<=0 || r.Width<=0 || r.Height<=0) return;
+        float pulse = phase ? std::sin(phase-r.Y*.012f-r.X*.005f) : 0;
+        box(g,r,radius,Color(BYTE((29+9*pulse)*weight*opacity),224,241,239));
+    }
+};
+
 struct LabelRenderer {
     struct Style {
         std::wstring family;
@@ -652,12 +665,12 @@ void Window::drawPlayer(Graphics& g) {
 
     bool grip = over(mediaGrip) || pressed.action==mediaGrip;
     box(g,{center-15,r.Y+5,30,3},1.5f,grip ? light : Color(0x50ffffff));
-    bool music = m.preview ? m.preview->GetWidth()==m.preview->GetHeight() :
-        !m.queue.empty() || hostName(t.page.url)==L"music.youtube.com";
+    bool music = m.music || (m.preview && m.preview->GetWidth()==m.preview->GetHeight());
     float thumb = std::lerp(33.f,music ? 38.f : 57.f,p.expand);
     RectF preview{r.X+9,r.Y+16-2*p.expand,thumb,33+5*p.expand};
     box(g,preview,7,Color(0xff202123));
-    if (m.preview) {
+    if (m.artworkUntil || m.interrupted) Skeleton(animations).bar(g,preview,1,7);
+    else if (m.preview) {
         GraphicsPath clip;
         rounded(clip,preview,7);
         auto state = g.Save();
@@ -680,12 +693,17 @@ void Window::drawPlayer(Graphics& g) {
         return Color(BYTE(ink.GetAlpha()*amount),ink.GetRed(),ink.GetGreen(),ink.GetBlue());
     };
     float left = preview.GetRight()+9;
-    if (p.title>0)
+    if (m.interrupted) {
+        float span = r.GetRight()-left-31;
+        Skeleton(animations,p.title).bar(g,{left,r.Y+19,span*.92f,9});
+        Skeleton(animations,p.artist).bar(g,{left,r.Y+39,span*.62f,7},.7f);
+    } else if (p.title>0) {
         text(g,m.title.empty() ? t.page.title : m.title,{left,r.Y+14,r.GetRight()-left-27,19},12.5f,
              fade(over(mediaOpen) ? mint : light,p.title),bold);
-    if (p.artist>0)
-        text(g,m.artist.empty() ? hostName(t.page.url) : m.artist,{left,r.Y+33,r.GetRight()-left-10,18},
-             11.4f,fade(faint,p.artist));
+        if (p.artist>0)
+            text(g,m.artist.empty() ? hostName(t.page.url) : m.artist,{left,r.Y+33,r.GetRight()-left-10,18},
+                 11.4f,fade(faint,p.artist));
+    }
     if (p.progress>0) {
         float span = r.Width-24;
         box(g,{r.X+12,y-23,span,2},1,fade(edge,p.progress));
@@ -715,6 +733,18 @@ void Window::drawPlayer(Graphics& g) {
     }
     if (p.rows>0) {
         g.SetClip(RectF{r.X,start,r.Width,r.GetBottom()-start},CombineModeIntersect);
+        if (m.queueUntil) {
+            Skeleton skeleton(animations);
+            constexpr float lengths[]{.74f,.91f,.64f,.82f,.7f,.86f};
+            for (int i=0;i<p.rows;++i) {
+                float top = start+i*playerRow, span = r.Width-51;
+                skeleton.bar(g,{r.X+15,top+11,8,8},.6f);
+                skeleton.bar(g,{r.X+33,top+4,span*lengths[i%6],9});
+                skeleton.bar(g,{r.X+33,top+20,span*lengths[(i+2)%6]*.63f,6},.65f);
+            }
+            g.Restore(state);
+            return;
+        }
         int count = int(m.queue.size());
         float span = p.rows*playerRow-12;
         if (count>p.rows && span>0) {

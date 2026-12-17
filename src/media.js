@@ -14,7 +14,7 @@
     let audibleSince = 0, remote = false;
     let cover, artworkKey = '', requested = '', hasArtwork = false;
     let revision = 0, pendingLevel, levelUntil = 0;
-    let tracks = [], queueVersion = 0, sentQueue = -1, songId = '', songCover;
+    let tracks = [], queueVersion = 0, sentQueue = -1, songId = '', songCover, queueReady = false;
 
     if (session) {
         const register = session.setActionHandler.bind(session);
@@ -118,10 +118,11 @@
             }
         }
         const key = selected?.videoId || id || '';
-        if (key !== songId || next.length !== tracks.length || next.some((item,i) => {
+        if (queueReady !== (current >= 0) || key !== songId || next.length !== tracks.length || next.some((item,i) => {
             const old = tracks[i];
             return item.index !== old.index || item.id !== old.id || item.title !== old.title || item.artist !== old.artist;
         })) ++queueVersion;
+        queueReady = current >= 0;
         songId = key;
         songCover = selected?.thumbnail?.thumbnails?.at(-1)?.url;
         tracks = next;
@@ -131,7 +132,7 @@
     function playQueued(version, index) {
         const queue = readQueue();
         const track = tracks[index];
-        if (!queue || version !== queueVersion || !track) return;
+        if (!queue || version !== queueVersion || !track) return refresh();
         const click = () => {
             const row = track.row || queue.querySelectorAll('ytmusic-player-queue-item')[track.index];
             if (!row?.isConnected || (track.id && row.data?.videoId && track.id !== row.data.videoId)) return;
@@ -183,9 +184,8 @@
         const key = videoSite && video ? video :
             [songId,meta?.title || document.title,meta?.artist,meta?.album].join('\n');
         if (key !== artworkKey) {
-            if (hasArtwork) bridge.postMessage('artwork:clear');
             artworkKey = key;
-            requested = '';
+            requested = null;
             hasArtwork = false;
             cover = null;
         }
@@ -204,7 +204,7 @@
         requested = sources;
         const load = () => {
             cover = null;
-            if (!candidates.length) return;
+            if (!candidates.length) return bridge.postMessage('artwork:clear');
             const image = new Image();
             cover = image;
             image.crossOrigin = 'anonymous';
@@ -218,6 +218,7 @@
             image.onerror = () => { if (image === cover && watching) load(); };
             image.src = candidates.shift();
         };
+        if (candidates.length) bridge.postMessage('artwork:loading');
         load();
     }
 
@@ -259,6 +260,7 @@
             hasArtwork = false;
             cover = null;
             tracks = [];
+            sentQueue = -1;
             pendingLevel = undefined;
             if (nativeAudio && !videoSite && (musicSite || !sustained || controls || document.querySelector('audio')))
                 timer = setTimeout(refresh, 1000);
@@ -277,7 +279,7 @@
         const state = JSON.stringify({
             title: (meta?.title || document.title).slice(0,160),
             artist: (meta?.artist || location.hostname).slice(0,100),
-            paused, volume: pendingLevel ?? level, revision, queue, queueVersion,
+            paused, volume: pendingLevel ?? level, revision, music, queue, queueVersion, queueReady,
             previous: !!button('previoustrack') || actions.has('previoustrack'),
             next: !!button('nexttrack') || actions.has('nexttrack'),
             progress: length > 0 && isFinite(length) ? Math.round(1000 * current / length) : -1

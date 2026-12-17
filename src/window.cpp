@@ -13,7 +13,7 @@ using enum Action;
 
 namespace {
 constexpr UINT commandMessage = WM_APP + 2;
-constexpr UINT volumeTimer = 15, gripTimer = 17;
+constexpr UINT volumeTimer = 15, gripTimer = 17, mediaWaitTimer = 18;
 constexpr UINT housekeeping = 2, dismiss = 3, hoverTimer = 5, slideTimer = 9, landingTimer = 10, dragTimer = 11, rowsTimer = 12;
 constexpr COLORREF fieldColor = RGB(48, 48, 48);
 
@@ -173,12 +173,42 @@ void Window::resetFont(float factor) {
 
 void Window::mediaChanged(Tab& tab, bool refresh) {
     auto& media = tab.media;
+    if (!mediaWaiting && (media.queueUntil || media.artworkUntil))
+        mediaWaiting = SetTimer(window,mediaWaitTimer,150,nullptr)!=0;
     if (!media.volumeReady && media.volume>=0) {
         media.volumeReady = true;
         if (media.volume>0 && options.mediaVolume>=0) setVolume(tab,options.mediaVolume,true);
     }
     if (refresh) redraw();
     else if (tab.media.watching) invalidate(mediaPanel);
+}
+
+void Window::expireMedia() {
+    auto now = GetTickCount64();
+    bool waiting = false, changed = false;
+    for (auto& t : tabs) {
+        auto& m = t->media;
+        if (m.queueUntil && now>=m.queueUntil) {
+            if (m.interrupted) {
+                m = {};
+                scheduleEco(*t);
+            } else {
+                m.queue.clear();
+                m.queueTop = 0;
+                m.queueUntil = 0;
+                if (m.watching && t->web) t->web->PostWebMessageAsString(L"brume:media:watch");
+            }
+            changed = true;
+        }
+        if (m.artworkUntil && now>=m.artworkUntil) {
+            m.artworkUntil = 0;
+            changed = true;
+        }
+        waiting |= m.queueUntil || m.artworkUntil;
+    }
+    mediaWaiting = waiting;
+    if (!waiting) KillTimer(window,mediaWaitTimer);
+    if (changed) redraw();
 }
 
 void Window::layoutPlayer() {
@@ -200,7 +230,7 @@ void Window::layoutPlayer() {
     auto& t = *tabs[player];
     auto& media = t.media;
     float base = media.volume<0 ? 104.f : 130.f;
-    int count = int(media.queue.size());
+    int count = media.queueUntil && media.queue.empty() ? 6 : int(media.queue.size());
     int pinLines = int(prefs.pins.size()+2)/3;
     int pages = std::max(1,int(tabOrder.size()));
     float room = height-49-pinsY-34-tabHeight-9;
@@ -256,6 +286,7 @@ void Window::layoutPlayer() {
     p.header = reveal(base+15,p.listY);
     if (h<=p.listY) return;
     p.rows = (h-p.listY)/playerRow;
+    if (media.queueUntil) return;
     p.maxTop = std::max(0,count-std::max(1,int(p.rows)));
     media.queueTop = std::clamp(media.queueTop,0,p.maxTop);
     p.scroll = std::min(float(media.queueTop),count-p.rows);
@@ -318,13 +349,21 @@ void Window::mediaAction(Target target) {
     case mediaOpen: return select(player);
     case mediaDismiss: media.dismissed = true; return redraw();
     case mediaToggle: t.web->PostWebMessageAsString(L"brume:media:toggle"); break;
-    case mediaPrevious: t.web->PostWebMessageAsString(L"brume:media:previoustrack"); break;
-    case mediaNext: t.web->PostWebMessageAsString(L"brume:media:nexttrack"); break;
-    case mediaQueue:
-        if (target.row>=0 && target.row<int(media.queue.size()) && control(target))
-            t.web->PostWebMessageAsString((L"brume:media:queue:"+std::to_wstring(media.queueVersion)+
-                                           L":"+std::to_wstring(target.row)).c_str());
+    case mediaPrevious:
+    case mediaNext:
+    case mediaQueue: {
+        std::wstring action = target.action==mediaNext ? L"nexttrack" : L"previoustrack";
+        if (target.action==mediaQueue) {
+            if (!control(target) || media.queueUntil || target.row<0 || target.row>=int(media.queue.size())) return;
+            action = L"queue:"+std::to_wstring(media.queueVersion)+L":"+std::to_wstring(target.row);
+        }
+        if (SUCCEEDED(t.web->PostWebMessageAsString((L"brume:media:"+action).c_str())) &&
+            media.music && !media.queue.empty()) {
+            media.queueUntil = GetTickCount64()+4800;
+            mediaChanged(t,true);
+        }
         break;
+    }
     case mediaMute:
         setVolume(t,media.volume ? 0 : media.restoreVolume);
         break;
@@ -1974,7 +2013,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
                 int delta = GET_WHEEL_DELTA_WPARAM(w);
                 int step = delta/WHEEL_DELTA;
                 if (!step) step = (delta>0)-(delta<0);
-                if (!playerLayout.rows) return 0;
+                if (!playerLayout.rows || media.queueUntil) return 0;
                 int top = std::clamp(media.queueTop-step,0,playerLayout.maxTop);
                 if (top!=media.queueTop) {
                     media.queueTop = top;
@@ -2016,6 +2055,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         if (w==pageTimer) {
             advancePageFade();
+            return 0;
+        }
+        if (w==mediaWaitTimer) {
+            expireMedia();
             return 0;
         }
         if (w==volumeTimer) {

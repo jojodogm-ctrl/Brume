@@ -40,10 +40,12 @@ struct MediaSession {
     std::vector<Track> queue;
     Icon preview;
     ULONGLONG order = 0, pausedAt = 0, pendingUntil = 0;
-    int revision = 0, queueVersion = 0, queueTop = 0;
+    ULONGLONG queueUntil = 0, artworkUntil = 0;
+    int revision = 0, queueVersion = -1, queueTop = 0;
     int progress = -1, volume = -1, restoreVolume = 75;
     int rampLevel = 0, rampSteps = 0;
     bool previous = false, next = false, dismissed = false, watching = false, volumeReady = false;
+    bool music = false, interrupted = false;
     bool visible() const { return order && !dismissed; }
 };
 

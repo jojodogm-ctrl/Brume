@@ -157,6 +157,7 @@ private:
     void pollUpdates();
     std::wstring updateDetail() const;
     Gdiplus::RectF mediaPanel;
+    bool mediaWaiting = false;
     int player = -1;
     static constexpr float playerRow = 35, queueHeader = 25;
     struct PlayerLayout {
@@ -171,6 +172,7 @@ private:
     void layoutPlayer();
     void drawPlayer(Gdiplus::Graphics& g);
     void mediaChanged(Tab& tab, bool refresh) override;
+    void expireMedia();
     void mediaAction(Target target);
     void dragPlayer(int y);
     void setVolume(Tab& tab, int value, bool restore = false);

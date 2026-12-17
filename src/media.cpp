@@ -71,15 +71,27 @@ int Browser::playingTab() const {
 
 void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     auto& media = tab.media;
+    auto now = GetTickCount64();
     if (data.starts_with(L"artwork:")) {
         if (!media.visible()) return;
-        if (data==L"artwork:clear") media.preview.reset();
-        else if (auto picture = artwork(data.substr(8))) media.preview = std::move(picture);
-        else return;
-        return mediaChanged(tab,false);
+        if (data==L"artwork:loading") {
+            media.artworkUntil = now+5000;
+            media.preview.reset();
+        } else {
+            if (data==L"artwork:clear") media.preview.reset();
+            else if (auto picture = artwork(data.substr(8))) media.preview = std::move(picture);
+            else return;
+            media.artworkUntil = 0;
+        }
+        return mediaChanged(tab,true);
     }
     if (data==L"media:blocked") return notify(L"Reprends la lecture depuis la page");
     if (data==L"media:end") {
+        if (media.music && media.visible()) {
+            if (!media.queueUntil) media.queueUntil = now+3500;
+            media.interrupted = true;
+            return mediaChanged(tab,true);
+        }
         media = {};
         scheduleEco(tab);
         return mediaChanged(tab,true);
@@ -115,18 +127,35 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
         volume = media.volume;
     else media.pendingUntil = 0;
     auto tracks = yyjson_obj_get(state,"queue");
-    bool queueChanged = yyjson_is_arr(tracks);
-    if (queueChanged) {
-        media.queue.clear();
+    int version = number(state,"queueVersion",INT_MAX);
+    bool queueChanged = media.interrupted;
+    if (yyjson_is_true(yyjson_obj_get(state,"music")) && !media.music) {
+        media.music = true;
+        media.queueUntil = now+3500;
+        queueChanged = true;
+    }
+    bool resuming = media.interrupted || (media.queue.empty() && yyjson_arr_size(tracks));
+    if (yyjson_is_arr(tracks) && version>=0 &&
+        (version>media.queueVersion || (resuming && version==media.queueVersion))) {
+        std::vector<MediaSession::Track> incoming;
         size_t i,count;
         yyjson_val* item;
         yyjson_arr_foreach(tracks,i,count,item) {
             auto name = label(item,"title");
             if (name.empty()) break;
-            media.queue.push_back({std::move(name),label(item,"artist")});
+            incoming.push_back({std::move(name),label(item,"artist")});
         }
-        media.queueVersion = number(state,"queueVersion",INT_MAX);
+        media.queueVersion = version;
+        if (incoming.empty() && (!media.queue.empty() || !yyjson_is_true(yyjson_obj_get(state,"queueReady")))) {
+            if (!media.queueUntil) media.queueUntil = now+2500;
+        } else {
+            media.queue = std::move(incoming);
+            media.queueUntil = 0;
+        }
+        queueChanged = true;
     }
+    media.interrupted = false;
+    if (media.queueUntil && volume<0) volume = media.volume;
     bool previous = yyjson_is_true(yyjson_obj_get(state,"previous"));
     bool next = yyjson_is_true(yyjson_obj_get(state,"next"));
     bool controls = previous!=media.previous || next!=media.next || (media.volume<0)!=(volume<0);
