@@ -93,6 +93,12 @@ protected:
     Overlay tooltip;
     void showTooltip();
     Action editing = Action::none;
+    struct Suggestions {
+        HWND hwnd = nullptr;
+        std::vector<Page> sources, rows;
+        int hover = -1, selected = -1, pressed = -1;
+        bool completing = false;
+    } suggestions;
     Backdrop backdrop = Backdrop::solid;
     Action panel = Action::none;
     void preview(Source source);
@@ -291,6 +297,14 @@ private:
     void placeContent(bool sliding = false);
     void resetFont(float factor);
     void positionField();
+    void suggest(bool initial);
+    void completeHost();
+    void positionSuggestions();
+    void closeSuggestions();
+    void chooseSuggestion(int index, bool complete);
+    bool suggestionKey(UINT key);
+    void drawSuggestions(Gdiplus::Graphics& g);
+    static LRESULT CALLBACK suggestionProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
     void focusField(Action field);
     void hideField();
     void submit();

@@ -933,6 +933,24 @@ std::wstring downloadStatus(const Download& item) {
 }
 }
 
+void Window::drawSuggestions(Graphics& g) {
+    g.Clear(Color(0xff272829));
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    float w = urlBox.Width, h = urlBox.Height;
+    float detail = w>=320 ? std::min(w*.37f,220.f) : 0;
+    int active = suggestions.hover<0 ? suggestions.selected : suggestions.hover;
+    for (int i=0; i<int(suggestions.rows.size()); ++i) {
+        const auto& page = suggestions.rows[i];
+        float top = 4+i*h, mid = top+h/2;
+        if (i==active) box(g,{4,top,w-8,h},6,highlight);
+        auto hint = page.url.empty() ? pref::choice(pref::engines,options[pref::engine]) : hostName(page.url);
+        if (page.url.empty()) magnifier(g,20,mid,i==active ? mint : muted);
+        else siteIcon(g,page,iconFor(page.url),20,mid,15);
+        text(g,page.title.empty() ? hint : page.title,{36,top,w-50-detail,h},13.2f,light);
+        if (detail) text(g,hint,{w-14-detail,top,detail,h},11.5f,i==active ? mint : faint,body,StringAlignmentFar);
+    }
+}
+
 void Window::drawDownloads(Graphics& g) {
     auto& menu = downloadMenu;
     float w = menu.width, h = float(menu.height());

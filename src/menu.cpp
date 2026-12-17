@@ -380,6 +380,11 @@ UINT Window::showMenu(HMENU list, POINT pt, Target target, const Icon& icon) {
 
 LRESULT CALLBACK Window::editProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
     auto owner = reinterpret_cast<Window*>(data);
+    if (msg==WM_CHAR && w>32 && owner->editing==Action::location && GetKeyState(VK_CONTROL)>=0) {
+        auto result = DefSubclassProc(hwnd,msg,w,l);
+        owner->completeHost();
+        return result;
+    }
     if (msg==WM_CONTEXTMENU && !useSystemPopups()) {
         POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
         if (pt.x==-1 && pt.y==-1) {

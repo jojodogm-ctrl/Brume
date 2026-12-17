@@ -14,11 +14,15 @@ Drag the divider at the right edge of the sidebar to adjust its width. Drag it t
 
 Press Ctrl+L to enter a web address or search. Ctrl+T opens a tab, Ctrl+W closes it, and Ctrl+Shift+T reopens a closed tab. Ctrl+D pins or unpins the current site. A dot under a pinned site means its tab is open. Click a pin again to return to the same tab.
 
+Click the address bar to see up to three suggestions. Brume looks up recent searches, pins, bookmarks and sites locally. Typing can select the rest of a matching domain. Keep typing to replace the selected part. Use the arrow keys and Enter to open a result, Tab to fill the bar or Escape to cancel. Disabling history hides past searches and visits from suggestions.
+
 Use Ctrl+Shift+O for bookmarks, Ctrl+H for history and Ctrl+J for downloads. Drag a completed download to the desktop to copy it. Use **Importer mes données** to review bookmarks, history and open tabs from a supported profile before importing. Sign in to sites separately.
 
 ## Background playback
 
 The mini player appears above the sidebar footer when a page plays media. Click the preview to return to its tab, drag the volume bar or use the mouse wheel, and use the center button to pause or resume. Skip buttons depend on the page's playback controls. The compact sidebar keeps the play button.
+
+Brume saves the last volume set in the mini player, including zero, and applies it to new playback sessions after a restart. Adjustments to an individual site's own controls leave the saved level unchanged.
 
 The newest playing tab takes priority. Paused sessions stay accessible for up to ten minutes. Closing the card leaves playback running. When video frames are unavailable, the player can use cover art or the site icon. Protected content still requires support from the provider and WebView2.
 

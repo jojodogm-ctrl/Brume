@@ -645,6 +645,94 @@ public:
         std::puts("Native maximize, restore, early WebView sizing and immediate repaint passed");
     }
 
+    void checkSuggestions(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        auto press = [&](UINT code) {
+            MSG m{};
+            m.hwnd = edit;
+            m.message = WM_KEYDOWN;
+            m.wParam = code;
+            check(translate(m),"Handle address suggestion key");
+        };
+        auto input = [&] {
+            wchar_t value[256]{};
+            GetWindowText(edit,value,std::size(value));
+            return std::wstring(value);
+        };
+        options[pref::record] = 1;
+        library.remember({address(L"concert tickets",1),L"Results"},false);
+        library.remember({address(L"concert dates"),L"Results"},false);
+        library.remember({site.url(37),L"Local example"},true);
+        click({location});
+        check(suggestions.hwnd && suggestions.rows.size()==3 && suggestions.rows[0].title==L"concert dates" &&
+              suggestions.rows[1].title==L"concert tickets","Show recent searches first");
+        RECT r{};
+        GetWindowRect(suggestions.hwnd,&r);
+        MapWindowPoints(HWND_DESKTOP,window,reinterpret_cast<POINT*>(&r),2);
+        auto expected = pixels(urlBox,scale);
+        check(r.left==expected.left && r.right==expected.right && r.top==expected.bottom+std::lround(4*scale) &&
+              r.bottom-r.top==std::lround((3*urlBox.Height+8)*scale),"Compact popup aligned with the address bar");
+        press(VK_DOWN);
+        press(VK_DOWN);
+        press(VK_TAB);
+        check(input()==L"concert tickets" && editing==location,"Complete a recent search without submitting");
+        SetWindowText(edit,L"");
+        for (auto c : std::wstring_view(L"you")) SendMessage(edit,WM_CHAR,c,1);
+        DWORD start=0,end=0;
+        SendMessage(edit,EM_GETSEL,WPARAM(&start),LPARAM(&end));
+        check(input()==L"youtube.com" && start==3 && end==11 && suggestions.rows.size()==3 &&
+              suggestions.rows[0].url==L"https://www.youtube.com/","Offer a replaceable host suffix");
+        press(VK_DOWN);
+        GetClientRect(suggestions.hwnd,&r);
+        Bitmap view(r.right,r.bottom,PixelFormat32bppRGB);
+        {
+            Graphics g(&view);
+            auto dc = g.GetHDC();
+            SendMessage(suggestions.hwnd,WM_PRINTCLIENT,WPARAM(dc),0);
+            g.ReleaseHDC(dc);
+        }
+        CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+        check(view.Save(L".deps/suggestions.png",&png,nullptr)==Ok,"Suggestions preview");
+        SendMessage(edit,WM_CHAR,'r',1);
+        check(input()==L"your","Typing replaces the suggested suffix");
+        SetWindowText(edit,L"https://unseen.example.org/");
+        check(!suggestions.hwnd,"Hide empty results");
+        SetWindowText(edit,L"local ex");
+        check(suggestions.hwnd && suggestions.rows[0].url==site.url(37),"Resume suggestions after no matches");
+        auto at = MAKELPARAM(std::lround(22*scale),std::lround(18*scale));
+        POINT pt{LOWORD(at),HIWORD(at)};
+        ClientToScreen(suggestions.hwnd,&pt);
+        check(SendMessage(suggestions.hwnd,WM_NCHITTEST,0,MAKELPARAM(pt.x,pt.y))==HTCLIENT,
+              "Accept pointer events on the suggestion popup");
+        SendMessage(suggestions.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,at);
+        SendMessage(suggestions.hwnd,WM_LBUTTONUP,0,at);
+        wait(37);
+        check(editing==none && !suggestions.hwnd,"Navigate by clicking a suggestion");
+        library.remember({site.url(38),L"Another example"},true);
+        key('L');
+        SetWindowText(edit,L"another ex");
+        press(VK_DOWN);
+        press(VK_RETURN);
+        wait(38);
+        check(editing==none && !suggestions.hwnd,"Navigate with the keyboard");
+        options[pref::record] = 0;
+        key('L');
+        SetWindowText(edit,L"concert");
+        check(suggestions.rows.size()==1 && suggestions.rows.front().title==L"concert","Respect disabled history");
+        press(VK_ESCAPE);
+        check(!suggestions.hwnd && editing==none,"Escape dismisses suggestions");
+        options[pref::record] = 1;
+        check(library.erase(false,{}),"Clear search history");
+        key('L');
+        SetWindowText(edit,L"concert");
+        check(suggestions.rows.size()==1,"Cleared history stays cleared");
+        SendMessage(window,WM_ACTIVATEAPP,FALSE,0);
+        check(!suggestions.hwnd,"Dismiss on app switch");
+        ShowWindow(window,SW_HIDE);
+        std::puts("Compact address suggestions, completion, history and navigation passed");
+    }
+
     void checkAddressDismissal() {
         using enum Action;
         auto url = current().page.url;
@@ -655,7 +743,7 @@ public:
             check(editing==location && IsWindowVisible(edit),"Address editor is visible");
         };
         auto dismissed = [&] {
-            check(editing==none && !IsWindowVisible(edit) && GetFocus()!=edit && current().page.url==url,
+            check(editing==none && !suggestions.hwnd && !IsWindowVisible(edit) && GetFocus()!=edit && current().page.url==url,
                   "Dismiss the address selection without navigating");
         };
         UINT command = 0;
@@ -2618,6 +2706,13 @@ int run() {
         check(legacy.addToBar(old),"Restore legacy bookmark to bar");
         legacy.separatePins({old});
         check(!legacy.hiddenFromBar(old.url),"Migrate pins only once");
+    }
+    {
+        auto addressProfile = folder / "address";
+        check(std::filesystem::create_directory(addressProfile),"Address profile");
+        Harness app(addressProfile);
+        check(app.create(),"Create address window");
+        app.checkSuggestions(site);
     }
     {
         auto media = folder / "media";

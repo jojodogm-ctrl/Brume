@@ -47,6 +47,11 @@ void addresses() {
     assert(address(L"C++: std::map") == L"https://duckduckgo.com/?q=C%2B%2B%3A%20std%3A%3Amap");
     assert(address(L"how to use std::span?") == L"https://duckduckgo.com/?q=how%20to%20use%20std%3A%3Aspan%3F");
     assert(address(L"100% + ~") == L"https://duckduckgo.com/?q=100%25%20%2B%20~");
+    for (int engine=0;engine<8;++engine)
+        assert(searchTerms(address(L"caf\u00e9 + th\u00e9",engine))==L"caf\u00e9 + th\u00e9");
+    assert(searchTerms(L"https://www.google.com/search?hl=fr&q=blue+sky&source=x")==L"blue sky");
+    assert(searchTerms(L"https://example.org/?q=private").empty());
+    assert(searchTerms(L"https://duckduckgo.com/?q=one%0Atwo").empty());
     assert(address(L"\U0001f33f") == L"https://duckduckgo.com/?q=%F0%9F%8C%BF");
     for (auto value : {
         L"", L" \t ", L"javascript:alert(1)", L"JavaScript: alert(1)", L"file:///C:/test.txt", L"data:text/html,test",

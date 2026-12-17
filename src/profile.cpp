@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <shlwapi.h>
 
 #include <algorithm>
 #include <fstream>
@@ -101,13 +102,14 @@ size_t protocol(wstring_view url) {
     return 0;
 }
 
+constexpr const wchar_t* engines[] = {
+    L"https://duckduckgo.com/?q=", L"https://www.google.com/search?q=",
+    L"https://www.bing.com/search?q=", L"https://www.qwant.com/?q=",
+    L"https://www.ecosia.org/search?q=", L"https://www.startpage.com/sp/search?query=",
+    L"https://search.brave.com/search?q=", L"https://search.yahoo.com/search?p="
+};
+
 wstring search(wstring_view text, int provider) {
-    constexpr const wchar_t* engines[] = {
-        L"https://duckduckgo.com/?q=", L"https://www.google.com/search?q=",
-        L"https://www.bing.com/search?q=", L"https://www.qwant.com/?q=",
-        L"https://www.ecosia.org/search?q=", L"https://www.startpage.com/sp/search?query=",
-        L"https://search.brave.com/search?q=", L"https://search.yahoo.com/search?p="
-    };
     constexpr wchar_t hex[] = L"0123456789ABCDEF";
     wstring result = engines[provider>=0 && provider<int(std::size(engines)) ? provider : 0];
     auto bytes = utf8(text);
@@ -162,6 +164,34 @@ wstring hostName(const wstring& url) {
 
 bool isWebUrl(const wstring& url) {
     return !hostName(url).empty();
+}
+
+wstring searchTerms(const wstring& url) {
+    for (wstring_view engine : engines) {
+        auto start = engine.find(L'?')+1;
+        if (!startsWith(url,engine.substr(0,start))) continue;
+        auto key = engine.substr(start);
+        auto query = wstring_view(url).substr(start);
+        query = query.substr(0,query.find(L'#'));
+        while (!query.empty()) {
+            auto end = query.find(L'&');
+            auto part = query.substr(0,end);
+            if (part.starts_with(key)) {
+                wstring encoded(part.substr(key.size()));
+                if (encoded.empty() || encoded.size()>2048) return {};
+                std::replace(encoded.begin(),encoded.end(),L'+',L' ');
+                DWORD size = DWORD(encoded.size()+1);
+                wstring result(size,L'\0');
+                if (FAILED(UrlUnescapeW(encoded.data(),result.data(),&size,URL_UNESCAPE_AS_UTF8))) return {};
+                result.resize(size);
+                if (std::any_of(result.begin(),result.end(),control)) return {};
+                return result;
+            }
+            if (end==query.npos) break;
+            query.remove_prefix(end+1);
+        }
+    }
+    return {};
 }
 
 wstring address(const wstring& input, int provider) {

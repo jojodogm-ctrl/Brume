@@ -33,6 +33,7 @@ Session loadSession(const std::filesystem::path& file);
 bool savePreferences(const std::filesystem::path& file, const pref::Preferences& prefs);
 pref::Preferences loadPreferences(const std::filesystem::path& file);
 std::wstring address(const std::wstring& input, int provider = 0);
+std::wstring searchTerms(const std::wstring& url);
 bool isWebUrl(const std::wstring& url);
 std::wstring hostName(const std::wstring& url);
 

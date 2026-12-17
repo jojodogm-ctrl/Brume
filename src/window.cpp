@@ -617,6 +617,7 @@ void Window::positionField() {
     b.Height = 19;
     RECT r = pixels(b, scale);
     SetWindowPos(edit, HWND_TOP, r.left, r.top, std::max(12L,r.right-r.left), r.bottom-r.top, SWP_NOACTIVATE);
+    positionSuggestions();
 }
 
 void Window::focusField(Action field) {
@@ -624,6 +625,7 @@ void Window::focusField(Action field) {
     if (full && field == location) setFull(false);
     if (panel != none && field != filter && field!=homeField) showHub(none);
     if (editing != field) {
+        closeSuggestions();
         editing = field;
         positionField();
         if (editing==none) return;
@@ -633,6 +635,7 @@ void Window::focusField(Action field) {
     }
     SetFocus(edit);
     SendMessage(edit, EM_SETSEL, 0, -1);
+    if (field==location) suggest(true);
     if (field==homeField) redraw(true);
     else invalidate(field == filter ? hub.search : field == search ? searchBox : urlBox);
 }
@@ -641,6 +644,7 @@ void Window::hideField() {
     if (editing == none) return;
     auto old = editing;
     editing = none;
+    closeSuggestions();
     if (GetFocus()==edit) SetFocus(window);
     ShowWindow(edit, SW_HIDE);
     if (old==homeField) invalidate(pane.view);
@@ -1460,6 +1464,7 @@ bool Window::dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool 
 bool Window::translate(MSG& m) {
     if (m.hwnd != window && m.hwnd != edit) return false;
     if (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) {
+        if (m.hwnd==edit && editing==location && suggestionKey(UINT(m.wParam))) return true;
         if (m.hwnd == edit && m.wParam == VK_RETURN) {
             submit();
             return true;
@@ -1573,11 +1578,13 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         break;
     case WM_ACTIVATEAPP:
         if (!w) setHot({});
+        if (!w && editing==location) hideField();
         if (!w && (dragging || pressed.action==sidebarGrip)) cancelDrag();
         if (!w && flyout && !flyout->settings) PostMessage(flyout->hwnd,WM_CLOSE,0,0);
         break;
     case WM_MOVE:
         closeDownloads();
+        positionSuggestions();
         if (ready) hideTooltip();
         if (dragging) positionPill();
         if (ready && current().controller) current().controller->NotifyParentWindowPositionChanged();
@@ -1589,6 +1596,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             hideTooltip();
             if ((dragging || pressed.action==sidebarGrip) && (w==SIZE_MINIMIZED || l)) cancelDrag();
             if (w==SIZE_MINIMIZED) closeExtension();
+            if (w==SIZE_MINIMIZED && editing==location) hideField();
             visibility(w == SIZE_MINIMIZED);
             if (w != SIZE_MINIMIZED) {
                 layout();
@@ -1640,6 +1648,9 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         break;
     case WM_COMMAND:
         if (HWND(l) == edit && HIWORD(w) == EN_KILLFOCUS) hideField();
+        if (HWND(l)==edit && HIWORD(w)==EN_CHANGE && editing==location &&
+            !suggestions.completing && !suggestions.sources.empty())
+            suggest(false);
         if (HWND(l) == edit && HIWORD(w)==EN_CHANGE && editing==filter) {
             std::wstring query(GetWindowTextLength(edit)+1,L'\0');
             query.resize(GetWindowText(edit,query.data(),int(query.size())));
@@ -1966,6 +1977,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case commandMessage: if (ready) command({Action(w),int(l)}); return 0;
     case WM_CLOSE:
         cancelDrag();
+        closeSuggestions();
         closeDownloads();
         closeExtension();
         shutdown();
