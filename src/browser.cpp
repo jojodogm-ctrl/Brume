@@ -123,7 +123,7 @@ void Browser::save() {
         levels.resize(tab->branch.depth);
         int depth = levels.empty() ? 0 : levels.back();
         levels.push_back(depth);
-        if (tab->opener || tab->page.url.starts_with(L"file:") ||
+        if (tab->opener || tab->page.url.starts_with(L"file:") || isSensitiveUrl(tab->page.url) ||
             (group->windows.size()>1 && tab->page.url.empty())) continue;
         ++levels.back();
         state.branches.push_back({depth,tab->branch.folded});
@@ -155,8 +155,20 @@ void Browser::flushOptions() {
         notify(L"Impossible d’enregistrer les paramètres");
 }
 
-void Browser::saveOptions() {
+void Browser::saveOptions(pref::Key key) {
     flushOptions();
+    if (key!=pref::count) {
+        auto section = pref::info(key).group;
+        bool apply = section==pref::permissions || section==pref::accessibility || section==pref::system ||
+                     section==pref::passwords || key==pref::tracking || key==pref::scheme ||
+                     key==pref::folder || key==pref::systemFolder;
+        for (auto* peer : group->windows) {
+            if (apply) for (auto& tab : peer->tabs)
+                if (tab->web) peer->applyPreferences(*tab,key==pref::zoom || key==pref::reset);
+            if (key==pref::record || key==pref::googleSuggestions || key==pref::reset)
+                peer->historyCleared();
+        }
+    }
     changed();
 }
 
@@ -326,7 +338,7 @@ void Browser::close(int index,bool branch) {
     if (active) webFullscreen(false);
     for (int i=end-1; i>=index; --i) {
         auto& item = *tabs[i];
-        if (isWebUrl(item.page.url) && !item.opener) {
+        if (!item.opener && isWebUrl(item.page.url) && !isSensitiveUrl(item.page.url)) {
             closed.emplace_front(item.page,item.pinUrl);
             if (closed.size() > 20) closed.pop_back();
         }
@@ -475,6 +487,7 @@ Icon Browser::iconFor(const std::wstring& key) const {
 }
 
 void Browser::rememberIcon(const std::wstring& key, const Icon& icon) {
+    if (isSensitiveUrl(key)) return;
     if (icon && icon==iconFor(key)) return;
     library.saveIcon(key,icon);
     if (!icon) icons.erase(key);
@@ -847,6 +860,25 @@ void Browser::create(Tab& t) {
     if (FAILED(hr)) fail(t);
 }
 
+void Browser::applyPrivacy(ICoreWebView2Settings* settings) {
+    settings->put_AreHostObjectsAllowed(FALSE);
+    settings->put_AreDevToolsEnabled(options[pref::tools]);
+    if (auto form = QUERY(settings,ICoreWebView2Settings4)) {
+        form->put_IsPasswordAutosaveEnabled(options[pref::autosave]);
+        form->put_IsGeneralAutofillEnabled(options[pref::autofill]);
+    }
+}
+
+void Browser::filterPermission(ICoreWebView2PermissionRequestedEventArgs* args) {
+    COREWEBVIEW2_PERMISSION_KIND kind{};
+    if (FAILED(args->get_PermissionKind(&kind))) return;
+    int i = int(kind)-int(COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
+    if (i<0 || i>=int(std::size(pref::permissionKeys)) || !options[pref::permissionKeys[i]]) return;
+    if (auto request = QUERY(args,ICoreWebView2PermissionRequestedEventArgs3))
+        request->put_SavesInProfile(FALSE);
+    args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+}
+
 void Browser::applyPreferences(Tab& tab, bool zoom) {
     if (!tab.web) return;
     if (zoom) tab.controller->put_ZoomFactor(options.defaultZoom());
@@ -854,14 +886,11 @@ void Browser::applyPreferences(Tab& tab, bool zoom) {
         audio->put_IsMuted(options[pref::mute]);
     ComPtr<ICoreWebView2Settings> settings;
     if (SUCCEEDED(tab.web->get_Settings(&settings))) {
-        settings->put_AreHostObjectsAllowed(FALSE);
+        applyPrivacy(settings.Get());
         settings->put_IsScriptEnabled(options[pref::javascript]);
         settings->put_AreDefaultScriptDialogsEnabled(options[pref::dialogs]);
-        settings->put_AreDevToolsEnabled(options[pref::tools]);
         settings->put_IsStatusBarEnabled(options[pref::statusBar]);
         if (auto s = QUERY(settings.Get(), ICoreWebView2Settings6)) {
-            s->put_IsPasswordAutosaveEnabled(options[pref::autosave]);
-            s->put_IsGeneralAutofillEnabled(options[pref::autofill]);
             s->put_IsPinchZoomEnabled(options[pref::pinch]);
             s->put_IsSwipeNavigationEnabled(options[pref::swipe]);
             s->put_AreBrowserAcceleratorKeysEnabled(options[pref::accelerator]);
@@ -885,6 +914,12 @@ void Browser::applyPreferences(Tab& tab, bool zoom) {
     }
 }
 
+bool Browser::eraseVisits(const std::wstring& url) {
+    if (!library.erase(false,url)) return false;
+    for (auto* peer : group->windows) peer->historyCleared();
+    return true;
+}
+
 void Browser::clearWebData(COREWEBVIEW2_BROWSING_DATA_KINDS kinds) {
     auto view = QUERY(current().web.Get(),ICoreWebView2_13);
     ComPtr<ICoreWebView2Profile> profile;
@@ -895,7 +930,7 @@ void Browser::clearWebData(COREWEBVIEW2_BROWSING_DATA_KINDS kinds) {
         [this,kinds,life=std::weak_ptr(lifetime)](HRESULT result) {
             if (life.expired()) return;
             if (FAILED(result)) return notify(L"Impossible d’effacer les données du moteur web");
-            if (kinds==COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY && !library.erase(false,{}))
+            if (kinds==COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY && !eraseVisits())
                 return notify(L"Impossible de vider l’historique de Brume");
             notify(L"Données effacées");
         }));
@@ -930,15 +965,7 @@ void Browser::attach(Tab& tab,bool moved) {
     tab.listen(web,&ICoreWebView2::add_PermissionRequested,&ICoreWebView2::remove_PermissionRequested,
         HANDLER(ICoreWebView2PermissionRequestedEventHandler,
         [this,activeView](auto*,auto* args) {
-            if (!activeView()) return;
-            COREWEBVIEW2_PERMISSION_KIND kind{};
-            if (FAILED(args->get_PermissionKind(&kind))) return;
-            int i = int(kind)-int(COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
-            if (i>=0 && i<int(std::size(pref::permissionKeys)) && options[pref::permissionKeys[i]]) {
-                if (auto request = QUERY(args,ICoreWebView2PermissionRequestedEventArgs3))
-                    request->put_SavesInProfile(FALSE);
-                args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-            }
+            if (activeView()) filterPermission(args);
         }));
 
     tab.listen(web,&ICoreWebView2::add_NavigationStarting,&ICoreWebView2::remove_NavigationStarting,
@@ -1190,14 +1217,19 @@ void Browser::attach(Tab& tab,bool moved) {
     }
     tab.listen(web,&ICoreWebView2::add_WebMessageReceived,&ICoreWebView2::remove_WebMessageReceived,
         HANDLER(ICoreWebView2WebMessageReceivedEventHandler,
-        [this, activeView](auto*, auto* args) {
+        [this, activeView](ICoreWebView2* sender, auto* args) {
             if (auto* t = activeView()) {
                 LPWSTR raw = nullptr;
-                if (FAILED(args->TryGetWebMessageAsString(&raw))) return;
-                auto data = take(raw);
+                if (sender!=t->web.Get() || t->page.url.empty() ||
+                    FAILED(args->get_Source(&raw)) || take(raw)!=t->page.url) return;
                 raw = nullptr;
-                args->get_Source(&raw);
-                if (take(raw) != t->page.url) return;
+                if (FAILED(sender->get_Source(&raw)) || take(raw)!=t->page.url) return;
+                raw = nullptr;
+                if (FAILED(args->TryGetWebMessageAsString(&raw)) || !raw) return;
+                std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)> message(raw,CoTaskMemFree);
+                constexpr size_t limit = 2*1024*1024;
+                std::wstring_view data(raw,wcsnlen(raw,limit+1));
+                if (data.size()>limit) return;
                 if (data.starts_with(L"media:") || data.starts_with(L"artwork:")) {
                     mediaMessage(*t,data);
                 } else if (t->frameUntil && data==L"frame:"+std::to_wstring(t->frameUntil)) {
@@ -1212,7 +1244,7 @@ void Browser::attach(Tab& tab,bool moved) {
                     redraw();
                 } else if (data.starts_with(L"scroll:") && data.size() <= 15 && !t->restoreScroll &&
                            data.find_first_not_of(L"0123456789",7) == std::wstring::npos) {
-                    t->scrollY = int(std::wcstol(data.c_str()+7,nullptr,10));
+                    t->scrollY = int(std::wcstol(raw+7,nullptr,10));
                     scheduleEco(*t);
                 }
             }

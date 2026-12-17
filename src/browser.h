@@ -155,7 +155,11 @@ protected:
     Session prefs;
     pref::Preferences options;
     void applyPreferences(Tab& tab, bool zoom);
-    void saveOptions();
+    void applyPrivacy(ICoreWebView2Settings* settings);
+    void filterPermission(ICoreWebView2PermissionRequestedEventArgs* args);
+    void saveOptions(pref::Key key = pref::count);
+    bool eraseVisits(const std::wstring& url = {});
+    virtual void historyCleared() = 0;
     void rememberVolume(int value);
     void clearWebData(COREWEBVIEW2_BROWSING_DATA_KINDS kinds);
     void startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* args);

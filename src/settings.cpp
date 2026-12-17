@@ -195,11 +195,7 @@ void Window::setPreference(pref::Key key, int value) {
     if (key==pref::showRam || key==pref::reset) refreshMemory();
     if (key==pref::density || key==pref::compact || key==pref::bookmarks || key==pref::hideSidebar ||
         key==pref::showImport || key==pref::treeTabs || key==pref::reset) layout();
-    if (item.group==pref::permissions || item.group==pref::accessibility || item.group==pref::system ||
-        item.group==pref::passwords || key==pref::tracking || key==pref::scheme ||
-        key==pref::folder || key==pref::systemFolder)
-        for (auto& tab : tabs) if (tab->web) applyPreferences(*tab,key==pref::zoom || key==pref::reset);
-    saveOptions();
+    saveOptions(key);
     if (key==pref::language) notify(L"Nouvelle langue au prochain démarrage");
     else if (key==pref::javascript || key==pref::dialogs) notify(L"Recharge les pages ouvertes pour appliquer le changement");
     else if (key==pref::reset) notify(L"Paramètres réinitialisés");
@@ -317,6 +313,8 @@ void Window::settingsAction(Target target) {
                 redraw(true);
                 return focusField(homeField);
             }
+            if (pick==2 && (current().opener || isSensitiveUrl(current().page.url)))
+                return notify(L"Choisis une adresse sans code de connexion ni signature");
             options.homepage = pick==2 ? current().page.url : L"";
             return saveOptions();
         }

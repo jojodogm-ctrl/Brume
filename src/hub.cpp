@@ -311,6 +311,14 @@ void Window::showSources() {
     hub.sources = findSources();
 }
 
+void Window::historyCleared() {
+    closeSuggestions();
+    if (panel==history) {
+        fetchEntries();
+        redraw(true);
+    }
+}
+
 void Window::fetchEntries() {
     hub.entries = library.search(panel==favorites,hub.query,hub.offset,24);
     if (hub.entries.empty() && hub.offset > 0) {
@@ -497,9 +505,8 @@ void Window::hubAction(Target target) {
         if (a == clearHistory && panel == history) {
             if (MessageBoxW(window,L"Effacer la liste des pages visitées dans Brume, y compris les pages importées ?",
                             L"Historique",MB_YESNO | MB_DEFBUTTON2) == IDYES) {
-                library.erase(false,{});
                 hub.offset = 0;
-                fetchEntries();
+                if (!eraseVisits()) notify(L"Impossible d’effacer l’historique");
             }
         } else if (i>=0 && i<int(hub.entries.size())) {
             auto entry = hub.entries[i].page;
@@ -511,8 +518,7 @@ void Window::hubAction(Target target) {
             }
             if (a==saveEntry || (a==eraseEntry && panel==favorites)) return editFavorite(a,entry);
             if (a==eraseEntry) {
-                library.erase(false,entry.url);
-                fetchEntries();
+                if (!eraseVisits(entry.url)) notify(L"Impossible d’effacer cette visite");
             }
         }
     } else if (panel == importer) {

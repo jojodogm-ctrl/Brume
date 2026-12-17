@@ -44,8 +44,20 @@ void progress(Download& item) {
 
 bool Download::canCopy() const {
     if (operation || !error.empty() || !file.path.is_absolute()) return false;
-    auto attributes = GetFileAttributes(file.path.c_str());
-    return attributes!=INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    std::unique_ptr<void,decltype(&CloseHandle)> handle(CreateFileW(file.path.c_str(),FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT,nullptr),CloseHandle);
+    if (handle.get()==INVALID_HANDLE_VALUE) {
+        handle.release();
+        return false;
+    }
+    FILE_ATTRIBUTE_TAG_INFO info{};
+    LARGE_INTEGER size{};
+    return GetFileType(handle.get())==FILE_TYPE_DISK &&
+           GetFileInformationByHandleEx(handle.get(),FileAttributeTagInfo,&info,sizeof(info)) &&
+           !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           (!(info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !IsReparseTagNameSurrogate(info.ReparseTag)) &&
+           GetFileSizeEx(handle.get(),&size) && size.QuadPart==file.bytes;
 }
 
 ComPtr<IDataObject> Download::dragData() const {

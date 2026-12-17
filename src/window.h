@@ -64,6 +64,7 @@ public:
 
 protected:
     void redraw(bool pageChanged = false) override;
+    void historyCleared() override;
     void notify(const std::wstring& message) override;
     bool shortcut(UINT key, bool async) override;
     bool dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool alt);

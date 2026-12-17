@@ -1098,6 +1098,9 @@ public:
         item->file.path = folder/L"missing.txt";
         check(!item->dragData(),"Reject missing downloads");
         item->file.path = original;
+        ++item->file.bytes;
+        check(!item->dragData(),"Reject a download whose size has changed");
+        --item->file.bytes;
         auto clear = MAKELPARAM(std::lround((toolbarMenu.width-55)*scale),
                                 std::lround((toolbarMenu.height()-22)*scale));
         SendMessage(toolbarMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,clear);
@@ -2283,6 +2286,40 @@ public:
         std::puts("Tooltips: sizing, position, DPI, drag, dismissal and 40 releases passed");
     }
 
+    void checkPrivacy(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        auto url = site.url(77)+L"#access_token=sample-return";
+        visit(url);
+        wait(77);
+        check(current().page.url==url && scriptResult(current().web.Get(),L"location.hash")==L"\"#access_token=sample-return\"",
+              "Preserve the live sign-in return");
+        check(library.search(false,{},0,10).empty(),"Omit a temporary URL from history");
+        command({bookmark});
+        check(pinIndex(url)<0,"Keep temporary links out of pins");
+        command({location});
+        for (auto& source : suggestions.sources) check(source.page.url!=url,"Exclude sign-in links from suggestions");
+        command({focus});
+        options[pref::treeTabs] = 1;
+        int child = insertChild(current());
+        tabs[child]->page = {site.url(78),L"Child"};
+        save();
+        auto saved = loadSession(profileDirectory()/"session.dat");
+        check(saved.tabs.size()==1 && saved.tabs[0].url==site.url(78) && saved.branches.empty(),
+              "Keep ordinary descendants without retaining the sign-in URL");
+        close(0);
+        wait(78);
+        reopen();
+        check(tabs.size()==1 && current().page.url==site.url(78),"Never replay a temporary link on reopen");
+        check(!library.search(false,{},0,10).empty(),"Remember regular visits");
+        command({location});
+        check(!suggestions.sources.empty(),"Cache local completions");
+        clearWebData(COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY);
+        check(pump(6000,[&] {return suggestions.sources.empty() && library.search(false,{},0,10).empty();}),
+              "Clear visits and the open suggestion list together");
+        check(current().web && current().page.url==site.url(78),"Clearing history keeps the current page");
+    }
+
     void checkTrees(TestSite& site) {
         using enum Action;
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -2493,6 +2530,17 @@ public:
         auto session = loadSession(file);
         check(session.tabs.size()==2 && session.active==1 && session.tabs[1].url==site.url(32),
               "Save both windows in the profile");
+        command({settings});
+        command({section,pref::system});
+        command({preference,pref::tools});
+        ComPtr<ICoreWebView2Settings> peerSettings;
+        BOOL enabled = TRUE;
+        check(SUCCEEDED(web->get_Settings(&peerSettings)) && SUCCEEDED(peerSettings->get_AreDevToolsEnabled(&enabled)) &&
+              !enabled,"Apply a per-view privacy preference to a detached window");
+        command({preference,pref::tools});
+        check(SUCCEEDED(peerSettings->get_AreDevToolsEnabled(&enabled)) && enabled,"Restore the choice in every window");
+        peerSettings.Reset();
+        command({back});
         SendMessage(detached->handle(),WM_CLOSE,0,0);
         detached.reset();
         visit(site.url(33));
@@ -3803,6 +3851,17 @@ public:
         check(has({extensionButton,0}),"Installed local extension in the toolbar");
         click({extensionButton,0});
         check(pump(10000,[&] { return flyout && flyout->loaded; }),"Open test panel");
+        ComPtr<ICoreWebView2Settings> panelSettings;
+        check(SUCCEEDED(flyout->web->get_Settings(&panelSettings)),"Inspect the panel policy");
+        auto form = QUERY(panelSettings.Get(),ICoreWebView2Settings4);
+        BOOL enabled = TRUE;
+        check(form && SUCCEEDED(form->get_IsWebMessageEnabled(&enabled)) && !enabled &&
+              SUCCEEDED(form->get_AreHostObjectsAllowed(&enabled)) && !enabled &&
+              SUCCEEDED(form->get_IsGeneralAutofillEnabled(&enabled)) && enabled==options[pref::autofill] &&
+              SUCCEEDED(form->get_IsPasswordAutosaveEnabled(&enabled)) && enabled==options[pref::autosave],
+              "Opening an extension respects the shared profile and disables native bridges");
+        form.Reset();
+        panelSettings.Reset();
         auto title = [&] {
             if (!flyout || !flyout->web) return std::wstring{};
             LPWSTR raw = nullptr;
@@ -3919,6 +3978,13 @@ int run() {
         Harness app(icons);
         check(app.create(),"Create extension list window");
         app.checkExtensionList();
+    }
+    {
+        auto privacy = folder / "privacy";
+        check(std::filesystem::create_directory(privacy),"Privacy profile");
+        Harness app(privacy);
+        check(app.create(),"Create privacy window");
+        app.checkPrivacy(site);
     }
     {
         auto tree = folder / "tree";

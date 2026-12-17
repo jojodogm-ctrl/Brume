@@ -387,14 +387,18 @@ void Window::attachExtension() {
     auto web = flyout->web.Get();
     ComPtr<ICoreWebView2Settings> settings;
     if (SUCCEEDED(web->get_Settings(&settings))) {
-        settings->put_AreHostObjectsAllowed(FALSE);
+        applyPrivacy(settings.Get());
         settings->put_IsWebMessageEnabled(FALSE);
-        if (auto s = QUERY(settings.Get(),ICoreWebView2Settings4)) {
-            s->put_IsPasswordAutosaveEnabled(FALSE);
-            s->put_IsGeneralAutofillEnabled(FALSE);
-        }
     }
     EventRegistrationToken token{};
+    web->add_PermissionRequested(HANDLER(ICoreWebView2PermissionRequestedEventHandler,
+        [this,weak,life=std::weak_ptr(lifetime)](auto*,auto* args) {
+            if (!life.expired() && flyout && weak.lock()==flyout) filterPermission(args);
+            else args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+        }),&token);
+    if (auto tls = QUERY(web,ICoreWebView2_14))
+        tls->add_ServerCertificateErrorDetected(HANDLER(ICoreWebView2ServerCertificateErrorDetectedEventHandler,
+            [](auto*,auto* args) { args->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL); }),&token);
     web->add_ProcessFailed(HANDLER(ICoreWebView2ProcessFailedEventHandler,
         [weak](auto*,auto* args) {
             auto panel = weak.lock();
@@ -518,8 +522,13 @@ void Window::attachExtension() {
         flyout->sizes->add_DevToolsProtocolEventReceived(HANDLER(ICoreWebView2DevToolsProtocolEventReceivedEventHandler,
             [this,weak,life=std::weak_ptr(lifetime)](auto*,auto* args) {
                 auto panel = weak.lock();
-                if (life.expired() || !panel || panel!=flyout) return;
+                if (life.expired() || !panel || panel!=flyout || panel->signingIn) return;
                 LPWSTR raw = nullptr;
+                if (FAILED(panel->web->get_Source(&raw)) || !raw) return;
+                bool internal = std::wstring_view(raw).starts_with(panel->origin);
+                CoTaskMemFree(raw);
+                if (!internal) return;
+                raw = nullptr;
                 if (FAILED(args->get_ParameterObjectAsJson(&raw)) || !raw) return;
                 std::wstring msg(raw);
                 CoTaskMemFree(raw);
