@@ -416,7 +416,7 @@ public:
         }
         select(3);
         wait(4);
-        check(loaded()==1,"Rapid switching");
+        check(pump(1500,[&]{return !outgoing && loaded()==1;}),"Rapid switching");
         save();
         key('T');
         check(loaded()==1,"Allow time to type a new address");
@@ -2232,6 +2232,8 @@ public:
                 prefs.limit = 1;
                 open({site.url(14),{}});
                 wait(14);
+                check(pump(1500,[&]{return !outgoing && loaded()==1 && !tabs.front()->live();}),
+                      "Discard the previous controller after the switch");
                 close(prefs.active);
                 wait(13);
                 pump(500);
