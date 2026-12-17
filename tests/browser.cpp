@@ -937,7 +937,9 @@ public:
         visit(site.url(85));
         wait(85);
         auto play = [&](Tab& source) {
-            scriptResult(source.web.Get(),LR"JS((() => {
+            auto start = LR"JS((() => {
+                const location = new URL('https://www.youtube.com/watch?v=fixture');
+            )JS"+mediaScript()+LR"JS(
                 const canvas = document.createElement('canvas');
                 canvas.width = 320;
                 canvas.height = 180;
@@ -950,7 +952,10 @@ public:
                     c.arc(160,84,38,0,2*Math.PI);
                     c.fill();
                 };
-                const video = document.body.appendChild(document.createElement('video'));
+                const container = document.body.appendChild(document.createElement('div'));
+                container.id = 'movie_player';
+                const video = container.appendChild(document.createElement('video'));
+                video.className = 'html5-main-video';
                 video.muted = true;
                 video.srcObject = canvas.captureStream(10);
                 navigator.mediaSession.metadata = new MediaMetadata({title:'Afterglow', artist:'North Coast'});
@@ -960,7 +965,8 @@ public:
                 setInterval(render,150);
                 render();
                 video.play();
-            })())JS");
+            })())JS";
+            scriptResult(source.web.Get(),start.c_str());
             check(pump(7000,[&] { return source.media.title==L"Afterglow" && source.media.preview &&
                                          has({mediaToggle,int(source.view)}); }),"Show the live preview and title");
         };
@@ -970,6 +976,30 @@ public:
         open({site.url(86),{}});
         wait(86);
         check(loaded()==2 && playingTab()==0,"Keep background media alive");
+        pageValue(LR"JS(
+            window.banner = document.body.appendChild(document.createElement('video'));
+            banner.loop = banner.muted = banner.autoplay = true;
+            banner.srcObject = document.createElement('canvas').captureStream(5);
+            banner.play();
+            navigator.mediaSession.metadata = new MediaMetadata({title:'Landing page',artist:'Example'});
+            navigator.mediaSession.playbackState = 'playing';
+            navigator.mediaSession.setActionHandler('nexttrack',()=>{});
+        )JS");
+        auto ignored = [&](int ms) {
+            return !pump(ms,[&]{return current().media.order || playingTab()!=0;});
+        };
+        check(ignored(350),"Muted autoplay and metadata cannot replace the playing song");
+        pageValue(LR"JS(
+            banner.muted = false;
+            window.chime = document.body.appendChild(document.createElement('audio'));
+            Object.defineProperties(chime,{duration:{value:.3},paused:{value:false}});
+            chime.dispatchEvent(new Event('playing'));
+        )JS");
+        current().web->PostWebMessageAsString(L"brume:media:audible");
+        check(ignored(1400),"Ignore incidental videos, short alerts and tab audio without a music player");
+        current().web->PostWebMessageAsString(L"brume:media:silent");
+        pageValue(L"banner.pause(); banner.remove(); chime.remove(); navigator.mediaSession.metadata=null");
+        std::puts("Decorative video, notification audio and unrelated media metadata ignored");
         screenshot(1280,820,1,L".deps/player.png");
         screenshot(955,598,1.25f,L".deps/player-small.png");
         click({mediaVolume,id});
@@ -1068,6 +1098,40 @@ public:
         pageValue(L"watch('/results?search_query=test',true);hoverVideo()");
         check(pump(2000,[&]{return playingTab()==-1;}),"Clear playback when returning to search");
         std::puts("YouTube hover previews, playback and same-document navigation passed");
+
+        int page = 78;
+        for (auto host : {L"open.spotify.com",L"www.deezer.com"}) {
+            visit(site.url(page));
+            wait(page++);
+            auto player = std::wstring(L"(() => {const location=new URL('https://")+host+LR"JS(/');
+                const document = window.document.implementation.createHTMLDocument('Playlist');
+                const navigator = {mediaSession:{metadata:{title:'Nightfall',artist:'North Coast'},
+                    playbackState:'playing',setActionHandler(){}}};
+                const session = navigator.mediaSession;
+            )JS"+mediaScript()+LR"JS(
+                session.setActionHandler('pause',()=>session.playbackState='paused');
+                session.setActionHandler('play',()=>session.playbackState='playing');
+                window.stopMusic=()=>session.playbackState='none';
+                const banner = document.body.appendChild(document.createElement('video'));
+                banner.muted = banner.loop = true;
+                Object.defineProperty(banner,'paused',{value:false});
+                banner.dispatchEvent(new Event('playing'));
+            })())JS";
+            pageValue(player.c_str());
+            check(!pump(150,[&]{return playingTab()>=0;}),"Ignore a muted background on a music site");
+            original.web->PostWebMessageAsString(L"brume:media:audible");
+            check(pump(3000,[&]{return original.media.title==L"Nightfall" && playingTab()==0;}),
+                  "Recognize an audible music session");
+            click({mediaToggle,int(original.view)});
+            check(pump(3000,[&]{return original.media.pausedAt!=0;}),"Pause the music service");
+            original.web->PostWebMessageAsString(L"brume:media:silent");
+            click({mediaToggle,int(original.view)});
+            check(pump(3000,[&]{return playingTab()==0 && !original.media.pausedAt;}),"Resume the music service");
+            pageValue(L"stopMusic()");
+            original.web->PostWebMessageAsString(L"brume:media:silent");
+            check(pump(3000,[&]{return playingTab()==-1;}),"Release an ended music session");
+        }
+        std::puts("Spotify and Deezer media session playback and controls passed");
     }
 
     void checkSavedVolume(TestSite& site) {
@@ -1075,10 +1139,14 @@ public:
         check(std::abs(saved-67)<=1,"Remember the last media volume after restarting");
         visit(site.url(88));
         wait(88);
-        pageValue(LR"(window.clip=document.body.appendChild(document.createElement('video'));
+        pageValue(LR"(window.clip=document.body.appendChild(document.createElement('audio'));
+            clip.controls=true;
+            navigator.mediaSession.metadata=new MediaMetadata({title:'Acoustic session',artist:'North Coast'});
             Object.defineProperty(clip,'paused',{value:false});
             clip.dispatchEvent(new Event('playing')))");
-        check(pump(3000,[&]{return current().media.volume==saved && !current().media.pendingUntil;}) &&
+        check(!pump(150,[&]{return current().media.order!=0;}),"Metadata alone cannot start a generic player");
+        current().web->PostWebMessageAsString(L"brume:media:audible");
+        check(pump(4000,[&]{return current().media.volume==saved && !current().media.pendingUntil;}) &&
               pageValue(L"Math.round(clip.volume*100)")==std::to_wstring(saved),"Restore volume on a fresh player");
         pageValue(L"clip.volume=.41");
         check(pump(3000,[&]{return current().media.volume==41;}) && options.mediaVolume==saved,

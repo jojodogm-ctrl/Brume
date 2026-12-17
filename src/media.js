@@ -6,8 +6,12 @@
     const music = location.hostname === 'music.youtube.com';
     const videoSite = youtube && !music;
     const spotify = location.hostname === 'open.spotify.com';
+    const musicSite = music || spotify ||
+        /(^|\.)(deezer\.com|soundcloud\.com|bandcamp\.com|tidal\.com|qobuz\.com|music\.apple\.com)$/.test(location.hostname) ||
+        /^music\.amazon\.(com|ca|fr|de|es|it|co\.uk|co\.jp|com\.au|com\.br|in)$/.test(location.hostname);
     const actions = new Map();
     let player, nativeAudio = false, watching = false, timer, last = '', previousImage = '';
+    let audibleSince = 0, remote = false;
     let cover, canvas, lastFrame = 0;
     let revision = 0, pendingLevel, levelUntil = 0;
     let tracks = [], queueVersion = 0, sentQueue = -1, songId = '', songCover;
@@ -207,31 +211,49 @@
         load();
     }
 
-    function refresh() {
+    function refresh(started) {
         clearTimeout(timer);
+        const meta = session?.metadata;
+        const track = meta?.title && (meta.artist || meta.album);
+        const controls = actions.has('nexttrack') || actions.has('previoustrack') ||
+            (actions.has('play') && actions.has('pause'));
+        const sustained = nativeAudio && performance.now()-audibleSince >= 1000;
         const main = youtubePlayer()?.querySelector('video.html5-main-video');
         if (videoSite) {
             player = main && !main.ended && (!main.paused || (player === main && main.readyState)) &&
                 !main.closest('ytd-video-preview, #inline-preview-player, ytd-moving-thumbnail-renderer') ? main : null;
         } else {
-            if (main && !main.ended && !main.paused) player = main;
-            if (!player?.isConnected || player.ended || player.paused) {
-                player = [...document.querySelectorAll('video,audio')].find(p => !p.paused && !p.ended) ||
-                    (player?.isConnected && !player.ended && player.readyState ? player : null);
-            }
+            const eligible = item => {
+                if (!item?.isConnected || item.ended) return false;
+                if (item !== main && item.localName !== 'audio') return false;
+                if (item.duration > 0 && item.duration < 10) return false;
+                if (!musicSite && !(track && (controls || item.controls)) &&
+                    !document.querySelector('meta[property="og:type"][content^="music."], [itemtype$="/MusicRecording"]'))
+                    return false;
+                if (item === player) return !item.paused || item.readyState;
+                return !item.paused && !item.muted && item.volume > 0 && (musicSite || sustained);
+            };
+            const previous = player;
+            player = [main, started, previous].find(item => eligible(item) && !item.paused) ||
+                [...document.querySelectorAll('audio')].find(item => eligible(item) && !item.paused) ||
+                (eligible(previous) ? previous : null);
+            const sessionPlayer = musicSite || (track && controls && !document.querySelector('video,audio'));
+            remote = !player && !!meta?.title && sessionPlayer &&
+                ((remote && session.playbackState !== 'none') ||
+                 (session.playbackState === 'playing' && (musicSite ? nativeAudio : sustained)) ||
+                 (session.playbackState === 'none' && controls && sustained));
         }
-        const meta = session?.metadata;
-        const remote = !player && (spotify || music) && meta && session?.playbackState !== 'none';
         if (!player && !remote) {
             if (last) bridge.postMessage('media:end');
             last = previousImage = '';
             cover = null;
             tracks = [];
             pendingLevel = undefined;
-            if (nativeAudio && (spotify || music)) timer = setTimeout(refresh, 1000);
+            if (nativeAudio && !videoSite && (musicSite || !sustained || controls || document.querySelector('audio')))
+                timer = setTimeout(refresh, 1000);
             return;
         }
-        const paused = player ? player.paused : session.playbackState !== 'playing';
+        const paused = player ? player.paused : session.playbackState === 'paused';
         const slider = volumeControl();
         const volume = slider ? slider.valueAsNumber / (Number(slider.max) || 1) :
             player ? (player.muted ? 0 : player.volume) : -1;
@@ -273,6 +295,7 @@
             return;
         }
         if (command === 'audible' || command === 'silent') {
+            if (!nativeAudio && command === 'audible') audibleSince = performance.now();
             nativeAudio = command === 'audible';
             refresh();
             return;
@@ -306,11 +329,17 @@
         timer = setTimeout(refresh, 75);
     });
 
-    if (videoSite) {
-        document.addEventListener('yt-navigate-finish', refresh);
-        window.addEventListener('popstate', refresh);
-        window.navigation?.addEventListener('currententrychange', refresh);
+    function navigated() {
+        if (!musicSite && !nativeAudio) {
+            player = null;
+            remote = false;
+        }
+        refresh();
     }
+
+    if (videoSite) document.addEventListener('yt-navigate-finish', refresh);
+    window.addEventListener('popstate', navigated);
+    window.navigation?.addEventListener('currententrychange', navigated);
 
     for (const event of ['playing','pause','ended','emptied','volumechange','durationchange']) {
         document.addEventListener(event, e => {
@@ -319,8 +348,9 @@
                 if (e.target === player || youtubePlayer()?.contains(e.target)) refresh();
                 return;
             }
-            if (event === 'playing') player = e.target;
-            if (player || (music && nativeAudio)) refresh();
+            if (event === 'emptied' && player === e.target) player = null;
+            if (event === 'playing') refresh(e.target);
+            else if (player || remote || nativeAudio) refresh();
         }, true);
     }
 })();

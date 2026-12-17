@@ -20,7 +20,9 @@ Use Ctrl+Shift+O for bookmarks, Ctrl+H for history and Ctrl+J for downloads. Dra
 
 ## Background playback
 
-The mini player appears above the sidebar footer when a page plays media. Click the preview to return to its tab, drag the volume bar or use the mouse wheel, and use the center button to pause or resume. Skip buttons depend on the page's playback controls. The compact sidebar keeps the play button.
+The mini player appears above the sidebar footer for the main YouTube player and music services such as YouTube Music, Spotify and Deezer. On other sites, Brume looks for sustained audio and music details or playback controls that identify a track. A background video or notification alone cannot open the player. Sites that provide no track information may be left out.
+
+Click the preview to return to its tab, drag the volume bar or use the mouse wheel, and use the center button to pause or resume. Skip buttons depend on the page's playback controls. The compact sidebar keeps the play button.
 
 Brume saves the last volume set in the mini player, including zero, and applies it to new playback sessions after a restart. Adjustments to an individual site's own controls leave the saved level unchanged.
 
