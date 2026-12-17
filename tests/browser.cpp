@@ -1124,6 +1124,32 @@ public:
         SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),MAKELPARAM(wheel.x,wheel.y));
         click({mediaMute,id});
         check(pump(3000,[&]{return original.media.volume==level && !original.media.pendingUntil;}),"Restore volume");
+        check(!has({mediaSeek,id}),"Keep a live stream non-seekable");
+        scriptResult(original.web.Get(),LR"JS((() => {
+            const video = document.querySelector('#movie_player video');
+            window.seeks=[];
+            Object.defineProperties(video,{
+                duration:{value:200},seekable:{value:{length:1}},
+                currentTime:{get:()=>seeks.at(-1) || 0,set:t=>seeks.push(t)}
+            });
+        })())JS");
+        original.web->PostWebMessageAsString(L"brume:media:watch");
+        check(pump(3000,[&]{return has({mediaSeek,id});}),"Enable seeking for a timed video");
+        auto seek = center({mediaSeek,id});
+        auto at = [&](int dx){return MAKELPARAM(LOWORD(seek)+std::lround(dx*scale),HIWORD(seek));};
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,seek);
+        for (int i=1;i<=48;++i) SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,at(i));
+        check(scriptResult(original.web.Get(),L"seeks.length")==L"0","Preview a seek without jumping on every mouse move");
+        SendMessage(window,WM_LBUTTONUP,0,at(48));
+        check(pump(3000,[&]{return original.media.progress>720 && original.media.progress<780;}) &&
+              scriptResult(original.web.Get(),L"seeks.length")==L"1","Commit a forward seek once");
+        click({mediaSeek,id});
+        check(pump(3000,[&]{return std::abs(original.media.progress-500)<10;}) &&
+              scriptResult(original.web.Get(),L"seeks.length")==L"2","Seek backwards by clicking");
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,seek);
+        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,at(-40));
+        ReleaseCapture();
+        check(scriptResult(original.web.Get(),L"seeks.length")==L"2","Cancel a scrub on capture loss");
         click({mediaToggle,id});
         check(pump(3000,[&]{return original.media.pausedAt!=0;}),"Pause in the background");
         maintain(true);
@@ -1293,7 +1319,9 @@ public:
                     videoId:'track-'+i,title:{runs:[{text:'Song '+i}]},shortBylineText:{simpleText:'North Coast'},
                     selected:i===0
                 }}));
-                queue.queue = {getItems:()=>list};
+                let count = 51;
+                queue.queue = {getItems:()=>list.slice(0,count)};
+                queue.firstChild.addEventListener('scroll',()=>{ count+=50; });
                 queue.dispatch = ({type,payload}) => {
                     if (type !== 'SET_INDEX') return;
                     for (const item of list) item.playlistPanelVideoRenderer.selected=false;
@@ -1347,8 +1375,8 @@ public:
               current().page.url==site.url(90),"Play a queued track without switching tabs");
         scriptResult(music.web.Get(),L"useLongQueue()");
         click({mediaToggle,id});
-        check(pump(4000,[&]{return music.media.pausedAt && music.media.queue.size()==200;}),
-              "Read a long queue while paused");
+        check(pump(4000,[&]{return music.media.pausedAt && music.media.queue.size()==50;}),
+              "Read the first queue page while paused");
         auto grip = center({mediaGrip,id});
         auto wheel = [&](int steps) {
             auto point = center({mediaQueue,id,music.media.queueTop});
@@ -1356,6 +1384,13 @@ public:
             ClientToScreen(window,&screen);
             SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,steps*WHEEL_DELTA),MAKELPARAM(screen.x,screen.y));
         };
+        for (int n : {50,100,150}) {
+            wheel(-220);
+            int top = music.media.queueTop;
+            check(pump(5000,[&]{return int(music.media.queue.size())==n+50;}) &&
+                  music.media.queueTop==top && center({mediaGrip,id})==grip,
+                  "Append the next queue page in the background without moving the list");
+        }
         wheel(-220);
         check(has({mediaQueue,id,199}) && !has({mediaQueue,id,0}) && center({mediaGrip,id})==grip,
               "Scroll to the last track without resizing the player");

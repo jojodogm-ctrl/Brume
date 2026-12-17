@@ -115,6 +115,7 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
         changed = true;
     }
     if (changed) {
+        media.headerUntil = media.moreUntil = 0;
         media.queueTop = 0;
         media.rampSteps = 0;
         media.pendingUntil = 0;
@@ -146,6 +147,7 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
             incoming.push_back({std::move(name),label(item,"artist")});
         }
         media.queueVersion = version;
+        media.moreUntil = 0;
         if (incoming.empty() && (!media.queue.empty() || !yyjson_is_true(yyjson_obj_get(state,"queueReady")))) {
             if (!media.queueUntil) media.queueUntil = now+2500;
         } else {
@@ -158,7 +160,13 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     if (media.queueUntil && volume<0) volume = media.volume;
     bool previous = yyjson_is_true(yyjson_obj_get(state,"previous"));
     bool next = yyjson_is_true(yyjson_obj_get(state,"next"));
-    bool controls = previous!=media.previous || next!=media.next || (media.volume<0)!=(volume<0);
+    int timeline = number(state,"timeline",INT_MAX);
+    media.duration = number(state,"duration",INT_MAX);
+    bool seekable = timeline>=0 && media.duration>0 && yyjson_is_true(yyjson_obj_get(state,"seekable"));
+    bool controls = previous!=media.previous || next!=media.next || (media.volume<0)!=(volume<0) ||
+                    seekable!=media.seekable || timeline!=media.timeline;
+    media.timeline = timeline;
+    media.seekable = seekable;
     media.volume = volume;
     media.previous = previous;
     media.next = next;

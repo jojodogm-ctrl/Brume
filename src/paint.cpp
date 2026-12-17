@@ -713,14 +713,14 @@ void Window::paintPlayer(Graphics& g) {
     else for (float dx : {-3.f,3.f}) box(g,{x+dx-1.6f,y-5.5f,3.2f,11},1,light);
     if (narrow) return;
 
-    if (m.artworkUntil || (m.queueUntil && p.rows>0)) requestFrame(45);
+    if (m.loadingTrack() || ((m.queueUntil || m.moreUntil) && p.rows>0)) requestFrame(45);
     bool grip = over(mediaGrip) || pressed.action==mediaGrip;
     box(g,{center-15,r.Y+5,30,3},1.5f,grip ? light : Color(0x50ffffff));
     bool music = m.music || (m.preview && m.preview->GetWidth()==m.preview->GetHeight());
     float thumb = std::lerp(33.f,music ? 38.f : 57.f,p.expand);
     RectF preview{r.X+9,r.Y+16-2*p.expand,thumb,33+5*p.expand};
     box(g,preview,7,Color(0xff202123));
-    if (m.artworkUntil || m.interrupted) Skeleton(animations).bar(g,preview,1,7);
+    if (m.loadingTrack()) Skeleton(animations).bar(g,preview,1,7);
     else if (m.preview) {
         GraphicsPath clip;
         rounded(clip,preview,7);
@@ -744,21 +744,33 @@ void Window::paintPlayer(Graphics& g) {
         return Color(BYTE(ink.GetAlpha()*amount),ink.GetRed(),ink.GetGreen(),ink.GetBlue());
     };
     float left = preview.GetRight()+9;
-    if (m.interrupted) {
+    bool seeking = pressed==Target{mediaSeek,int(t.view)} && seekValue>=0 && seekTimeline==m.timeline;
+    if (m.loadingTrack()) {
         float span = r.GetRight()-left-31;
         Skeleton(animations,p.title).bar(g,{left,r.Y+19,span*.92f,9});
         Skeleton(animations,p.artist).bar(g,{left,r.Y+39,span*.62f,7},.7f);
     } else if (p.title>0) {
         text(g,m.title.empty() ? t.page.title : m.title,{left,r.Y+14,r.GetRight()-left-27,19},12.5f,
              fade(over(mediaOpen) ? emphasis : light,p.title),bold);
-        if (p.artist>0)
+        if (seeking) {
+            auto time = [](int s) {
+                return std::to_wstring(s/60)+(s%60<10 ? L":0" : L":")+std::to_wstring(s%60);
+            };
+            text(g,time(int(std::lround(m.duration*double(seekValue)/1000)))+L" / "+time(m.duration),
+                 {left,r.Y+33,r.GetRight()-left-8,18},11.4f,light);
+        } else if (p.artist>0)
             text(g,m.artist.empty() ? hostName(t.page.url) : m.artist,{left,r.Y+33,r.GetRight()-left-10,18},
                  11.4f,fade(faint,p.artist));
     }
     if (p.progress>0) {
         float span = r.Width-24;
-        box(g,{r.X+12,y-23,span,2},1,fade(edge,p.progress));
-        if (m.progress>0) box(g,{r.X+12,y-23,span*m.progress/1000.f,2},1,fade(emphasis,p.progress));
+        float active = seeking ? 1.f : over(mediaSeek) ? hoverProgress : fading.action==mediaSeek ? 1-hoverProgress : 0;
+        float thickness = 2+2*active;
+        float top = y-22-thickness/2;
+        float fill = span*std::max(0,seeking ? seekValue : m.progress)/1000.f;
+        box(g,{r.X+12,top,span,thickness},2,fade(edge,p.progress));
+        if (fill>0) box(g,{r.X+12,top,fill,thickness},2,fade(emphasis,p.progress));
+        if (active>0) circle(g,r.X+12+fill,y-22,4.4f*active,fade(light,p.progress*active));
     }
     if (!p.volume && !p.header) return;
     auto state = g.Save();
@@ -781,6 +793,10 @@ void Window::paintPlayer(Graphics& g) {
         text(g,L"À suivre",{r.X+12,start-queueHeader,70,height},11.5f,fade(muted,p.header),bold);
         text(g,L"YouTube Music",{r.X+79,start-queueHeader,r.Width-91,height},
              10.5f,fade(faint,p.header),body,StringAlignmentFar);
+        if (m.moreUntil) {
+            float amount = progressSince(m.moreUntil-3000,160)*(1-progressSince(m.moreUntil-180,180));
+            Skeleton(animations,p.header*amount).bar(g,{r.GetRight()-81,start-4,69,2});
+        }
     }
     if (p.rows>0) {
         g.SetClip(RectF{r.X,start,r.Width,r.GetBottom()-start},CombineModeIntersect);

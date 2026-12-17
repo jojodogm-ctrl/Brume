@@ -176,7 +176,7 @@ void Window::resetFont(float factor) {
 
 void Window::mediaChanged(Tab& tab, bool refresh) {
     auto& media = tab.media;
-    if (!mediaWaiting && (media.queueUntil || media.artworkUntil))
+    if (!mediaWaiting && media.waiting())
         mediaWaiting = SetTimer(window,mediaWaitTimer,150,nullptr)!=0;
     if (!media.volumeReady && media.volume>=0) {
         media.volumeReady = true;
@@ -211,7 +211,16 @@ void Window::expireMedia() {
             m.artworkUntil = 0;
             changed = true;
         }
-        waiting |= m.queueUntil || m.artworkUntil;
+        if (m.headerUntil && now>=m.headerUntil) {
+            if (t->view==playerMotion.view) playerMotion.dirty = true;
+            m.headerUntil = 0;
+            changed = true;
+        }
+        if (m.moreUntil && now>=m.moreUntil) {
+            m.moreUntil = 0;
+            changed = true;
+        }
+        waiting |= m.waiting();
     }
     mediaWaiting = waiting;
     if (!waiting) KillTimer(window,mediaWaitTimer);
@@ -249,7 +258,7 @@ void Window::advanceEffects() {
         } else invalidate(mediaPanel);
     } else if (player>=0 && player<int(tabs.size())) {
         const auto& m = tabs[player]->media;
-        if (m.queueUntil || m.artworkUntil) invalidate(mediaPanel);
+        if (m.waiting()) invalidate(mediaPanel);
     }
 }
 
@@ -275,7 +284,7 @@ void Window::layoutPlayer() {
         motion.opacity = view ? 1 : 0;
     } else if (transition) {
         if (motion.frame) motion.previous = std::move(motion.frame);
-        bool pending = view && (tabs[player]->media.queueUntil || tabs[player]->media.artworkUntil);
+        bool pending = view && tabs[player]->media.waiting();
         motion.start = GetTickCount64()+(pending ? 105 : 0);
         motion.progress = 0;
         motion.from = motion.opacity;
@@ -341,6 +350,8 @@ void Window::layoutPlayer() {
     button(mediaGrip,0,-3,w,15,L"Glisser pour ajuster le lecteur · Double-clic pour la taille automatique");
     button(mediaOpen,5,12,p.title>0 ? w-33 : 40,40,media.title+L"\nAfficher l’onglet");
     button(mediaDismiss,w-26,p.closeY-11.5f,23,23,L"Masquer le lecteur");
+    if (p.progress>.5f && media.seekable && !media.interrupted && !media.headerUntil)
+        button(mediaSeek,12,p.playY-28,w-24,12,L"Position de lecture");
     if (media.previous) button(mediaPrevious,p.playX-p.spacing-15,p.playY-15,30,30,L"Précédent");
     button(mediaToggle,p.playX-17,p.playY-17,34,34,toggle);
     if (media.next) button(mediaNext,p.playX+p.spacing-15,p.playY-15,30,30,L"Suivant");
@@ -425,9 +436,9 @@ void Window::mediaAction(Target target) {
             if (!control(target) || media.queueUntil || target.row<0 || target.row>=int(media.queue.size())) return;
             action = L"queue:"+std::to_wstring(media.queueVersion)+L":"+std::to_wstring(target.row);
         }
-        if (SUCCEEDED(t.web->PostWebMessageAsString((L"brume:media:"+action).c_str())) &&
-            media.music && !media.queue.empty()) {
-            media.queueUntil = GetTickCount64()+4800;
+        if (SUCCEEDED(t.web->PostWebMessageAsString((L"brume:media:"+action).c_str()))) {
+            media.headerUntil = GetTickCount64()+2800;
+            if (media.music && !media.queue.empty()) media.queueUntil = GetTickCount64()+4800;
             mediaChanged(t,true);
         }
         break;
@@ -437,6 +448,20 @@ void Window::mediaAction(Target target) {
         break;
     default: break;
     }
+}
+
+void Window::seekAt(int x, bool commit) {
+    auto* track = control(pressed);
+    if (!track || player<0) return;
+    auto& t = *tabs[player];
+    auto& m = t.media;
+    if (!t.web || !m.seekable || seekTimeline!=m.timeline || pressed.index!=int(t.view)) return;
+    seekValue = std::clamp(int(std::lround((x/scale-track->box.X)*1000/track->box.Width)),0,1000);
+    if (commit) {
+        auto command = L"brume:media:seek:"+std::to_wstring(seekTimeline)+L":"+std::to_wstring(seekValue);
+        if (SUCCEEDED(t.web->PostWebMessageAsString(command.c_str()))) m.progress = seekValue;
+    }
+    invalidate(mediaPanel);
 }
 
 void Window::mediaVolumeAt(int x) {
@@ -995,7 +1020,7 @@ void Window::setHot(Target target) {
                t.action==extensionButton || t.index==-2 || t.action==collapse || t.action==menu ||
                t.action==glass || t.action==memory || t.action==back || t.action==forward ||
                t.action==reload || t.action==bookmark || t.action==downloads || t.action==installUpdate ||
-               t.action==section || t.action==preference || t.action==chooseEngine;
+               t.action==section || t.action==preference || t.action==chooseEngine || t.action==mediaSeek;
     };
     invalidateTarget(fading);
     invalidateTarget(hot);
@@ -1255,6 +1280,10 @@ Target Window::dropTarget(POINT pt) const {
 }
 
 void Window::cancelDrag() {
+    if (seekValue>=0) {
+        seekValue = seekTimeline = -1;
+        invalidate(mediaPanel);
+    }
     bool active = dragging;
     bool divider = pressed.action==sidebarGrip;
     bool resized = divider || pressed.action==mediaGrip;
@@ -1915,6 +1944,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             resizeGrip(pt.x);
             return 0;
         }
+        if (pressed.action==mediaSeek && GetCapture()==window) {
+            seekAt(pt.x,false);
+            return 0;
+        }
         if (pressed.action==mediaVolume && GetCapture()==window) {
             mediaVolumeAt(pt.x);
             return 0;
@@ -2003,6 +2036,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             gripStart = sidebar;
         }
         if (pressed.action==mediaVolume) mediaVolumeAt(pt.x);
+        if (pressed.action==mediaSeek && player>=0) {
+            seekTimeline = tabs[player]->media.timeline;
+            seekAt(pt.x,false);
+        }
         dragSource = pressed.action==tab ? tabs[pressed.index].get() : nullptr;
         if (flyout && !flyout->settings && pressed.action!=extensionButton) closeExtension();
         if (editing==homeField && pressed.action==preference && pressed.index==pref::home) {
@@ -2020,6 +2057,11 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         cancelDrag();
         return 0;
     case WM_LBUTTONUP: {
+        if (pressed.action==mediaSeek) {
+            seekAt(pt.x,true);
+            cancelDrag();
+            return 0;
+        }
         if (pressed.action==mediaGrip || pressed.action==mediaVolume) {
             if (pressed.action==mediaGrip) resizeGrip(pt.y,true);
             else mediaVolumeAt(pt.x);
@@ -2083,6 +2125,13 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
                 if (!step) step = (delta>0)-(delta<0);
                 if (!playerLayout.rows || media.queueUntil) return 0;
                 int top = std::clamp(media.queueTop-step,0,playerLayout.maxTop);
+                if (step<0 && top+4>=playerLayout.maxTop && !media.moreUntil && media.music && t.web) {
+                    auto command = L"brume:media:more:"+std::to_wstring(media.queueVersion);
+                    if (SUCCEEDED(t.web->PostWebMessageAsString(command.c_str()))) {
+                        media.moreUntil = GetTickCount64()+3200;
+                        mediaChanged(t,false);
+                    }
+                }
                 if (top!=media.queueTop) {
                     media.queueTop = top;
                     recalculate();

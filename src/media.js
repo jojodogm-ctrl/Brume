@@ -15,6 +15,7 @@
     let cover, artworkKey = '', requested = '', hasArtwork = false;
     let revision = 0, pendingLevel, levelUntil = 0;
     let tracks = [], queueVersion = 0, sentQueue = -1, songId = '', songCover, queueReady = false;
+    let position, timeline = 0, trackKey = '';
 
     if (session) {
         const register = session.setActionHandler.bind(session);
@@ -23,6 +24,13 @@
             if (action) actions.set(name, action);
             else actions.delete(name);
         };
+        if (session.setPositionState) {
+            const update = session.setPositionState.bind(session);
+            session.setPositionState = state => {
+                update(state);
+                position = state?.duration ? {...state, at:performance.now()} : null;
+            };
+        }
     }
 
     function button(command) {
@@ -96,12 +104,16 @@
         let current = items?.findIndex(item => item?.selected) ?? -1;
         if (current < 0 && id && items) current = items.findIndex(item => item?.videoId === id);
         let rows;
-        if (current < 0 && queue) {
-            rows = [...queue.querySelectorAll('ytmusic-player-queue-item')];
-            current = rows.findIndex(row => row.hasAttribute('selected') ||
+        const nodes = queue?.querySelectorAll('ytmusic-player-queue-item');
+        if (nodes && (current < 0 || nodes.length > items?.length)) {
+            let selected = Array.prototype.findIndex.call(nodes, row => row.hasAttribute('selected') ||
                 ['playing','paused'].includes(row.getAttribute('play-button-state')) ||
                 row.getAttribute('aria-current') === 'true');
-            if (current < 0 && id) current = rows.findIndex(row => row.data?.videoId === id);
+            if (selected < 0 && id) selected = Array.prototype.findIndex.call(nodes,row => row.data?.videoId === id);
+            if (selected >= 0 && (current < 0 || nodes.length-selected > items.length-current)) {
+                current = selected;
+                rows = nodes;
+            }
         }
         const selected = rows ? rows[current]?.data : items?.[current];
         const next = [];
@@ -127,6 +139,23 @@
         songCover = selected?.thumbnail?.thumbnails?.at(-1)?.url;
         tracks = next;
         return queue;
+    }
+
+    function extendQueue(version) {
+        const queue = readQueue();
+        if (!queue || version !== queueVersion || !queueReady) return refresh();
+        const end = queue.querySelector('ytmusic-continuation-item-renderer, #continuations') ||
+            queue.querySelector('ytmusic-player-queue-item:last-of-type');
+        const contents = queue.querySelector('#contents');
+        const containers = new Set([contents, queue]);
+        for (let node=end?.parentElement; node && node!==queue; node=node.parentElement)
+            if (node.scrollHeight>node.clientHeight) containers.add(node);
+        for (const node of containers) {
+            if (!node) continue;
+            node.scrollTop = node.scrollHeight;
+            node.dispatchEvent(new Event('scroll'));
+        }
+        setTimeout(() => { if (watching && version === queueVersion) refresh(); }, 180);
     }
 
     function playQueued(version, index) {
@@ -222,6 +251,34 @@
         load();
     }
 
+    function playback() {
+        if (player && Number.isFinite(player.duration) && player.duration>0) {
+            return {length:player.duration, current:player.currentTime,
+                seekable:!!player.seekable.length || actions.has('seekto')};
+        }
+        if (position && Number.isFinite(position.duration) && actions.has('seekto')) {
+            const elapsed = session.playbackState==='playing' ? (performance.now()-position.at)/1000 : 0;
+            return {length:position.duration,current:(position.position || 0)+elapsed*(position.playbackRate || 1),
+                seekable:true};
+        }
+        return {length:0,current:0,seekable:false};
+    }
+
+    function seek(version, value) {
+        const state = playback();
+        if (timeline!==version || !state.seekable || !Number.isInteger(value) || value<0 || value>1000) return;
+        const seekTime = state.length*value/1000;
+        try {
+            if (player?.seekable.length) player.currentTime = seekTime;
+            else {
+                actions.get('seekto')({action:'seekto',seekTime,fastSeek:false});
+                if (position) position = {...position,position:seekTime,at:performance.now()};
+            }
+        } catch {}
+        last = 'seek';
+        refresh();
+    }
+
     function refresh(started) {
         clearTimeout(timer);
         const meta = session?.metadata;
@@ -270,10 +327,15 @@
         const slider = volumeControl();
         const volume = slider ? slider.valueAsNumber / (Number(slider.max) || 1) :
             player ? (player.muted ? 0 : player.volume) : -1;
-        const current = player?.currentTime || 0, length = player?.duration || 0;
+        const {current,length,seekable} = playback();
         const level = Math.round(volume * 100);
         if (level === pendingLevel || performance.now() >= levelUntil) pendingLevel = undefined;
         if (music && watching) readQueue();
+        const key = [songId,meta?.title || document.title,meta?.artist,player?.currentSrc].join('\n');
+        if (key !== trackKey) {
+            trackKey = key;
+            ++timeline;
+        }
         const queue = music && watching && sentQueue !== queueVersion ?
             tracks.map(({title,artist}) => ({title,artist})) : undefined;
         const state = JSON.stringify({
@@ -282,7 +344,8 @@
             paused, volume: pendingLevel ?? level, revision, music, queue, queueVersion, queueReady,
             previous: !!button('previoustrack') || actions.has('previoustrack'),
             next: !!button('nexttrack') || actions.has('nexttrack'),
-            progress: length > 0 && isFinite(length) ? Math.round(1000 * current / length) : -1
+            seekable, timeline, duration: Math.round(length),
+            progress: length>0 ? Math.max(0,Math.min(1000,Math.round(1000*current/length))) : -1
         });
         if (state !== last) {
             bridge.postMessage('media:' + state);
@@ -314,7 +377,12 @@
             refresh();
             return;
         }
-        if (command.startsWith('queue:') && music && watching) {
+        if (command.startsWith('more:') && music && watching) {
+            return extendQueue(Number(command.slice(5)));
+        } else if (command.startsWith('seek:')) {
+            const [,version,value] = command.split(':').map(Number);
+            return seek(version,value);
+        } else if (command.startsWith('queue:') && music && watching) {
             const [,version,index] = command.split(':').map(Number);
             playQueued(version, index);
         } else if (command.startsWith('fade:')) {
