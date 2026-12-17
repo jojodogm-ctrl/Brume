@@ -736,6 +736,81 @@ public:
         std::puts("Download history restore, missing files and clear passed");
     }
 
+    void checkSignIn(TestSite& site) {
+        TestSite provider;
+        prefs.limit = 1;
+        visit(site.url(81));
+        wait(81);
+        auto source = current().view;
+        auto base = provider.url(82);
+        auto script = LR"JS((() => {
+            const url = ')JS"+base+LR"JS(';
+            const button = document.body.appendChild(document.createElement('button'));
+            button.id = 'signIn';
+            let child;
+            button.onclick = () => {
+                child = window.open(window.blankFirst ? 'about:blank' : url, 'signin', 'width=420,height=550');
+                if (window.blankFirst && child) child.location = url;
+            };
+            window.addEventListener('message', e => {
+                if (e.origin===new URL(url).origin && e.source===child && e.data==='complete')
+                    document.title = 'Signed in';
+            });
+        })())JS";
+        scriptResult(current().web.Get(),script.c_str());
+        for (int mode : {0,1,2}) {
+            options[pref::popup] = mode;
+            scriptResult(current().web.Get(),mode==1 ? L"window.blankFirst=true" : L"window.blankFirst=false");
+            check(SUCCEEDED(current().web->CallDevToolsProtocolMethod(L"Runtime.evaluate",
+                LR"JS({"expression":"document.getElementById('signIn').click()","userGesture":true})JS",nullptr)),
+                "Click sign-in button");
+            if (mode==2) {
+                pump(500);
+                check(tabs.size()==1,"Respect the popup blocking preference");
+                break;
+            }
+            check(pump(8000,[&] { return tabs.size()==2 && tabs.back()->page.title==L"Page 82" &&
+                                         tabs.back()->web && !tabs.back()->loading; }),"Open provider on a second origin");
+            maintain(true);
+            check((current().view==source)==(mode==1) && loaded()==2,"Keep the opener alive with a one-page limit");
+            auto* popup = tabs.back()->web.Get();
+            check(scriptResult(popup,L"!!window.opener")==L"true","Return a connected popup");
+            popup->ExecuteScript(L"location.replace('/page/83')",nullptr);
+            check(pump(5000,[&] { return tabs.back()->page.title==L"Page 83" && !tabs.back()->loading; }),
+                  "Follow the provider redirect");
+            if (mode==1) {
+                open({site.url(84),{}});
+                wait(84);
+            }
+            save();
+            auto state = loadSession(profileDirectory()/"session.dat");
+            check(state.tabs.size()==size_t(1+mode) && state.active==mode && state.tabs[0].url==site.url(81),
+                  "Exclude transient sign-in URLs from the saved session");
+            auto complete = L"window.opener.postMessage('complete','"+site.url(81)+L"'); window.close()";
+            popup->ExecuteScript(complete.c_str(),nullptr);
+            check(pump(5000,[&] { return tabs.size()==size_t(1+mode) && tabs.front()->view==source &&
+                                        tabs.front()->page.title==L"Signed in"; }),"Return the result and close the provider");
+            if (mode==1) {
+                check(current().page.url==site.url(84),"A background sign-in does not steal focus");
+                close(prefs.active);
+            }
+            check(current().view==source,"Return to the original page");
+            check(!current().children,"Release the opener after sign-in");
+            scriptResult(current().web.Get(),L"document.title='Page 81'");
+            wait(81);
+        }
+        options[pref::popup] = 0;
+        auto link = L"const link = document.body.appendChild(document.createElement('a'));"
+                    L"link.href = '"+base+L"'; link.target = '_blank'; link.rel = 'noopener';";
+        scriptResult(current().web.Get(),link.c_str());
+        current().web->CallDevToolsProtocolMethod(L"Runtime.evaluate",
+            LR"JS({"expression":"document.body.lastElementChild.click()","userGesture":true})JS",nullptr);
+        wait(82);
+        check(scriptResult(current().web.Get(),L"window.opener===null")==L"true","Preserve noopener isolation");
+        close(prefs.active);
+        std::puts("Cross-origin popup, redirects, opener, postMessage, background return and noopener passed");
+    }
+
     void checkPageRecovery(TestSite& site) {
         using enum Action;
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -1336,7 +1411,10 @@ public:
             screenshot(1280,820,1,L".deps/store.png");
             click({pageDown});
             pump(250);
-            screenshot(1280,820,1,L".deps/store-extra.png");
+            check(has({pageUp}),"Reach the second catalog page");
+            // Changing the grid size here also changes which products fit on the first page.
+            screenshot(std::lround(width*scale),std::lround(height*scale),scale/densityScale[prefs.density],
+                       L".deps/store-extra.png");
             click({pageUp});
             pump(250);
             screenshot(1600,1025,1.25f,L".deps/store-125.png");
@@ -2139,6 +2217,13 @@ int run() {
         check(legacy.addToBar(old),"Restore legacy bookmark to bar");
         legacy.separatePins({old});
         check(!legacy.hiddenFromBar(old.url),"Migrate pins only once");
+    }
+    {
+        auto signin = folder / "signin";
+        check(std::filesystem::create_directory(signin),"Sign-in profile");
+        Harness app(signin);
+        check(app.create(),"Create popup window");
+        app.checkSignIn(site);
     }
     {
         auto recovery = folder / "recovery";

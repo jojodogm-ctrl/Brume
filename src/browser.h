@@ -25,6 +25,12 @@ struct Download {
     ComPtr<IDataObject> dragData() const;
 };
 
+struct WindowRequest {
+    ComPtr<ICoreWebView2NewWindowRequestedEventArgs> args;
+    ComPtr<ICoreWebView2Deferral> wait;
+    ~WindowRequest() { if (wait) wait->Complete(); }
+};
+
 struct Tab {
     Page page;
     std::wstring pinUrl;
@@ -36,13 +42,17 @@ struct Tab {
     bool back = false, forward = false, audio = false, edited = false;
     bool sleeping = false, suspending = false, keep = false;
     int downloads = 0;
+    unsigned long long opener = 0;
+    unsigned children = 0;
+    bool popup = false;
+    std::shared_ptr<WindowRequest> request;
     int volume = 100;
     int scrollY = 0, lastTrimY = 0;
     bool restoreScroll = false;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
 
-    bool protectedPage() const { return audio || edited || keep || downloads > 0; }
+    bool protectedPage() const { return audio || edited || keep || downloads > 0 || opener || children; }
     bool live() const { return creating || controller; }
 };
 
@@ -139,6 +149,7 @@ private:
     void attach(Tab& tab);
     void finishDownload(Download& item, unsigned long long view);
     void discard(Tab& tab);
+    void unlinkPopup(Tab& tab);
     void fail(Tab& tab);
     void suspend(Tab& tab);
     int viewportHeight() const;

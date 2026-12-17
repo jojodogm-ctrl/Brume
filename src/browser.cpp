@@ -98,7 +98,12 @@ void Browser::save() {
     if (!ready) return;
     KillTimer(window, saveTimer);
     Session state = prefs;
+    auto* active = &current();
+    while (auto* parent = find(active->opener)) active = parent;
+    state.active = 0;
     for (auto& tab : tabs) {
+        if (tab->opener) continue;
+        if (tab.get()==active) state.active = int(state.tabs.size());
         state.tabs.push_back(tab->page);
         state.tabPins.push_back(tab->pinUrl.empty() ? -1 : pinIndex(tab->pinUrl));
     }
@@ -167,7 +172,8 @@ void Browser::open(Page page, bool background, std::wstring pinUrl) {
 void Browser::close(int index) {
     if (index < 0 || index >= int(tabs.size())) return;
     Tab& t = *tabs[index];
-    if (!t.page.url.empty()) {
+    auto opener = t.opener;
+    if (!t.page.url.empty() && !opener) {
         closed.emplace_front(t.page,t.pinUrl);
         if (closed.size() > 20) closed.pop_back();
     }
@@ -183,6 +189,8 @@ void Browser::close(int index) {
         int next = prefs.active;
         for (int i = 0; i < int(tabs.size()); ++i)
             if (tabs[i]->lastActive > tabs[next]->lastActive) next = i;
+        if (opener) for (int i=0; i<int(tabs.size()); ++i)
+            if (tabs[i]->view==opener) next = i;
         prefs.active = next;
         select(next);
     } else changed();
@@ -407,7 +415,19 @@ void Browser::visibility(bool value) {
     if (minimized) maintain();
 }
 
+void Browser::unlinkPopup(Tab& t) {
+    if (auto* parent = find(t.opener)) --parent->children;
+    t.opener = 0;
+}
+
 void Browser::discard(Tab& t) {
+    unlinkPopup(t);
+    if (t.children) {
+        for (auto& child : tabs) if (child->opener==t.view) child->opener = 0;
+        t.children = 0;
+    }
+    t.popup = false;
+    t.request.reset();
     if (&t==&current()) KillTimer(window,ecoTimer);
     t.nextTrim = 0;
     if (trimming && trimming==t.view) finishTrim();
@@ -705,7 +725,7 @@ void Browser::attach(Tab& tab) {
             LPWSTR raw = nullptr;
             args->get_Uri(&raw);
             auto url = take(raw);
-            if (!t || !isWebUrl(url)) {
+            if (!t || (!isWebUrl(url) && !(t->popup && url==L"about:blank"))) {
                 args->put_Cancel(TRUE);
                 if (t) notify(L"Adresse non prise en charge");
                 return;
@@ -775,7 +795,15 @@ void Browser::attach(Tab& tab) {
                 BOOL success = false;
                 args->get_IsSuccess(&success);
                 if (success && !t->page.url.empty()) {
-                    if (options[pref::record]) library.remember(t->page,false);
+                    if (t->opener) {
+                        t->web->ExecuteScript(L"window.opener !== null",
+                            HANDLER(ICoreWebView2ExecuteScriptCompletedHandler,
+                            [this,activeView,completed](HRESULT hr,LPCWSTR value) {
+                                auto* tab = activeView();
+                                if (tab && tab->navigation==completed && SUCCEEDED(hr) && value && !wcscmp(value,L"false"))
+                                    unlinkPopup(*tab);
+                            }));
+                    } else if (options[pref::record]) library.remember(t->page,false);
                     scheduleEco(*t);
                 }
                 if (t->restoreScroll && t->scrollY) {
@@ -807,9 +835,34 @@ void Browser::attach(Tab& tab) {
             LPWSTR raw = nullptr;
             args->get_Uri(&raw);
             auto url = take(raw);
-            if (!isWebUrl(url)) return;
+            if (!isWebUrl(url) && !url.empty() && url!=L"about:blank") return;
             bool background = options[pref::popup]==1 || GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MBUTTON) < 0;
-            queue([this, url, background] { open({url, hostName(url)}, background); });
+            auto request = std::make_shared<WindowRequest>();
+            request->args = args;
+            if (FAILED(args->GetDeferral(&request->wait))) return;
+            queue([this,activeView,request,url,background] {
+                auto* parent = activeView();
+                if (!parent || !environment) return;
+                if (int(tabs.size())>=maxPages) return notify(L"Limite d’onglets atteinte");
+                auto& child = *tabs.emplace_back(std::make_unique<Tab>());
+                if (isWebUrl(url)) child.page = {url,hostName(url)};
+                child.popup = true;
+                child.request = request;
+                child.opener = parent->view;
+                ++parent->children;
+                create(child);
+                if (!background && !child.failed) select(int(tabs.size())-1);
+                else changed();
+            });
+        }), &token);
+    web->add_WindowCloseRequested(HANDLER(ICoreWebView2WindowCloseRequestedEventHandler,
+        [this,activeView](auto*,auto*) {
+            queue([this,activeView] {
+                auto* t = activeView();
+                if (!t || !t->popup) return;
+                for (int i=0; i<int(tabs.size()); ++i)
+                    if (tabs[i].get()==t) return close(i);
+            });
         }), &token);
     if (auto v18 = QUERY(web, ICoreWebView2_18)) {
         v18->add_LaunchingExternalUriScheme(HANDLER(ICoreWebView2LaunchingExternalUriSchemeEventHandler,
@@ -851,6 +904,11 @@ void Browser::attach(Tab& tab) {
     auto navigate = [this, activeView](HRESULT, LPCWSTR) {
         if (auto* t = activeView()) {
             t->creating = false;
+            // WebView2 must perform the original navigation to keep window.opener and POST data.
+            if (auto request = std::move(t->request)) {
+                if (!t->opener || FAILED(request->args->put_NewWindow(t->web.Get()))) fail(*t);
+                return;
+            }
             if (t->page.url.empty()) {
                 t->loading = false;
                 redraw();
