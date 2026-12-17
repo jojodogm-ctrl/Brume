@@ -122,7 +122,7 @@ struct Runtime {
         return added(result.wait("Change extension", fail));
     }
 
-    void page(bool marked, bool filtered = false) {
+    std::wstring pageState() {
         EventRegistrationToken token{};
         Result<bool> navigation;
         success(web->add_NavigationCompleted(HANDLER(ICoreWebView2NavigationCompletedEventHandler,
@@ -137,7 +137,16 @@ struct Runtime {
         Result<std::wstring> value;
         success(web->ExecuteScript(L"[!!window.controlLoaded, !!window.adLoaded, !!document.body.dataset.marker]",
             HANDLER(ICoreWebView2ExecuteScriptCompletedHandler, value.callbackFn())), "Read page state");
-        auto actual = value.wait("Read script results");
+        return value.wait("Read script results");
+    }
+
+    void page(bool marked, bool filtered = false) {
+        auto deadline = GetTickCount64()+20000;
+        auto actual = pageState();
+        while (filtered && actual==L"[true,true,false]" && GetTickCount64()<deadline) {
+            pump([next=GetTickCount64()+500] { return GetTickCount64()>=next; });
+            actual = pageState();
+        }
         std::wstring expected = filtered ? L"[true,false," : L"[true,true,";
         expected += marked ? L"true]" : L"false]";
         if (actual != expected) {
@@ -194,19 +203,12 @@ void run(const fs::path& directory) {
         auto package = fs::path("dist/Extensions") / name;
         auto folder = directory / name;
         fs::copy(package,folder,fs::copy_options::recursive);
-        auto ready = [&] {
-            if (std::string_view(name)=="uBO") {
-                pump([stop=GetTickCount64()+6500] { return GetTickCount64() >= stop; });
-            }
-        };
         items = app.install(folder);
         check(items.size()==1 && items[0].enabled,"Install blocker");
-        ready();
         app.page(false,true);
         app.stop();
         app.start(directory);
         check(app.list().at(0).id==items[0].id,"Blocker after restart");
-        ready();
         app.page(false,true);
         app.change(items[0].id,false);
         app.page(false);
