@@ -289,6 +289,13 @@ void glyph(Graphics& g, Action action, float x, float y, Color ink, bool on = fa
         g.DrawPath(&p,&path);
         break;
     }
+    case togglePane: {
+        float s = on ? -1.f : 1.f;
+        l(-7,-7,-7,7);
+        l(1+3*s,-5,1-2*s,0);
+        l(1-2*s,0,1+3*s,5);
+        break;
+    }
     case collapse: {
         GraphicsPath path;
         rounded(path,{-8,-7,16,14},3);
@@ -628,9 +635,8 @@ void Window::drawDropTargets(Graphics& g) {
             return;
         }
         auto* entry = control({importer,-2});
-        if (!entry) return;
-        float x = entry->box.GetRight()+5;
-        float y = entry->box.Y+entry->box.Height/2;
+        float x = entry ? entry->box.GetRight()+5 : sidebar+5;
+        float y = 53;
         marker(x,y-9,y+10,true);
         RectF slot{x+6,y-11,28*std::lerp(.8f,1.f,dropProgress),22};
         box(g,slot,6,Color(BYTE(18+16*dropProgress),255,255,255));
@@ -938,8 +944,8 @@ void Window::draw(Graphics& g) {
         return Color(BYTE(255*fade),color.GetRed(),color.GetGreen(),color.GetBlue());
     };
     if (openness>.45f && visible.IntersectsWith(RectF{0,splitY,sidebar,32})) {
-        text(g,L"Espace",{16,splitY+2,sidebar-32,26},12,labelInk(muted),bold);
-        line(g,Color(BYTE(25*openness),255,255,255),70,splitY+16,sidebar-14,splitY+16,1);
+        text(g,L"Espace",{paneOffset+16,splitY+2,sidebar-paneOffset-32,26},12,labelInk(muted),bold);
+        line(g,Color(BYTE(25*openness),255,255,255),paneOffset+70,splitY+16,sidebar-14,splitY+16,1);
     }
     auto& b = urlBox;
     bool empty = active.page.url.empty();
@@ -1052,7 +1058,7 @@ void Window::draw(Graphics& g) {
         } else {
             if (a==closeTab && dragging && pressed==Target{tab,i}) continue;
             if (a==closeTab && (i!=prefs.active || panel!=none) && hot!=Target{tab,i} && !hovered) continue;
-            bool on = (a==bookmark && pinIndex(active.page.url)>=0) ||
+            bool on = (a==togglePane && options[pref::hideSidebar]) || (a==bookmark && pinIndex(active.page.url)>=0) ||
                       (a==glass && backdrop!=Backdrop::solid) || (a==maximize && IsZoomed(window));
             Color ink = a==bookmark && on ? peach : a==memory && prefs.eco ? emphasis : hovered || a==panel ? light : muted;
             if ((a==back && !active.back) || (a==forward && !active.forward)) ink = Color(0x9dcacaca);
@@ -1072,7 +1078,7 @@ void Window::draw(Graphics& g) {
         }
     }
     auto bar = [&](float top, float step, int offset, int rows, int total) {
-        if (rows>=total || rows<=0) return;
+        if (!sidebar || rows>=total || rows<=0) return;
         float available = rows*step-6, h = std::max(16.f,available*rows/total);
         float y = top + (available-h)*offset/(total-rows);
         box(g,{sidebar-5,y,2,h},1,Color(0x55ffffff));

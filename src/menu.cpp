@@ -55,6 +55,8 @@ wchar_t iconForCommand(UINT id, Target context, std::wstring_view label) {
     case settings: return 0xe713;
     case downloads: return 0xe896;
     case collapse: return 0xe89f;
+    case togglePane: return 0xe700;
+    case hideImport: return 0xe711;
     case glass: return 0xe790;
     case memory: return 0xec0a;
     case fullscreen: return 0xe740;

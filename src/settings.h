@@ -40,7 +40,7 @@ enum Key {
     autofill, autosave, clearAutofill, clearPasswords, vaults,
     eco, limit, showRam, discard, folder, systemFolder, askPath, showDownloads, clearDownloads,
     language, translation, spelling, motion, statusBar, tools, dialogs, accelerator, reset, sitePermissions,
-    autoUpdate, checkUpdate, defaultBrowser, googleSuggestions, count
+    autoUpdate, checkUpdate, defaultBrowser, googleSuggestions, hideSidebar, showImport, count
 };
 
 struct Item {
@@ -68,7 +68,9 @@ inline constexpr Item items[] = {
     {glass,appearance,L"Fond de la fenêtre",L"Choisis la transparence du cadre de Brume.",L"Opaque|Flouté|Transparent",1},
     {density,appearance,L"Taille de l’interface",L"Adapte le texte, les boutons et le volet.",L"90 %|100 %|115 %|130 %",1},
     {compact,appearance,L"Volet réduit",L"Afficher uniquement les icônes des onglets."},
+    {hideSidebar,appearance,L"Masquer le volet",L"Utilise le bouton en haut à gauche pour le réafficher."},
     {bookmarks,appearance,L"Barre de favoris",L"Afficher les favoris sous la barre d’adresse.",L"",1},
+    {showImport,appearance,L"Bouton d’importation",L"Afficher « Importer mes données » dans la barre de favoris.",L"",1},
     {landscape,appearance,L"Paysage et horloge",L"Afficher la montagne et la recherche sur un nouvel onglet."},
     {scheme,appearance,L"Thème des sites",L"Couleur demandée aux sites compatibles.",L"Système|Clair|Sombre"},
     {tracking,privacy,L"Prévention du suivi",L"Le mode strict peut gêner le fonctionnement de certains sites.",L"Désactivée|Simple|Équilibrée|Stricte",2},

@@ -41,11 +41,10 @@ float expandedWidth(float w, int preferred) {
     return std::clamp(float(preferred),184.f,std::clamp(w-538.f,184.f,440.f));
 }
 
-RectF pageBounds(float w, float h, float openness, bool bar, bool full, int preferred) {
+RectF pageBounds(float w, float h, float sidebar, bool bar, bool full) {
     if (full) return {0,0,w,h};
-    float left = std::round(std::lerp(54.f,expandedWidth(w,preferred),openness));
     float top = bar ? 68.f : 40.f;
-    return {left,top,w-left-9,h-top-9};
+    return {sidebar,top,w-sidebar-9,h-top-9};
 }
 
 bool desktopBlur(HWND window, bool enabled) {
@@ -275,8 +274,8 @@ void Window::advanceEffects() {
 }
 
 void Window::layoutPlayer() {
-    player = full || inSettings() ? -1 : playingTab();
-    bool compact = sidebar<182;
+    player = full || inSettings() || !sidebar ? -1 : playingTab();
+    bool compact = sidebar-paneOffset<182;
     companion = player<0 || compact ? -1 : playingTab(player);
     for (int i=0;i<int(tabs.size());++i) {
         auto& t = *tabs[i];
@@ -343,7 +342,7 @@ void Window::layoutPlayer() {
     if (transition) motion.targetHeight = h;
     if (motion.start && h==motion.targetHeight && motion.oldHeight>=56 && !compact)
         h = std::round(std::lerp(motion.oldHeight,h,motion.progress));
-    mediaPanel = {8,height-44-h,sidebar-16,h};
+    mediaPanel = {8+paneOffset,height-44-h,sidebar-paneOffset-16,h};
     tabBottom = mediaPanel.Y-5;
     auto button = [&](Action action,float x,float y,float w,float height,std::wstring hint,int row=-1) {
         controls.push_back({{action,int(t.view),row},{mediaPanel.X+x,mediaPanel.Y+y,w,height},std::move(hint)});
@@ -526,19 +525,28 @@ void Window::recalculate() {
     auto addControl = [this](Action a, RectF b, std::wstring text = {}, int i = -1) {
         controls.push_back({{a,i},b,std::move(text)});
     };
-    if (!slideDuration && pressed.action!=sidebarGrip) openness = prefs.compact ? 0.f : 1.f;
-    page = pageBounds(width,height,openness,prefs.bookmarkBar,full,options.sidebarWidth);
+    if (!slideDuration && pressed.action!=sidebarGrip) {
+        openness = prefs.compact ? 0.f : 1.f;
+        paneVisible = options[pref::hideSidebar] ? 0.f : 1.f;
+    }
+    float paneWidth = std::round(std::lerp(54.f,expandedWidth(width,options.sidebarWidth),openness));
+    page = pageBounds(width,height,std::round(paneWidth*paneVisible),prefs.bookmarkBar,full);
     sidebar = page.X;
+    paneOffset = sidebar-paneWidth;
     tabOrder.clear();
     for (int i=0; i<int(tabs.size()); ++i)
         if (tabs[i]->pinUrl.empty()) tabOrder.push_back(i);
     layoutPlayer();
     if (inSettings()) return settingsControls();
     if (!full) {
-        addControl(collapse,{12-2*openness,4,30,30},prefs.compact ? L"Déplier le volet   Ctrl+B" : L"Réduire le volet   Ctrl+B");
-        addControl(back,{sidebar,4,28,30},L"Précédent   Alt+←");
-        addControl(forward,{sidebar+30,4,28,30},L"Suivant   Alt+→");
-        addControl(reload,{sidebar+60,4,28,30},current().loading ? L"Arrêter" : L"Actualiser   F5");
+        bool hidden = options[pref::hideSidebar];
+        addControl(collapse,{10,4,30,30},hidden ? L"Afficher le volet   Ctrl+B" :
+                   prefs.compact ? L"Déplier le volet   Ctrl+B" : L"Réduire le volet   Ctrl+B");
+        addControl(togglePane,{42,4,30,30},hidden ? L"Afficher le volet" : L"Masquer le volet");
+        float navigation = std::max(80.f,sidebar);
+        addControl(back,{navigation,4,28,30},L"Précédent   Alt+←");
+        addControl(forward,{navigation+30,4,28,30},L"Suivant   Alt+→");
+        addControl(reload,{navigation+60,4,28,30},current().loading ? L"Arrêter" : L"Actualiser   F5");
         float right = width-138;
         addControl(minimize,{right,0,46,38},L"Réduire");
         addControl(maximize,{right+46,0,46,38},IsZoomed(window) ? L"Restaurer" : L"Agrandir");
@@ -550,7 +558,7 @@ void Window::recalculate() {
             right -= 32;
             addControl(installUpdate,{right,4,30,30},updateStatus);
         }
-        float left = sidebar+98;
+        float left = navigation+98;
         int count = std::clamp(int((right-left-218)/32),0,int(shortcuts.size()));
         right -= count*32;
         for (int i=0; i<count; ++i)
@@ -568,8 +576,10 @@ void Window::recalculate() {
 
         if (prefs.bookmarkBar) {
             float x = sidebar+5;
-            addControl(importer,{x,40,151,26},L"Importer depuis un autre navigateur   Ctrl+Maj+I",-2);
-            x += 153;
+            if (options[pref::showImport]) {
+                addControl(importer,{x,40,151,26},L"Importer depuis un autre navigateur   Ctrl+Maj+I",-2);
+                x += 153;
+            }
             for (int i=0; i<int(links.size()); ++i) {
                 auto& link = links[i];
                 if (x + link.width > width-12) break;
@@ -577,7 +587,9 @@ void Window::recalculate() {
                 x += link.width+2;
             }
         }
-
+    }
+    if (sidebar>0) {
+        auto firstControl = controls.size();
         int countPins = int(prefs.pins.size());
         int smallRows = std::min(countPins,std::max(1,int((tabBottom-pinsY-156)/40)));
         int wideRows = std::min((countPins+2)/3,std::max(1,int((tabBottom-pinsY-156)/54)));
@@ -597,7 +609,7 @@ void Window::recalculate() {
                        title(site)+L"\n"+hostName(site.url),i);
         }
         float newY = splitY+std::lerp(4.f,34.f,openness);
-        addControl(add,{8,newY,sidebar-16,32},L"Nouvel onglet   Ctrl+T");
+        addControl(add,{8,newY,paneWidth-16,32},L"Nouvel onglet   Ctrl+T");
         tabsY = newY+tabHeight;
         tabRows = std::max(1,int((tabBottom-tabsY-9)/tabHeight));
         tabTop = std::clamp(tabTop,0,std::max(0,int(tabOrder.size())-tabRows));
@@ -611,18 +623,20 @@ void Window::recalculate() {
             if (!t.page.url.empty() && !t.live()) tipText += L"  ·  Déchargé";
             else if (t.sleeping) tipText += L"  ·  En veille";
             else if (t.protectedPage()) tipText += L"  ·  Gardé en mémoire";
-            addControl(tab,{8,y,sidebar-16,32},tipText,i);
+            addControl(tab,{8,y,paneWidth-16,32},tipText,i);
             if (openness>.5f)
-                addControl(closeTab,{sidebar-37,y+4,24,24},L"Fermer l’onglet   Ctrl+W",i);
+                addControl(closeTab,{paneWidth-37,y+4,24,24},L"Fermer l’onglet   Ctrl+W",i);
         }
-        if (sidebar>=182) {
+        if (paneWidth>=182) {
             addControl(favorites,{7,height-35,28,28},L"Favoris   Ctrl+Maj+O",-2);
             addControl(history,{39,height-35,28,28},L"Historique   Ctrl+H",-2);
-            float extra = prefs.showMemory ? std::min(67.f,sidebar-136) : 0;
-            addControl(memory,{sidebar-68-extra,height-35,28+extra,28},L"Économie de mémoire");
+            float extra = prefs.showMemory ? std::min(67.f,paneWidth-136) : 0;
+            addControl(memory,{paneWidth-68-extra,height-35,28+extra,28},L"Économie de mémoire");
         }
-        addControl(glass,{sidebar-37-4*(1-openness),height-35,28,28},L"Paramètres d’apparence");
-        addControl(sidebarGrip,{sidebar-8,page.Y,8,page.Height},L"Glisser pour régler la largeur · Double-clic pour réinitialiser");
+        addControl(glass,{paneWidth-37-4*(1-openness),height-35,28,28},L"Paramètres d’apparence");
+        if (paneOffset) {
+            for (size_t i=firstControl;i<controls.size();++i) controls[i].box.X += paneOffset;
+        } else addControl(sidebarGrip,{sidebar-8,page.Y,8,page.Height},L"Glisser pour régler la largeur · Double-clic pour réinitialiser");
     }
     if (panel!=none) return hubControls();
     float sw = std::min(490.f, page.Width-66);
@@ -661,7 +675,8 @@ void Window::fitSidebar() {
 void Window::sizeViewport(int w, int h) {
     if (!ready || w<=0 || h<=0) return;
     float dpi = layoutScale(window,prefs.density,w,h);
-    auto area = pixels(pageBounds(w/dpi,h/dpi,prefs.compact ? 0.f : 1.f,prefs.bookmarkBar,full,options.sidebarWidth),dpi);
+    float left = options[pref::hideSidebar] ? 0.f : prefs.compact ? 54.f : expandedWidth(w/dpi,options.sidebarWidth);
+    auto area = pixels(pageBounds(w/dpi,h/dpi,left,prefs.bookmarkBar,full),dpi);
     resize({0,0,area.right-area.left,area.bottom-area.top});
 }
 
@@ -728,6 +743,7 @@ void Window::dragSidebar(int x) {
 }
 
 void Window::toggleSidebar() {
+    if (options[pref::hideSidebar]) return togglePaneVisibility();
     cancelDrag();
     stopTabMotion();
     int firstPin = pinTop*(prefs.compact ? 1 : 3);
@@ -737,10 +753,20 @@ void Window::toggleSidebar() {
     changed();
 }
 
+void Window::togglePaneVisibility() {
+    cancelDrag();
+    stopTabMotion();
+    options[pref::hideSidebar] = !options[pref::hideSidebar];
+    settleSidebar();
+    saveOptions();
+}
+
 void Window::settleSidebar() {
     slideFrom = openness;
+    visibleFrom = paneVisible;
     slideStart = GetTickCount64();
     float distance = std::abs(slideFrom-(prefs.compact ? 0.f : 1.f));
+    distance = std::max(distance,std::abs(visibleFrom-(options[pref::hideSidebar] ? 0.f : 1.f)));
     slideDuration = UINT(std::lround(170*distance));
     if (animations && !minimized && !full && slideDuration>16 && SetTimer(window,slideTimer,15,nullptr)) {
         animateSidebar();
@@ -751,7 +777,9 @@ void Window::animateSidebar() {
     if (!slideDuration) return;
     float t = float(GetTickCount64()-slideStart)/slideDuration;
     if (t>=1 || !animations || minimized || full) return layout();
-    openness = std::lerp(slideFrom,prefs.compact ? 0.f : 1.f,t*t*(3-2*t));
+    t = t*t*(3-2*t);
+    openness = std::lerp(slideFrom,prefs.compact ? 0.f : 1.f,t);
+    paneVisible = std::lerp(visibleFrom,options[pref::hideSidebar] ? 0.f : 1.f,t);
     layoutSidebar();
 }
 
@@ -934,7 +962,7 @@ void Window::selected() {
 }
 
 void Window::ensureVisible() {
-    if (full || inSettings()) return;
+    if (!sidebar || full || inSettings()) return;
     if (!current().pinUrl.empty()) {
         int row = pinIndex(current().pinUrl)/(prefs.compact ? 1 : 3);
         pinTop = std::clamp(pinTop,std::max(0,row-pinRows+1),row);
@@ -1453,7 +1481,9 @@ void Window::popup(Target t, POINT pt) {
         AppendMenu(list,MF_STRING | MF_DISABLED,0,hostName(url).c_str());
         line();
     }
-    if (t.action==extensionButton && t.index>=0 && t.index<int(shortcuts.size())) {
+    if (t==Target{importer,-2}) {
+        item(hideImport,L"Retirer de la barre de favoris");
+    } else if (t.action==extensionButton && t.index>=0 && t.index<int(shortcuts.size())) {
         item(extensionButton,L"Ouvrir le panneau");
         if (!library.panelPages(shortcuts[t.index].id).options.empty())
             item(extensionSettings,L"Paramètres de l’extension");
@@ -1523,7 +1553,8 @@ void Window::popup(Target t, POINT pt) {
         item(addons, L"Extensions…");
         item(downloads, L"Téléchargements\tCtrl+J");
         line();
-        item(collapse, prefs.compact ? L"Déployer le volet\tCtrl+B" : L"Réduire le volet\tCtrl+B");
+        if (!options[pref::hideSidebar]) item(collapse, prefs.compact ? L"Déployer le volet\tCtrl+B" : L"Réduire le volet\tCtrl+B");
+        item(togglePane,options[pref::hideSidebar] ? L"Afficher le volet\tCtrl+B" : L"Masquer le volet");
         item(glass, L"Paramètres d’apparence…");
         item(memory, L"Économie de mémoire…");
         item(fullscreen, L"Plein écran\tF11", full);
@@ -1662,6 +1693,8 @@ void Window::command(Target t) {
         break;
     }
     case collapse: toggleSidebar(); break;
+    case togglePane: togglePaneVisibility(); break;
+    case hideImport: setPreference(pref::showImport,0); break;
     case bookmarks:
         prefs.bookmarkBar = !prefs.bookmarkBar;
         if (prefs.bookmarkBar) readBookmarks();
@@ -2193,7 +2226,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         if (panel==favorites && (t.action==saveEntry || t.action==eraseEntry)) t.action = openEntry;
         if (t.action==tab || t.action==closeTab || t.action==pin || t.action==memory || t.action==extensionButton ||
-            t.action==barEntry || (t.action==openEntry && panel==favorites)) {
+            t.action==barEntry || t==Target{importer,-2} || (t.action==openEntry && panel==favorites)) {
             ClientToScreen(window, &pt);
             popup(t, pt);
         }

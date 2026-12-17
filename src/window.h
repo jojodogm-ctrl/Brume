@@ -20,7 +20,7 @@ inline constexpr float tabHeight = 34, pinsY = 40, pageRadius = 6;
 inline constexpr float densityScale[] = {.9f,1.f,1.15f,1.3f};
 inline constexpr wchar_t windowClass[] = L"Brume.MainWindow";
 enum class Action {
-    none, collapse, back, forward, reload, location, bookmark, downloads, menu,
+    none, collapse, togglePane, hideImport, back, forward, reload, location, bookmark, downloads, menu,
     minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, search, go, installUpdate,
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
     sidebarGrip, mediaGrip, mediaOpen, mediaPreview, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaSeek, mediaPlaylist, mediaQueue,
@@ -235,6 +235,7 @@ private:
     int gripPosition = 0, draggedHeight = 0;
     bool gripPending = false;
     float openness = 1, slideFrom = 1;
+    float paneVisible = 1, visibleFrom = 1, paneOffset = 0;
     ULONGLONG slideStart = 0;
     UINT slideDuration = 0;
     float pinStep() const { return prefs.compact ? 40.f : 54.f; }
@@ -355,6 +356,7 @@ private:
     void resizeGrip(int position, bool immediate = false);
     void dragSidebar(int x);
     void toggleSidebar();
+    void togglePaneVisibility();
     void settleSidebar();
     void animateSidebar();
     void fitSidebar();

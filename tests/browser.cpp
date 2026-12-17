@@ -569,8 +569,22 @@ public:
         drag(318);
         check(std::abs(sidebar-318)<=1 && loadPreferences(profileDirectory()/"preferences.dat").sidebarWidth==sidebar,
               "Remember a custom sidebar width");
+        click({togglePane});
+        check(pump(550,[&]{return !sidebar;}) && !has({sidebarGrip}) && !has({tab,0}) && !has({add}) &&
+              has({togglePane}) && loadPreferences(profileDirectory()/"preferences.dat")[pref::hideSidebar],
+              "Hide the entire sidebar and retain a way back");
+        checkEdges();
+        checkViewport();
+        click({togglePane});
+        check(pump(550,[&]{return std::abs(sidebar-318)<=1;}) && current().view==original,
+              "Restore the preferred width without reloading");
         drag(72,true);
         check(prefs.compact && sidebar==54,"Fold the sidebar from the divider");
+        click({togglePane});
+        check(pump(550,[&]{return !sidebar;}),"Hide a compact sidebar");
+        key('B');
+        check(pump(550,[&]{return sidebar==54 && has({sidebarGrip});}) && prefs.compact,
+              "Restore icon mode with the keyboard");
         drag(300);
         check(!prefs.compact && std::abs(sidebar-300)<=1,"Expand a collapsed sidebar by dragging");
         auto start = center({sidebarGrip});
@@ -2087,6 +2101,17 @@ public:
         drag({tab,0},bar());
         drag({tab,0},bar());
         check(has({barEntry,0}) && !has({barEntry,1}) && pinIndex(url)==0,"Drop tab to bar without duplicates");
+        auto firstX = LOWORD(center({barEntry,0}));
+        rightClick({importer,-2},hideImport);
+        check(!has({importer,-2}) && has({barEntry,0}) &&
+              std::abs(int(firstX)-int(LOWORD(center({barEntry,0})))-153*scale)<=1 &&
+              !loadPreferences(profileDirectory()/"preferences.dat")[pref::showImport],
+              "Reclaim the import button's space without removing the bookmark");
+        command({settings});
+        command({section,pref::appearance});
+        command({preference,pref::showImport});
+        command({back});
+        check(has({importer,-2}),"Restore the import button from Appearance");
         rightClick({barEntry,0},hideBookmark);
         check(!has({barEntry,0}) && pinIndex(url)==0,"Hiding a favorite keeps tile");
         drag({pin,0},bar());

@@ -192,7 +192,8 @@ void Window::setPreference(pref::Key key, int value) {
     if (key==pref::motion || key==pref::glass || key==pref::reset) updateBackdrop();
     if (key==pref::bookmarks || key==pref::reset) readBookmarks();
     if (key==pref::showRam || key==pref::reset) refreshMemory();
-    if (key==pref::density || key==pref::compact || key==pref::bookmarks || key==pref::reset) layout();
+    if (key==pref::density || key==pref::compact || key==pref::bookmarks || key==pref::hideSidebar ||
+        key==pref::showImport || key==pref::reset) layout();
     if (item.group==pref::permissions || item.group==pref::accessibility || item.group==pref::system ||
         item.group==pref::passwords || key==pref::tracking || key==pref::scheme ||
         key==pref::folder || key==pref::systemFolder)

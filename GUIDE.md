@@ -14,6 +14,8 @@ Pages fade in as their first content becomes available. When switching or closin
 
 Drag the divider at the right edge of the sidebar. The page resizes as you drag. Drag the divider to the left to fold the sidebar, or double-click it to restore automatic sizing. Brume remembers the preferred width and limits it when the window is narrow.
 
+The second button at the top left hides the entire sidebar. Click it again or press Ctrl+B to restore the previous width or icon view. You can also change this in Appearance. Right-click the import button on the bookmarks bar to remove it. Appearance lets you restore it, and Ctrl+Shift+I opens the importer directly.
+
 Press Ctrl+L to enter a web address or search. Ctrl+T opens a tab, Ctrl+W closes it, and Ctrl+Shift+T reopens a closed tab. Ctrl+D pins or unpins the current site. A dot under a pinned site means its tab is open. Click a pin again to return to the same tab.
 
 Click the address bar to see up to three suggestions from recent searches, pins, bookmarks, open tabs and visited sites. Try partial words in any order. Typing can select the rest of a matching domain. Keep typing to replace the selected part. Use the arrow keys and Enter to open a result, Tab to fill the bar or Escape to cancel. The keyboard selection stays active until you move the pointer. Disabling history hides past searches and visits from suggestions.
