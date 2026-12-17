@@ -3119,6 +3119,7 @@ public:
 
     void checkFormFill(TestSite& site, const std::filesystem::path& folder) {
         using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,868,550,SWP_NOACTIVATE | SWP_SHOWWINDOW);
         auto module = folder/"test-form";
         check(std::filesystem::create_directory(module),"Create form extension");
         std::ofstream(module/"manifest.json") << R"({
@@ -3141,7 +3142,9 @@ public:
         visit(site.url(15));
         wait(15);
         click({addons,-2});
-        check(pump(8000,[&]{return has({installBitwarden});}),"Wait for extension store");
+        check(pump(8000,[&]{
+            return panel==addons && current().web && !current().creating && has({products[0].install});
+        }),"Wait for the first page of the extension store");
         installModule(module);
         check(pump(8000,[&]{return shortcuts.size()==1;}),"Install loopback form extension");
         click({leaveHub});
