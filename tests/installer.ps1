@@ -46,7 +46,10 @@ Remove-Item -LiteralPath "$app\yyjson-LICENSE.txt"
 Test-Setup 'repair' "repair $version" @("/DIR=$app")
 if (!(Test-Path -LiteralPath "$app\yyjson-LICENSE.txt")) { throw 'Repair did not restore missing file' }
 foreach ($file in @($shortcut,"$app\$manifest","$app\WebView2Loader.dll")) {
-    if ([IO.File]::GetLastWriteTimeUtc($file) -ne $stamp) { throw "Rewrote unchanged file $file" }
+    if ([IO.File]::GetLastWriteTimeUtc($file) -ne $stamp) {
+        Select-String -Path "$root\upgrade.log","$root\repair.log" -SimpleMatch $file
+        throw "Rewrote unchanged file $file"
+    }
 }
 
 $portable = (New-Item -ItemType Directory -Path "$root\Portable").FullName

@@ -130,7 +130,7 @@ var
   Path: String;
 begin
   Result := True;
-  Path := CurrentFilename;
+  Path := ExpandConstant(CurrentFilename);
   if not FileExists(Path) then exit;
   if Unchanged = nil then begin
     Unchanged := TStringList.Create;
