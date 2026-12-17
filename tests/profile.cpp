@@ -175,12 +175,27 @@ void sessions() {
     assert(saveSession(file,linked));
     auto pinned = loadSession(file);
     assert(pinned.tabPins==linked.tabPins && pinned.tabs[1].url==linked.tabs[1].url);
+    assert(pinned.branches.empty());
+    Session tree = pinned;
+    tree.tabs.insert(tree.tabs.end(),3,tree.tabs.back());
+    tree.tabPins.resize(5,-1);
+    tree.branches = {{},{0,true},{1,true},{2,false},{1,false}};
+    assert(saveSession(file,tree));
+    auto nested = loadSession(file);
+    assert(nested.branches==tree.branches && nested.tabPins==tree.tabPins);
+    tree.branches[3].depth = 3;
+    assert(!saveSession(file,tree));
+    tree.branches[3].depth = -1;
+    assert(!saveSession(file,tree));
     linked.tabPins[0] = 0;
     assert(!saveSession(file,linked));
     linked.tabs[0] = linked.tabs[1];
     assert(!saveSession(file,linked));
 
     for (auto bytes : {
+        "Brume/6 0 0 1 1 0 1 2 0 0 0 1\n\t\n-1\n1 0\n",
+        "Brume/6 0 0 1 1 0 1 2 0 0 0 2\n\t\n\t\n-1 -1\n0 0\n2 1\n",
+        "Brume/6 0 0 1 1 0 1 2 0 0 0 2\n\t\n\t\n-1 -1\n0 1\n",
         "Brume/5 0 0 1 1 0 1 2 0 0 0 1\nhttps://example.com/\tSite\n0\n",
         "Brume/5 0 0 1 1 0 1 2 0 0 1 2\nhttps://example.com/\tSite\nhttps://example.com/\tA\nhttps://example.com/\tB\n0 0\n",
         "Brume/5 0 0 1 1 0 1 2 0 0 1 1\nhttps://example.com/\tSite\n\t\n0\n",

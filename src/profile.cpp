@@ -290,7 +290,8 @@ pref::Preferences loadPreferences(const std::filesystem::path& file) {
 bool saveSession(const std::filesystem::path& file, const Session& session) {
     if (session.pins.size() > maxPages || session.tabs.size() > maxPages) return false;
     bool linked = std::any_of(session.tabPins.begin(),session.tabPins.end(),[](int pin) { return pin>=0; });
-    std::string data = (linked ? "Brume/5 " : "Brume/4 ") + std::to_string(session.active) + " " + std::to_string(session.compact)
+    bool tree = std::any_of(session.branches.begin(),session.branches.end(),[](auto b){ return b.depth!=0; });
+    std::string data = (tree ? "Brume/6 " : linked ? "Brume/5 " : "Brume/4 ") + std::to_string(session.active) + " " + std::to_string(session.compact)
         + " " + std::to_string(int(session.backdrop)) + " " + std::to_string(session.limit)
         + " " + std::to_string(session.landscape)
         + " " + std::to_string(session.bookmarkBar) + " " + std::to_string(session.density)
@@ -307,17 +308,27 @@ bool saveSession(const std::filesystem::path& file, const Session& session) {
             data += line;
         }
     }
-    if (linked) {
-        if (session.tabPins.size()!=session.tabs.size()) return false;
+    if (linked || tree) {
+        if (!session.tabPins.empty() && session.tabPins.size()!=session.tabs.size()) return false;
         std::vector<bool> used(session.pins.size());
         for (size_t i=0; i<session.tabs.size(); ++i) {
-            int pin = session.tabPins[i];
+            int pin = session.tabPins.empty() ? -1 : session.tabPins[i];
             if (pin<-1 || pin>=int(used.size())) return false;
             if (pin>=0) {
                 if (used[pin] || session.tabs[i].url.empty()) return false;
                 used[pin] = true;
             }
             data += std::to_string(pin) + (i+1==session.tabs.size() ? "\n" : " ");
+        }
+        if (data.size()>maxFile) return false;
+    }
+    if (tree) {
+        if (session.branches.size()!=session.tabs.size()) return false;
+        int limit = 0;
+        for (auto [depth,folded] : session.branches) {
+            if (depth<0 || depth>limit) return false;
+            data += std::to_string(depth)+" "+std::to_string(folded)+"\n";
+            limit = depth+1;
         }
         if (data.size()>maxFile) return false;
     }
@@ -341,11 +352,11 @@ Session loadSession(const std::filesystem::path& file) {
         result.landscape = false;
         if (result.backdrop == Backdrop::clear) result.backdrop = Backdrop::frosted;
     } else {
-        if (version != "Brume/2" && version != "Brume/3" && version != "Brume/4" && version != "Brume/5") return {};
+        if (version != "Brume/2" && version != "Brume/3" && version != "Brume/4" && version != "Brume/5" && version != "Brume/6") return {};
         if (!(header >> result.bookmarkBar >> result.density)
             || result.density < 0 || result.density > 3) return {};
         if (version != "Brume/2" && !(header >> result.eco)) return {};
-        if ((version == "Brume/4" || version == "Brume/5") && !(header >> result.showMemory)) return {};
+        if (version != "Brume/2" && version != "Brume/3" && !(header >> result.showMemory)) return {};
     }
     if (!(header >> pins >> tabs) || pins > maxPages || tabs > maxPages || !header.eof()) return {};
 
@@ -362,7 +373,7 @@ Session loadSession(const std::filesystem::path& file) {
             std::any_of(page.title.begin(), page.title.end(), control)) return {};
         (i < pins ? result.pins : result.tabs).push_back(std::move(page));
     }
-    if (version=="Brume/5") {
+    if (version=="Brume/5" || version=="Brume/6") {
         if (!std::getline(in,line) || in.eof() || line.size()>4*tabs) return {};
         std::istringstream links(line);
         std::vector<bool> used(pins);
@@ -376,6 +387,17 @@ Session loadSession(const std::filesystem::path& file) {
             result.tabPins.push_back(pin);
         }
         if (!links.eof()) return {};
+    }
+    if (version=="Brume/6") {
+        int limit = 0;
+        for (size_t i=0; i<tabs; ++i) {
+            if (!std::getline(in,line) || in.eof() || line.size()>5) return {};
+            std::istringstream row(line);
+            TabBranch branch;
+            if (!(row>>branch.depth>>branch.folded) || !row.eof() || branch.depth<0 || branch.depth>limit) return {};
+            limit = branch.depth+1;
+            result.branches.push_back(branch);
+        }
     }
     if (!in.eof() && in.peek() != EOF) return {};
     result.active = std::clamp(result.active, 0, std::max(0, int(tabs) - 1));

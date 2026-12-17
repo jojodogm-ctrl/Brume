@@ -16,9 +16,16 @@ struct Page {
 
 enum class Backdrop { solid, frosted, clear };
 
+struct TabBranch {
+    int depth = 0;
+    bool folded = false;
+    bool operator==(const TabBranch&) const = default;
+};
+
 struct Session {
     std::vector<Page> pins, tabs;
     std::vector<int> tabPins;
+    std::vector<TabBranch> branches;
     int active = 0;
     bool compact = false;
     Backdrop backdrop = Backdrop::frosted;
