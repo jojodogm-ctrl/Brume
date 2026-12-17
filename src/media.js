@@ -4,6 +4,7 @@
     const session = navigator.mediaSession;
     const youtube = /(^|\.)youtube\.com$/.test(location.hostname);
     const music = location.hostname === 'music.youtube.com';
+    const videoSite = youtube && !music;
     const spotify = location.hostname === 'open.spotify.com';
     const actions = new Map();
     let player, nativeAudio = false, watching = false, timer, last = '', previousImage = '';
@@ -39,7 +40,15 @@
     }
 
     function youtubePlayer() {
-        return youtube ? document.querySelector('#movie_player, ytmusic-player .html5-video-player') : null;
+        if (!youtube) return null;
+        if (music) return document.querySelector('#movie_player, ytmusic-player .html5-video-player');
+        const path = location.pathname;
+        if (/^\/shorts\/[^/]+/.test(path))
+            return document.querySelector('ytd-reel-video-renderer[is-active] .html5-video-player') ||
+                document.querySelector('#shorts-player');
+        if (!(path === '/watch' && new URLSearchParams(location.search).get('v')) &&
+            !/^\/(live|embed)\/[^/]+/.test(path)) return null;
+        return document.querySelector('#movie_player');
     }
 
     function setVolume(level) {
@@ -143,10 +152,15 @@
     function refresh() {
         clearTimeout(timer);
         const main = youtubePlayer()?.querySelector('video.html5-main-video');
-        if (main && !main.ended && (!main.paused || main === player)) player = main;
-        if (!player?.isConnected || player.ended || player.paused) {
-            player = [...document.querySelectorAll('video,audio')].find(p => !p.paused && !p.ended) ||
-                (player?.isConnected && !player.ended && player.readyState ? player : null);
+        if (videoSite) {
+            player = main && !main.ended && (!main.paused || (player === main && main.readyState)) &&
+                !main.closest('ytd-video-preview, #inline-preview-player, ytd-moving-thumbnail-renderer') ? main : null;
+        } else {
+            if (main && !main.ended && !main.paused) player = main;
+            if (!player?.isConnected || player.ended || player.paused) {
+                player = [...document.querySelectorAll('video,audio')].find(p => !p.paused && !p.ended) ||
+                    (player?.isConnected && !player.ended && player.readyState ? player : null);
+            }
         }
         const meta = session?.metadata;
         const remote = !player && (spotify || music) && meta && session?.playbackState !== 'none';
@@ -222,14 +236,20 @@
         timer = setTimeout(refresh, 75);
     });
 
+    if (videoSite) {
+        document.addEventListener('yt-navigate-finish', refresh);
+        window.addEventListener('popstate', refresh);
+        window.navigation?.addEventListener('currententrychange', refresh);
+    }
+
     for (const event of ['playing','pause','ended','emptied','volumechange','durationchange']) {
         document.addEventListener(event, e => {
             if (!(e.target instanceof HTMLMediaElement)) return;
-            if (event === 'playing') {
-                const main = youtubePlayer()?.querySelector('video.html5-main-video');
-                if (main && e.target !== main && !main.ended && !main.paused) return;
-                player = e.target;
+            if (videoSite) {
+                if (e.target === player || youtubePlayer()?.contains(e.target)) refresh();
+                return;
             }
+            if (event === 'playing') player = e.target;
             if (player || (music && nativeAudio)) refresh();
         }, true);
     }

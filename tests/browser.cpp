@@ -925,6 +925,37 @@ public:
         wait(87);
         check(playingTab()==-1 && !original.media.order,"Forget playback after navigation");
         std::puts("Background playback, preview, skip, volume, focus and competing sessions passed");
+
+        auto script = LR"JS((() => {
+            const location = new URL('https://www.youtube.com/');
+            const document = window.document.implementation.createHTMLDocument('Videos');
+            document.body.innerHTML = '<ytd-video-preview><video></video></ytd-video-preview>' +
+                '<div id="movie_player"><video class="html5-main-video"></video></div>';
+            const [preview, main] = document.querySelectorAll('video');
+            for (const video of [preview,main]) Object.defineProperties(video, {
+                paused:{value:true,writable:true}, readyState:{value:4}
+            });
+            window.watch = (path, paused) => {
+                location.href = new URL(path,location);
+                document.dispatchEvent(new Event('yt-navigate-finish'));
+                main.paused = paused;
+                main.dispatchEvent(new Event(paused ? 'pause' : 'playing'));
+            };
+            window.hoverVideo = () => {
+                preview.paused = false;
+                preview.dispatchEvent(new Event('playing'));
+            };
+        )JS"+mediaScript()+L"hoverVideo()})()";
+        pageValue(script.c_str());
+        original.web->PostWebMessageAsString(L"brume:media:audible");
+        check(!pump(250,[&]{return original.media.order!=0;}),"Ignore YouTube hover previews on the home page");
+        pageValue(L"watch('/watch?v=fixture',false)");
+        check(pump(3000,[&]{return playingTab()==0;}),"Play the main YouTube video");
+        pageValue(L"watch('/watch?v=fixture',true);hoverVideo()");
+        check(pump(2000,[&]{return original.media.pausedAt!=0;}),"Keep the paused video over a recommendation");
+        pageValue(L"watch('/results?search_query=test',true);hoverVideo()");
+        check(pump(2000,[&]{return playingTab()==-1;}),"Clear playback when returning to search");
+        std::puts("YouTube hover previews, playback and same-document navigation passed");
     }
 
     void checkMusic(TestSite& site) {
