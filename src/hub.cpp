@@ -257,6 +257,8 @@ void Window::showHub(Action nextPanel) {
     hub.entries.clear();
     hub.extensions.clear();
     hub.loading = hub.firstLoad = hub.connections = false;
+    hub.revealAt = 0;
+    hub.waitAt = panel==importer && (hub.writing.valid() || hub.reading.valid()) ? GetTickCount64() : 0;
     hub.vaultId.clear();
     hub.notice.clear();
     if (panel != importer && !hub.writing.valid()) {
@@ -272,6 +274,7 @@ void Window::showHub(Action nextPanel) {
         prepareStore();
         hub.installedOnly = !hub.selectedId.empty();
         hub.firstLoad = true;
+        hub.waitAt = GetTickCount64();
         extensionHost(true);
         SetTimer(window,hubTimer,100,nullptr);
     }
@@ -307,6 +310,7 @@ void Window::preview(Source source) {
     hub.reading = std::async(std::launch::async,[source=std::move(source)] {
         return readSource(source);
     });
+    hub.waitAt = GetTickCount64();
     SetTimer(window,hubTimer,80,nullptr);
     redraw(true);
 }
@@ -320,6 +324,7 @@ void Window::importSelected() {
         return db.merge(data,bookmarks,visits);
     });
     hub.data.tabs = std::move(tabsToOpen);
+    hub.waitAt = GetTickCount64();
     SetTimer(window,hubTimer,80,nullptr);
     redraw(true);
 }
@@ -647,6 +652,10 @@ void Window::storeControls() {
     hub.rows = columns*rows;
     hub.offset = std::clamp(hub.offset,0,std::max(0,count-1))/hub.rows*hub.rows;
     hub.cards.clear();
+    hub.grid.clear();
+    for (int n=0;n<hub.rows;++n)
+        hub.grid.push_back({x+(n%columns)*(span+gap),y+(n/columns)*(height+gap),span,height});
+    if (hub.waitAt) return;
     for (int i=hub.offset; i<std::min(count,hub.offset+hub.rows); ++i) {
         int p = -1, index = -1;
         if (hub.installedOnly) {
@@ -658,8 +667,7 @@ void Window::storeControls() {
             for (int j=0; j<int(hub.extensions.size()); ++j)
                 if (hub.catalog[p].id==hub.extensions[j].id) index = j;
         }
-        int n = i-hub.offset;
-        RectF card{x+(n%columns)*(span+gap),y+(n/columns)*(height+gap),span,height};
+        auto card = hub.grid[i-hub.offset];
         hub.cards.push_back({card,p,index});
         float right = card.GetRight()-15, top = card.GetBottom()-43;
         if (index<0) {

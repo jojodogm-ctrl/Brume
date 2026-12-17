@@ -281,6 +281,9 @@ private:
         };
         std::vector<Listing> catalog;
         std::vector<Card> cards;
+        std::vector<Gdiplus::RectF> grid;
+        ULONGLONG waitAt = 0, revealAt = 0;
+        float skeleton = 0;
         std::vector<int> matches;
         bool installedOnly = false;
         bool loading = false, firstLoad = false, connections = false;
@@ -319,6 +322,7 @@ private:
     void hubControls();
     void storeControls();
     void drawStore(Gdiplus::Graphics& g);
+    void drawHubTransition(Gdiplus::Graphics& g);
     void prepareStore();
     std::filesystem::path bundledExtension(Action action) const;
     Gdiplus::RectF accountCard(int index) const;

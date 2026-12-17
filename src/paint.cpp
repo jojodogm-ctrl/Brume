@@ -1378,6 +1378,48 @@ void Window::drawSettings(Graphics& g) {
     g.Restore(state);
 }
 
+void Window::drawHubTransition(Graphics& g) {
+    if (!hub.waitAt && !hub.revealAt) return;
+    bool store = panel==addons;
+    auto area = hub.area;
+    float start = area.Y+(store ? 98 : 100);
+    float cover = hub.waitAt ? 1.f : 1-progressSince(hub.revealAt,190);
+    if (!cover) {
+        hub.revealAt = 0;
+        return;
+    }
+    if (!hub.waitAt) {
+        SolidBrush mask(Color(BYTE(255*cover),store ? 28 : 39,store ? 29 : 39,store ? 31 : 39));
+        g.FillRectangle(&mask,area.X-2,start,area.Width+4,area.GetBottom()-start);
+    }
+    float alpha = hub.waitAt ? progressSince(hub.waitAt+115,145) : hub.skeleton*cover;
+    requestFrame(hub.waitAt && alpha>=1 ? 55 : 20);
+    if (alpha<=0) return;
+    Skeleton skeleton(animations,alpha);
+    if (store) {
+        for (auto r : hub.grid) {
+            skeleton.bar(g,r,.27f,14);
+            skeleton.bar(g,{r.X+16,r.Y+15,42,42},1,11);
+            skeleton.bar(g,{r.X+68,r.Y+21,(r.Width-88)*.82f,12});
+            skeleton.bar(g,{r.X+68,r.Y+43,(r.Width-88)*.59f,8},.65f);
+            skeleton.bar(g,{r.X+16,r.Y+69,(r.Width-32)*.93f,8},.74f);
+            skeleton.bar(g,{r.X+16,r.Y+88,(r.Width-32)*.68f,8},.74f);
+            skeleton.bar(g,{r.GetRight()-109,r.GetBottom()-43,94,30},.8f,9);
+        }
+    } else {
+        float x = area.X, y = area.Y+140, w = area.Width;
+        float step = page.Height<520 ? 43 : 56;
+        skeleton.bar(g,{x,y-26,w*.35f,11});
+        for (float part : {.31f,.43f,.36f}) {
+            skeleton.bar(g,{x,y,w,step-4},.3f,7);
+            skeleton.bar(g,{x+15,y+step/2-11,18,18});
+            skeleton.bar(g,{x+49,y+step/2-7,w*part,10});
+            skeleton.bar(g,{x+w-56,y+step/2-7,38,10});
+            y += step;
+        }
+    }
+}
+
 void Window::drawStore(Graphics& g) {
     auto state = g.Save();
     float x = hub.area.X, y = hub.area.Y, w = hub.area.Width, end = hub.area.GetBottom();
@@ -1386,9 +1428,11 @@ void Window::drawStore(Graphics& g) {
     text(g,L"Extensions",{x+45,y-3,w-266,40},24,light,bold);
     line(g,Color(0x23ffffff),x,y+88,x+w,y+88);
     int count = int(hub.matches.size());
-    auto status = hub.firstLoad || hub.loading ? L"Chargement…" :
-                  std::to_wstring(count)+(count==1 ? L" extension" : L" extensions");
-    text(g,status,{x+w-175,y+46,175,42},12.5f,faint,body,StringAlignmentFar);
+    if (hub.waitAt || hub.loading) {
+        if (hub.loading && !hub.waitAt) requestFrame(55);
+        Skeleton(animations,hub.waitAt ? progressSince(hub.waitAt+115,145) : 1).bar(g,{x+w-90,y+63,90,9});
+    } else text(g,std::to_wstring(count)+(count==1 ? L" extension" : L" extensions"),
+                {x+w-175,y+46,175,42},12.5f,faint,body,StringAlignmentFar);
     if (hub.cards.empty() && !hub.firstLoad && !hub.loading) {
         float mid = y+hub.area.Height*.55f;
         text(g,hub.query.empty() ? L"Aucune extension installée" : L"Aucun résultat",{x,mid-22,w,32},18,light,bold,StringAlignmentCenter);
@@ -1437,8 +1481,8 @@ void Window::drawStore(Graphics& g) {
         case explore:
         case installed: {
             bool on = hub.installedOnly==(a==installed);
-            auto caption = a==explore ? std::wstring(L"Découvrir") :
-                L"Installées  ("+std::to_wstring(hub.extensions.size())+L")";
+            std::wstring caption = a==explore ? L"Découvrir" : L"Installées";
+            if (a==installed && !hub.waitAt) caption += L"  ("+std::to_wstring(hub.extensions.size())+L")";
             text(g,caption,r,14,on ? emphasis : hover ? light : muted,bold,StringAlignmentCenter);
             if (on) line(g,emphasis,r.X+3,r.GetBottom(),r.GetRight()-3,r.GetBottom(),2.5f);
             break;
@@ -1487,6 +1531,7 @@ void Window::drawStore(Graphics& g) {
             break;
         }
     }
+    drawHubTransition(g);
     g.Restore(state);
 }
 
@@ -1518,10 +1563,8 @@ void Window::drawHub(Graphics& g) {
     };
     if ((panel==favorites || panel==history) && hub.entries.empty())
         centerNotice(hub.query.empty() ? L"Aucune page enregistrée." : L"Aucun résultat pour cette recherche.");
-    if (panel==importer) {
-        if (hub.writing.valid()) centerNotice(L"Enregistrement dans la bibliothèque…");
-        else if (hub.reading.valid()) centerNotice(L"Lecture du profil…");
-        else if (hub.connections) {
+    if (panel==importer && !hub.waitAt) {
+        if (hub.connections) {
             text(g,L"Connexions",{x,y+102,w-128,34},17,light,bold);
             auto card = [&](int index,LPCWSTR title,LPCWSTR firstLine,LPCWSTR secondLine) {
                 auto bounds = accountCard(index);
@@ -1638,6 +1681,7 @@ void Window::drawHub(Graphics& g) {
         default: break;
         }
     }
+    if (panel==importer) drawHubTransition(g);
     g.Restore(state);
     Pen rim(edge,1);
     g.DrawPath(&rim,&mask);

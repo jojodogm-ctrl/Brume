@@ -2046,7 +2046,9 @@ public:
         };
         panel = importer;
         preview({L"Test · Favoris HTML",file});
+        check(!has(category) && !has(commitImport),"Hide stale import rows while the profile loads");
         check(pump(3000,[&] { return has(commitImport); }),"Import preview");
+        pump(235);
         screenshot(1060,730,1,L".deps/preview.png");
         click({category,0});
         check(!has(commitImport),"Empty selection");
@@ -2077,8 +2079,10 @@ public:
         auto previousUrl = current().page.url;
         key('T');
         click({addons,-2});
+        check(!has(installDark) && !has(toggleExtension),"Wait for the installed list before showing actions");
         check(pump(5000,[&] { return current().web && !current().creating; }),"Extension host");
-        pump(350);
+        check(pump(4000,[&]{return has(installDark);}),"Replace the store placeholders with extension cards");
+        pump(235);
         screenshot(1100,750,1,L".deps/addons.png");
         screenshot(1280,820,1,L".deps/catalog.png");
         click({leaveHub});

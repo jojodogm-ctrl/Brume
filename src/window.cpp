@@ -253,6 +253,7 @@ void Window::advanceEffects() {
     if (!ready || minimized) return;
     if (panel==none && !current().pageReady && current().openingAt && !current().failed && !current().slow)
         invalidate(pageSkeletonBounds());
+    if (hub.waitAt || hub.revealAt || (panel==addons && hub.loading)) invalidate(hub.area);
     auto& motion = playerMotion;
     if (motion.start) {
         motion.progress = progressSince(motion.start,205);
@@ -485,6 +486,11 @@ void Window::mediaVolumeAt(int x) {
 
 void Window::recalculate() {
     controls.clear();
+    if (hub.waitAt && (panel==addons ? !hub.firstLoad && !hub.loading : !hub.reading.valid() && !hub.writing.valid())) {
+        hub.skeleton = progressSince(hub.waitAt+115,145);
+        hub.revealAt = animations ? GetTickCount64() : 0;
+        hub.waitAt = 0;
+    }
     auto addControl = [this](Action a, RectF b, std::wstring text = {}, int i = -1) {
         controls.push_back({{a,i},b,std::move(text)});
     };
