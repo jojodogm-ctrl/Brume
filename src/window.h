@@ -99,6 +99,7 @@ protected:
         int hover = -1, selected = -1, pressed = -1;
         bool completing = false;
     } suggestions;
+    Icon suggestionIcon(const std::wstring& url) const;
     Backdrop backdrop = Backdrop::solid;
     Action panel = Action::none;
     void preview(Source source);

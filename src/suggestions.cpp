@@ -15,6 +15,22 @@ std::wstring destination(const Page& page) {
 }
 }
 
+Icon Window::suggestionIcon(const std::wstring& url) const {
+    if (auto icon = iconFor(url)) return icon;
+    auto origin = [](std::wstring_view value) {
+        auto start = value.find(L"://");
+        if (start==value.npos) return std::wstring_view{};
+        return value.substr(0,value.find_first_of(L"/?#",start+3));
+    };
+    auto site = origin(url);
+    if (site.empty()) return {};
+    for (const auto& tab : tabs)
+        if (tab->icon && origin(tab->page.url)==site) return tab->icon;
+    for (const auto& [key,icon] : icons)
+        if (origin(key)==site) return icon;
+    return {};
+}
+
 void Window::suggest(bool initial) {
     auto& menu = suggestions;
     std::wstring input;

@@ -682,7 +682,8 @@ public:
         DWORD start=0,end=0;
         SendMessage(edit,EM_GETSEL,WPARAM(&start),LPARAM(&end));
         check(input()==L"youtube.com" && start==3 && end==11 && suggestions.rows.size()==3 &&
-              suggestions.rows[0].url==L"https://www.youtube.com/","Offer a replaceable host suffix");
+              suggestions.rows[0].url==L"https://www.youtube.com/" &&
+              suggestions.rows[1].url==L"https://music.youtube.com/","Offer YouTube and YouTube Music with a replaceable suffix");
         press(VK_DOWN);
         GetClientRect(suggestions.hwnd,&r);
         Bitmap view(r.right,r.bottom,PixelFormat32bppRGB);
@@ -694,6 +695,16 @@ public:
         }
         CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
         check(view.Save(L".deps/suggestions.png",&png,nullptr)==Ok,"Suggestions preview");
+        Color centerPixel, rim;
+        int mid = std::lround((4+1.5f*urlBox.Height)*scale);
+        view.GetPixel(std::lround(20*scale),mid,&centerPixel);
+        view.GetPixel(std::lround(16*scale),mid,&rim);
+        check(centerPixel.GetGreen()>140 && rim.GetRed()>180 && rim.GetGreen()<100,"Built-in YouTube Music logo");
+        auto saved = std::make_shared<Bitmap>(32,32,PixelFormat32bppPARGB);
+        icons[L"https://music.youtube.com/watch?v=1"] = saved;
+        check(suggestionIcon(suggestions.rows[1].url)==saved && !suggestionIcon(suggestions.rows[0].url) &&
+              !suggestionIcon(L"https://music.youtube.com.example.org/"),"Reuse favicons only within the same site");
+        icons.erase(L"https://music.youtube.com/watch?v=1");
         SendMessage(edit,WM_CHAR,'r',1);
         check(input()==L"your","Typing replaces the suggested suffix");
         SetWindowText(edit,L"https://unseen.example.org/");

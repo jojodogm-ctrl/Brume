@@ -4,6 +4,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
+#include <shlwapi.h>
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -330,33 +331,22 @@ void glyph(Graphics& g, Action action, float x, float y, Color ink, bool on = fa
     g.Restore(state);
 }
 
-void siteFallback(Graphics& g, const Page& page, float x, float y) {
-    if (page.url.empty()) return mark(g,x-10,y-10,20,peach);
-    auto name = hostName(page.url);
-    if (name.starts_with(L"www.")) name.erase(0,4);
-    if (name == L"youtube.com") {
-        box(g,{x-10,y-7,20,14},4,Color(0xffff343d));
-        PointF tri[] = {{x-2,y-3.5f},{x-2,y+3.5f},{x+4,y}};
-        SolidBrush white(Color::White);
-        g.FillPolygon(&white,tri,3);
-    } else if (name == L"fr.wikipedia.org") {
-        circle(g,x,y,9.5f,light);
-        text(g,L"W",{x-10,y-10,20,20},14,Color(0xff1d2330),L"Georgia",StringAlignmentCenter);
-    } else if (name == L"github.com") {
-        circle(g,x,y,9.5f,light);
-        SolidBrush shadow(Color(0xff1a1e2b));
-        g.FillEllipse(&shadow,x-6,y-4,12.f,9.f);
-        PointF ears[] = {{x-5,y-6},{x-5,y-2},{x+5,y-2},{x+5,y-6},{x,y-3}};
-        g.FillPolygon(&shadow,ears,5);
-        g.FillRectangle(&shadow,x-2.4f,y+4,4.8f,6.f);
-        Pen tail(Color(0xff1a1e2b),1.2f);
-        g.DrawBezier(&tail,x-2,y+6,x-5,y+7,x-5,y+4,x-7,y+4);
-    } else {
-        static Color palette[] = {Color(0xffb7cafa),Color(0xfff7c09d),mint,Color(0xffdeb7eb)};
-        wchar_t first = name.empty() ? L'?' : wchar_t(std::towupper(name[0]));
-        box(g,{x-9,y-9,18,18},5,palette[first%4]);
-        text(g,std::wstring(1,first),{x-10,y-11,20,21},12,Color(0xff182336),bold,StringAlignmentCenter);
-    }
+thread_local IconMap siteLogos;
+
+Icon siteLogo(const std::wstring& name) {
+    auto it = siteLogos.find(name);
+    if (it!=siteLogos.end()) return it->second;
+    auto key = name;
+    std::replace(key.begin(),key.end(),L'.',L'_');
+    auto resource = FindResourceW(nullptr,key.c_str(),RT_RCDATA);
+    if (!resource) return {};
+    auto bytes = static_cast<const BYTE*>(LockResource(LoadResource(nullptr,resource)));
+    if (!bytes) return {};
+    ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream(bytes,SizeofResource(nullptr,resource)));
+    if (!stream) return {};
+    Bitmap image(stream.Get());
+    return siteLogos[name] = thumbnail(image);
 }
 
 void bitmapIcon(Graphics& g, const Icon& icon, float x, float y, float size=16) {
@@ -374,15 +364,31 @@ void bitmapIcon(Graphics& g, const Icon& icon, float x, float y, float size=16) 
     g.Restore(state);
 }
 
-void siteIcon(Graphics& g, const Page& page, const Icon& icon, float x, float y, float size=16) {
+void siteIcon(Graphics& g, const Page& page, const Icon& icon, float x, float y, float size=16, bool globe=false) {
     if (icon) return bitmapIcon(g,icon,x,y,size);
+    auto name = hostName(page.url);
+    if (name.starts_with(L"www.")) name.erase(0,4);
+    if (!name.empty()) {
+        if (auto logo = siteLogo(name)) return bitmapIcon(g,logo,x,y,size);
+    }
     auto state = g.Save();
     auto point = devicePoint(g,x,y);
     float factor = std::round(size*deviceScale(g))/20;
     g.ResetTransform();
     g.TranslateTransform(point.X,point.Y);
     g.ScaleTransform(factor,factor);
-    siteFallback(g,page,0,0);
+    if (page.url.empty()) mark(g,-10,-10,20,peach);
+    else if (globe) {
+        Pen p(muted,1.5f);
+        g.DrawEllipse(&p,-8,-8,16,16);
+        g.DrawEllipse(&p,-3,-8,6,16);
+        g.DrawLine(&p,-8,0,8,0);
+    } else {
+        static Color palette[] = {Color(0xffb7cafa),Color(0xfff7c09d),mint,Color(0xffdeb7eb)};
+        wchar_t first = name.empty() ? L'?' : wchar_t(std::towupper(name[0]));
+        box(g,{-9,-9,18,18},5,palette[first%4]);
+        text(g,std::wstring(1,first),{-10,-11,20,21},12,Color(0xff182336),bold,StringAlignmentCenter);
+    }
     g.Restore(state);
 }
 
@@ -434,6 +440,7 @@ void softShadow(Graphics& g,RectF face) {
 }
 
 Window::~Window() {
+    siteLogos.clear();
     renderer.reset();
 }
 
@@ -945,7 +952,7 @@ void Window::drawSuggestions(Graphics& g) {
         if (i==active) box(g,{4,top,w-8,h},6,highlight);
         auto hint = page.url.empty() ? pref::choice(pref::engines,options[pref::engine]) : hostName(page.url);
         if (page.url.empty()) magnifier(g,20,mid,i==active ? mint : muted);
-        else siteIcon(g,page,iconFor(page.url),20,mid,15);
+        else siteIcon(g,page,suggestionIcon(page.url),20,mid,16,true);
         text(g,page.title.empty() ? hint : page.title,{36,top,w-50-detail,h},13.2f,light);
         if (detail) text(g,hint,{w-14-detail,top,detail,h},11.5f,i==active ? mint : faint,body,StringAlignmentFar);
     }
