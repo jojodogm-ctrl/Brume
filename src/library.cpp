@@ -17,7 +17,8 @@ struct Database {
             return;
         }
         sqlite3_busy_timeout(db, 1500);
-        exec("CREATE TABLE IF NOT EXISTS pages (kind INTEGER NOT NULL,url TEXT NOT NULL,"
+        exec("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;"
+             "CREATE TABLE IF NOT EXISTS pages (kind INTEGER NOT NULL,url TEXT NOT NULL,"
              "title TEXT,visited INTEGER,PRIMARY KEY(kind,url));"
              "CREATE INDEX IF NOT EXISTS recent ON pages(kind,visited DESC);"
              "CREATE TABLE IF NOT EXISTS hidden_bookmarks (url TEXT PRIMARY KEY);"

@@ -314,6 +314,7 @@ wstring address(const wstring& input, int provider) {
 }
 
 bool savePreferences(const std::filesystem::path& file,const pref::Preferences& prefs) {
+    if (isSensitiveUrl(prefs.homepage)) return false;
     std::string data = "BrumePrefs/1";
     for (int v : prefs.value) data += " "+std::to_string(v);
     auto writeText = [&](const std::wstring& line) {
@@ -357,7 +358,7 @@ pref::Preferences loadPreferences(const std::filesystem::path& file) {
         return std::none_of(text.begin(),text.end(),control);
     };
     if (!readText(result.homepage) || !readText(result.destination)) return {};
-    if (!isWebUrl(result.homepage)) result.homepage.clear();
+    if (!isWebUrl(result.homepage) || isSensitiveUrl(result.homepage)) result.homepage.clear();
     if (!std::filesystem::path(result.destination).is_absolute()) result.destination.clear();
     int width, height;
     if (input>>width>>height) {
@@ -384,7 +385,7 @@ bool saveSession(const std::filesystem::path& file, const Session& session) {
         + " " + std::to_string(session.pins.size()) + " " + std::to_string(session.tabs.size()) + "\n";
     for (auto pages : {&session.pins, &session.tabs}) {
         for (auto& page : *pages) {
-            if (page.url.empty() ? pages == &session.pins : !isWebUrl(page.url)) return false;
+            if (page.url.empty() ? pages == &session.pins : !isWebUrl(page.url) || isSensitiveUrl(page.url)) return false;
             auto title = page.title.substr(0, maxTitle);
             if (!title.empty() && IS_HIGH_SURROGATE(title.back())) title.pop_back();
             std::replace_if(title.begin(), title.end(), control, L' ');
@@ -418,6 +419,32 @@ bool saveSession(const std::filesystem::path& file, const Session& session) {
         if (data.size()>maxFile) return false;
     }
     return replaceFile(file, data);
+}
+
+static void restoreLinks(Session& session) {
+    auto clean = [](Page& page) {
+        if (!isSensitiveUrl(page.url)) return;
+        page.url = page.url.substr(0,page.url.find_first_of(L"/?#",protocol(page.url)))+L"/";
+        page.title = hostName(page.url);
+    };
+    for (auto& page : session.tabs) clean(page);
+    if (std::none_of(session.pins.begin(),session.pins.end(),[](auto& p){return isSensitiveUrl(p.url);})) return;
+    std::vector<Page> pins;
+    std::vector<int> indices;
+    for (auto& pin : session.pins) {
+        clean(pin);
+        auto it = std::find_if(pins.begin(),pins.end(),[&](auto& p){return p.url==pin.url;});
+        indices.push_back(int(it-pins.begin()));
+        if (it==pins.end()) pins.push_back(std::move(pin));
+    }
+    session.pins = std::move(pins);
+    std::vector<bool> linked(session.pins.size());
+    for (auto& pin : session.tabPins) {
+        if (pin<0) continue;
+        pin = indices[pin];
+        if (linked[pin]) pin = -1;
+        else linked[pin] = true;
+    }
 }
 
 Session loadSession(const std::filesystem::path& file) {
@@ -487,6 +514,7 @@ Session loadSession(const std::filesystem::path& file) {
     if (!in.eof() && in.peek() != EOF) return {};
     result.active = std::clamp(result.active, 0, std::max(0, int(tabs) - 1));
     result.limit = std::clamp(result.limit, 1, 32);
+    restoreLinks(result);
     return result;
 }
 

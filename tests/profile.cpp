@@ -220,6 +220,19 @@ void sessions() {
     linked.tabs[0] = linked.tabs[1];
     assert(!saveSession(file,linked));
 
+    std::ofstream(file,std::ios::binary) <<
+        "Brume/5 1 0 1 3 0 1 1 1 0 3 3\n"
+        "https://example.net/\tStart\nhttps://example.net/callback?code=sample\tTemporary\n"
+        "https://example.org/page\tArticle\n"
+        "https://example.net/\tStart\nhttps://example.net/#access_token=sample\tTemporary\n"
+        "https://example.org/page\tArticle\n0 1 2\n";
+    auto clean = loadSession(file);
+    assert(clean.pins.size()==2 && clean.tabs.size()==3 && clean.active==1);
+    assert(clean.tabs[1].url==L"https://example.net/" && clean.tabs[1].title==L"example.net");
+    assert(clean.tabPins==std::vector<int>({0,-1,1}) && saveSession(file,clean));
+    clean.tabs[0].url = L"https://example.net/?access_token=sample";
+    assert(!saveSession(file,clean));
+
     for (auto bytes : {
         "Brume/6 0 0 1 1 0 1 2 0 0 0 1\n\t\n-1\n1 0\n",
         "Brume/6 0 0 1 1 0 1 2 0 0 0 2\n\t\n\t\n-1 -1\n0 0\n2 1\n",

@@ -85,3 +85,7 @@ Brume downloads the full Windows package. Setup shows both versions and offers *
 ## Local profile
 
 Brume keeps settings, session state, history, bookmarks and WebView2 data under `%LOCALAPPDATA%\Brume`. Close Brume before making a backup. Keep this folder private. Uninstalling the application leaves the profile in place.
+
+Brume skips recognizable sign-in callbacks, password reset tokens and signed URLs when building its history, suggestions and session. The live page still receives the full link. Older session entries containing these parameters reopen at the site root. Some sites use custom link formats that Brume cannot identify. Ordinary browsing metadata remains readable by your Windows account.
+
+**Paramètres → Confidentialité → Effacer l’historique** clears visits from Brume and WebView2, including imported visits. Turning off history recording only affects future Brume history. Existing bookmarks, cookies, site storage and extension vaults have separate controls. Brume hides recognized sensitive entries in older libraries without rewriting the entire database.

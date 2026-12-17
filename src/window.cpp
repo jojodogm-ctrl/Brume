@@ -1169,6 +1169,7 @@ void Window::submit() {
     if (editing==homeField) {
         if (!isWebUrl(input) && !input.empty() && isWebUrl(L"https://"+input)) input = L"https://"+input;
         if (!input.empty() && !isWebUrl(input)) return notify(L"Saisis une adresse HTTP ou HTTPS valide");
+        if (isSensitiveUrl(input)) return notify(L"Choisis une adresse sans code de connexion ni signature");
         options.homepage = input;
         hideField();
         return saveOptions();
@@ -1378,6 +1379,7 @@ void Window::confirmDrop(Target target, LPCWSTR text) {
 }
 
 void Window::addFavorite(const Page& page, const Icon& icon) {
+    if (isSensitiveUrl(page.url)) return notify(L"Ce lien temporaire ne peut pas être enregistré");
     if (!library.addToBar(page)) return notify(L"Impossible d’enregistrer le favori");
     if (icon) rememberIcon(page.url,icon);
     readBookmarks();
@@ -1388,6 +1390,7 @@ void Window::addFavorite(const Page& page, const Icon& icon) {
 
 void Window::putPin(Page page, const Icon& icon, int position) {
     if (!isWebUrl(page.url)) return;
+    if (isSensitiveUrl(page.url)) return notify(L"Ce lien temporaire ne peut pas être épinglé");
     int previous = pinIndex(page.url);
     if (previous<0 && int(prefs.pins.size())>=maxPages) return notify(L"Limite de raccourcis atteinte");
     if (previous>=0) prefs.pins.erase(prefs.pins.begin()+previous);

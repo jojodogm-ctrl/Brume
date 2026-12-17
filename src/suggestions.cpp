@@ -148,6 +148,7 @@ void Window::suggest(bool initial) {
         menu.sources.clear();
         menu.input.clear();
         auto add = [&](Page page,int priority) {
+            if (isSensitiveUrl(page.url)) return;
             auto host = page.url.empty() ? std::wstring{} : words(destination(page));
             auto title = words(page.title);
             auto url = page.url.substr(0,page.url.find_first_of(L"?#"));
@@ -167,7 +168,7 @@ void Window::suggest(bool initial) {
         for (auto& page : prefs.pins) add(page,8);
         for (auto& bookmark : library.search(true,{},0,500)) add(std::move(bookmark.page),7);
         for (auto& t : tabs)
-            if (isWebUrl(t->page.url) && searchTerms(t->page.url).empty()) add(t->page,4);
+            if (!t->opener && isWebUrl(t->page.url) && searchTerms(t->page.url).empty()) add(t->page,4);
         for (const auto& page : std::initializer_list<Page>{
             {L"https://www.youtube.com/",L"YouTube"},{L"https://music.youtube.com/",L"YouTube Music"},
             {L"https://www.google.com/",L"Google"},{L"https://github.com/",L"GitHub"},
