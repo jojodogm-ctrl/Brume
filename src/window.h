@@ -23,7 +23,7 @@ enum class Action {
     none, collapse, back, forward, reload, location, bookmark, downloads, menu,
     minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, search, go, installUpdate,
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
-    sidebarGrip, mediaGrip, mediaOpen, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaSeek, mediaQueue,
+    sidebarGrip, mediaGrip, mediaOpen, mediaPreview, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaSeek, mediaQueue,
     previous, first, last, zoomIn, zoomOut, zoomReset,
     bookmarks, barEntry, extensionButton, density, eco, showMemory, addBookmark,
     favorites, history, importer, addons, leaveHub, filter, openEntry, saveEntry,
@@ -176,7 +176,7 @@ private:
     bool mediaWaiting = false;
     struct {
         Icon frame, previous;
-        ULONGLONG view = 0, start = 0;
+        ULONGLONG view = 0, preview = 0, start = 0;
         float progress = 1, opacity = 0, from = 0;
         float oldHeight = 0, targetHeight = 0;
         bool dirty = false;
@@ -185,13 +185,14 @@ private:
     void requestFrame(UINT delay);
     void advanceEffects();
     float progressSince(ULONGLONG start, UINT duration) const;
-    int player = -1;
+    int player = -1, companion = -1;
     static constexpr float playerRow = 35, queueHeader = 25;
     struct PlayerLayout {
         int limit = 0;
         float playX = 0, playY = 0, spacing = 0, closeY = 0;
         float expand = 0, title = 0, artist = 0, progress = 0, volume = 0, header = 0;
         float listY = 0, rows = 0, scroll = 0;
+        float previewY = 0;
         int first = 0, end = 0, maxTop = 0;
         float rowY(int index) const { return listY+(index-scroll)*playerRow; }
     } playerLayout;

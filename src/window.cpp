@@ -191,7 +191,7 @@ void Window::mediaChanged(Tab& tab, bool refresh) {
         if (media.volume>0 && options.mediaVolume>=0) setVolume(tab,options.mediaVolume,true);
     }
     if (refresh) {
-        if (playerMotion.view==tab.view) playerMotion.dirty = true;
+        if (playerMotion.view==tab.view || playerMotion.preview==tab.view) playerMotion.dirty = true;
         redraw();
     } else if (tab.media.watching) invalidate(mediaPanel);
 }
@@ -277,9 +277,10 @@ void Window::advanceEffects() {
 void Window::layoutPlayer() {
     player = full || inSettings() ? -1 : playingTab();
     bool compact = sidebar<182;
+    companion = player<0 || compact ? -1 : playingTab(player);
     for (int i=0;i<int(tabs.size());++i) {
         auto& t = *tabs[i];
-        bool watch = i==player && !compact && !minimized;
+        bool watch = (i==player || i==companion) && !compact && !minimized;
         if (t.web && t.media.watching!=watch) {
             t.media.watching = watch;
             t.web->PostWebMessageAsString(watch ? L"brume:media:watch" : L"brume:media:hide");
@@ -288,9 +289,10 @@ void Window::layoutPlayer() {
     tabBottom = height-38;
     auto& motion = playerMotion;
     auto view = player<0 ? 0 : tabs[player]->view;
+    auto other = companion<0 ? 0 : tabs[companion]->view;
     bool animate = animations && !minimized && !full && !inSettings() && !slideDuration &&
                    pressed.action!=mediaGrip && pressed.action!=sidebarGrip;
-    bool transition = animate && (view!=motion.view || motion.dirty);
+    bool transition = animate && (view!=motion.view || other!=motion.preview || motion.dirty);
     if (!animate) {
         motion = {};
         motion.opacity = view ? 1 : 0;
@@ -305,6 +307,7 @@ void Window::layoutPlayer() {
     }
     if (motion.start) requestFrame(15);
     motion.view = view;
+    motion.preview = other;
     auto& p = playerLayout;
     p = {};
     if (player<0) {
@@ -315,6 +318,10 @@ void Window::layoutPlayer() {
     auto& t = *tabs[player];
     auto& media = t.media;
     float base = media.volume<0 ? 104.f : 130.f;
+    if (companion>=0) {
+        p.previewY = base;
+        base += 40;
+    }
     int count = media.queueUntil && media.queue.empty() ? 6 : int(media.queue.size());
     int pinLines = int(prefs.pins.size()+2)/3;
     int pages = std::max(1,int(tabOrder.size()));
@@ -361,6 +368,12 @@ void Window::layoutPlayer() {
     p.closeY = std::lerp(32.f,23.f,p.title);
     button(mediaGrip,0,-3,w,15,L"Glisser pour ajuster le lecteur · Double-clic pour la taille automatique");
     button(mediaOpen,5,12,p.title>0 ? w-33 : 40,40,media.title+L"\nAfficher l’onglet");
+    if (companion>=0) {
+        auto& second = *tabs[companion];
+        auto hint = second.media.title+L"\nAfficher l’autre onglet";
+        if (h>=p.previewY+38) button(mediaPreview,5,p.previewY,w-10,36,hint,int(second.view));
+        else button(mediaPreview,24,31,26,19,hint,int(second.view));
+    }
     button(mediaDismiss,w-26,p.closeY-11.5f,23,23,L"Masquer le lecteur");
     if (p.progress>.5f && media.seekable && !media.interrupted && !media.headerUntil)
         button(mediaSeek,12,p.playY-28,w-24,12,L"Position de lecture");
@@ -440,6 +453,9 @@ void Window::mediaAction(Target target) {
     auto& media = t.media;
     switch (target.action) {
     case mediaOpen: return select(player);
+    case mediaPreview:
+        if (companion>=0 && target.row==int(tabs[companion]->view)) select(companion);
+        return;
     case mediaDismiss: media.dismissed = true; return redraw();
     case mediaToggle: t.web->PostWebMessageAsString(L"brume:media:toggle"); break;
     case mediaPrevious:

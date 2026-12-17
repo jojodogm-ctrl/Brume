@@ -1,6 +1,7 @@
 #include "browser.h"
 #include <wincrypt.h>
 #include <yyjson.h>
+#include <tuple>
 
 namespace brume {
 namespace {
@@ -54,17 +55,17 @@ std::wstring mediaScript() {
     return std::wstring(bytes,bytes+SizeofResource(nullptr,resource));
 }
 
-int Browser::playingTab() const {
+int Browser::playingTab(int primary) const {
     int selected = -1;
+    if (primary>=0 && tabs[primary]->media.pausedAt) return -1;
     for (int i=0;i<int(tabs.size());++i) {
         const auto& media = tabs[i]->media;
-        if (!media.visible() || !tabs[i]->web) continue;
-        if (selected<0) selected = i;
-        else {
-            const auto& other = tabs[selected]->media;
-            if (bool(other.pausedAt)!=bool(media.pausedAt) ? !media.pausedAt : media.order>other.order)
-                selected = i;
-        }
+        if (i==primary || !media.visible() || !tabs[i]->web) continue;
+        if (primary<0 ? media.previewOnly : bool(media.pausedAt)) continue;
+        auto rank = [&](const MediaSession& m) {
+            return std::tuple{!m.pausedAt,primary<0 ? m.audioOnly : !m.audioOnly,m.order};
+        };
+        if (selected<0 || rank(media)>rank(tabs[selected]->media)) selected = i;
     }
     return selected;
 }
@@ -107,7 +108,12 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     auto paused = yyjson_obj_get(state,"paused");
     if (!yyjson_is_bool(paused) || (!media.order && yyjson_is_true(paused))) return;
     auto title = label(state,"title"), artist = label(state,"artist");
-    bool changed = title!=media.title || artist!=media.artist;
+    bool audioOnly = yyjson_is_true(yyjson_obj_get(state,"audioOnly"));
+    bool previewOnly = yyjson_is_true(yyjson_obj_get(state,"previewOnly"));
+    bool changed = title!=media.title || artist!=media.artist ||
+                   audioOnly!=media.audioOnly || previewOnly!=media.previewOnly;
+    media.audioOnly = audioOnly;
+    media.previewOnly = previewOnly;
     bool transition = bool(media.pausedAt)!=yyjson_is_true(paused);
     if (!media.order || (transition && !yyjson_is_true(paused))) {
         media.order = ++mediaOrder;

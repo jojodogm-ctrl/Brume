@@ -47,7 +47,7 @@ struct MediaSession {
     int progress = -1, volume = -1, restoreVolume = 75;
     int rampLevel = 0, rampSteps = 0;
     bool previous = false, next = false, dismissed = false, watching = false, volumeReady = false;
-    bool music = false, interrupted = false;
+    bool music = false, audioOnly = false, previewOnly = false, interrupted = false;
     bool loadingTrack() const { return interrupted || artworkUntil || headerUntil; }
     bool waiting() const { return loadingTrack() || queueUntil || moreUntil; }
     bool visible() const { return order && !dismissed; }
@@ -124,7 +124,7 @@ protected:
     void startEngine(std::function<void(HRESULT,ICoreWebView2Environment*)> done);
     void recoverPage(Tab& source, bool browserExited);
     void retryPage();
-    int playingTab() const;
+    int playingTab(int primary = -1) const;
     virtual void mediaChanged(Tab& tab, bool refresh) = 0;
     void resumeStarts();
     void scheduleEco(Tab& tab);

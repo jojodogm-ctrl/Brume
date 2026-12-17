@@ -786,6 +786,38 @@ void Window::paintPlayer(Graphics& g) {
         text(g,std::to_wstring(m.volume)+L"%",{r.GetRight()-38,baseline-11,31,22},10.8f,
              fade(muted,p.volume),body,StringAlignmentFar);
     }
+    if (companion>=0 && companion<int(tabs.size())) {
+        const auto& other = *tabs[companion];
+        const auto& session = other.media;
+        auto* button = control({mediaPreview,int(t.view),int(other.view)});
+        if (button) {
+            auto area = button->box;
+            bool overlay = area.Height<24;
+            bool hover = hot==button->target;
+            float w = overlay ? area.Width-4 : 42;
+            RectF thumb{area.X+(overlay ? 2 : 5),area.Y+(overlay ? 2 : 6),w,overlay ? 15.f : 24.f};
+            box(g,area,7,overlay ? Color(0xff292a2d) : hover ? highlight : Color(0x10ffffff));
+            if (session.loadingTrack()) {
+                Skeleton skeleton(animations);
+                skeleton.bar(g,thumb,1,5);
+                if (!overlay) skeleton.bar(g,{area.X+55,area.Y+14,(area.Width-65)*.8f,8});
+                requestFrame(45);
+            } else {
+                if (session.preview) {
+                    GraphicsPath clip;
+                    rounded(clip,thumb,5);
+                    auto mask = g.Save();
+                    g.SetClip(&clip,CombineModeIntersect);
+                    float height = w*session.preview->GetHeight()/session.preview->GetWidth();
+                    g.DrawImage(session.preview.get(),RectF{thumb.X,thumb.Y+(thumb.Height-height)/2,w,height});
+                    g.Restore(mask);
+                } else siteIcon(g,other.page,other.icon,thumb.X+w/2,thumb.Y+thumb.Height/2,overlay ? 13 : 17);
+                if (!overlay)
+                    text(g,session.title.empty() ? other.page.title : session.title,
+                         {area.X+55,area.Y,area.Width-62,area.Height},11.7f,hover ? light : muted,bold);
+            }
+        }
+    }
     float start = r.Y+p.listY;
     if (p.header>0) {
         float height = std::min(queueHeader,r.GetBottom()-start+queueHeader);

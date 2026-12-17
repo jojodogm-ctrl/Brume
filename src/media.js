@@ -319,6 +319,11 @@
             player = [main, started, previous].find(item => eligible(item) && !item.paused) ||
                 [...document.querySelectorAll('audio')].find(item => eligible(item) && !item.paused) ||
                 (eligible(previous) ? previous : null);
+            if (!player && !musicSite && sustained) {
+                player = [...document.querySelectorAll('video')].find(item =>
+                    !item.paused && !item.ended && !item.loop && !item.muted && item.volume>0 &&
+                    item.duration>=30 && (item.controls || (track && controls)));
+            }
             const sessionPlayer = musicSite || (track && controls && !document.querySelector('video,audio'));
             remote = !player && !!meta?.title && sessionPlayer &&
                 ((remote && session.playbackState !== 'none') ||
@@ -333,7 +338,7 @@
             tracks = [];
             sentQueue = -1;
             pendingLevel = undefined;
-            if (nativeAudio && !videoSite && (musicSite || !sustained || controls || document.querySelector('audio')))
+            if (nativeAudio && !videoSite && (musicSite || !sustained || controls || document.querySelector('audio,video')))
                 timer = setTimeout(refresh, 1000);
             return;
         }
@@ -357,6 +362,8 @@
             artist: (meta?.artist || location.hostname).slice(0,100),
             paused, volume: pendingLevel ?? level, revision, music, queue, queueVersion, queueReady,
             playingIndex, playlist,
+            audioOnly:musicSite || player?.localName==='audio',
+            previewOnly:!youtube && !musicSite && player?.localName==='video',
             previous: !!button('previoustrack') || actions.has('previoustrack'),
             next: !!button('nexttrack') || actions.has('nexttrack'),
             seekable, timeline, duration: Math.round(length),

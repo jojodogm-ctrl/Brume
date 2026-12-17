@@ -1494,6 +1494,41 @@ public:
         SendMessage(window,WM_LBUTTONDBLCLK,MK_LBUTTON,center({mediaGrip,id}));
         while (tabs.size()>2) close(int(tabs.size())-1);
         check(!options.playerHeight && has({mediaQueue,id,179}),"Restore automatic sizing as tabs close");
+        auto& video = current();
+        int second = int(video.view);
+        auto playVideo = LR"JS((() => {
+            const location = new URL('https://www.youtube.com/watch?v=fixture');
+            const navigator = {mediaSession:{metadata:{title:'City walk',artist:'Test'},setActionHandler(){}}};
+        )JS"+mediaScript()+LR"JS(
+            const container=document.body.appendChild(document.createElement('div'));
+            container.id='movie_player';
+            const clip=container.appendChild(document.createElement('video'));
+            clip.className='html5-main-video';
+            clip.muted=true;
+            const canvas=document.createElement('canvas');
+            const context=canvas.getContext('2d');
+            setInterval(()=>context.fillRect(0,0,50,50),100);
+            clip.srcObject=canvas.captureStream(10);
+            clip.play();
+        })())JS";
+        prefs.limit = 1;
+        scriptResult(video.web.Get(),playVideo.c_str());
+        check(pump(5000,[&]{return has({mediaPreview,id,second}) && video.media.watching;}),
+              "Show a secondary preview when a video starts after music");
+        maintain(true);
+        pump(440);
+        check(playingTab()==0 && music.live() && !music.sleeping && music.media.watching &&
+              !music.media.pausedAt && !video.media.pausedAt && !has({mediaToggle,second}) &&
+              has({mediaToggle,id}) && has({mediaQueue,id,179}),
+              "Retain the music controls and protect both sessions under memory pressure");
+        screenshot(1280,820,1,L".deps/music-video.png");
+        select(0);
+        click({mediaPreview,id,second});
+        check(&current()==&video && scriptResult(video.web.Get(),L"!document.querySelector('video').paused")==L"true",
+              "Open the companion without interrupting playback");
+        scriptResult(video.web.Get(),L"document.querySelector('video').pause()");
+        check(pump(3000,[&]{return !has({mediaPreview,id,second}) && has({mediaQueue,id,179});}),
+              "Remove the preview when only the playlist is playing");
         scriptResult(music.web.Get(),L"document.querySelector('ytmusic-player-queue').remove()");
         music.web->PostWebMessageAsString(L"brume:media:watch");
         check(pump(4000,[&]{return music.media.queue.empty() && !has({mediaQueue,id,0});}) &&
