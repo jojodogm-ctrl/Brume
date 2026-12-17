@@ -129,6 +129,7 @@ bool Window::create(const std::wstring& url) {
     SendMessage(tips, TTM_SETDELAYTIME, TTDT_INITIAL, 550);
     begin(window, url);
     shortcuts = library.shortcuts();
+    hiddenExtensions = library.hiddenExtensions();
     readBookmarks();
     updateBackdrop();
     SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
@@ -559,10 +560,16 @@ void Window::recalculate() {
             addControl(installUpdate,{right,4,30,30},updateStatus);
         }
         float left = navigation+98;
-        int count = std::clamp(int((right-left-218)/32),0,int(shortcuts.size()));
-        right -= count*32;
-        for (int i=0; i<count; ++i)
-            addControl(extensionButton,{right+32*i,4,30,30},shortcuts[i].name+L"\nOuvrir · Clic droit pour gérer",i);
+        int room = int((right-left-218)/32);
+        auto first = controls.size();
+        for (int i=0; i<int(shortcuts.size()) && room>0; ++i) {
+            if (hiddenExtensions.contains(shortcuts[i].id)) continue;
+            addControl(extensionButton,{float(controls.size()-first)*32,4,30,30},
+                       shortcuts[i].name+L"\nOuvrir · Clic droit pour gérer",i);
+            right -= 32;
+            --room;
+        }
+        for (size_t i=first;i<controls.size();++i) controls[i].box.X += right;
         right -= 32;
         addControl(downloads,{right,4,30,30},L"Téléchargements   Ctrl+J");
         right -= 10;
@@ -948,7 +955,7 @@ void Window::notify(const std::wstring& text) {
 }
 
 void Window::selected() {
-    closeDownloads();
+    closeToolbarMenu();
     if (dragging) cancelDrag();
     bool entering = !control({tab,prefs.active});
     closeExtension();
@@ -1131,7 +1138,7 @@ void Window::setHot(Target target) {
     hideTooltip();
     auto animate = [](Target t) {
         return t.action==pin || t.action==tab || t.action==add || t.action==barEntry ||
-               t.action==extensionButton || t.index==-2 || t.action==collapse || t.action==menu ||
+               t.action==extensionButton || t.index==-2 || t.action==collapse || t.action==togglePane || t.action==menu ||
                t.action==glass || t.action==memory || t.action==back || t.action==forward ||
                t.action==reload || t.action==bookmark || t.action==downloads || t.action==installUpdate ||
                t.action==section || t.action==preference || t.action==chooseEngine || t.action==mediaSeek;
@@ -1485,6 +1492,7 @@ void Window::popup(Target t, POINT pt) {
         item(hideImport,L"Retirer de la barre de favoris");
     } else if (t.action==extensionButton && t.index>=0 && t.index<int(shortcuts.size())) {
         item(extensionButton,L"Ouvrir le panneau");
+        item(toggleShortcut,L"Masquer dans la barre d’outils");
         if (!library.panelPages(shortcuts[t.index].id).options.empty())
             item(extensionSettings,L"Paramètres de l’extension");
         line();
@@ -1645,6 +1653,8 @@ void Window::pollUpdates() {
 
 void Window::command(Target t) {
     hideTooltip();
+    if (t==Target{addons,-2} && !shortcuts.empty()) return showToolbarMenu(true);
+    if (t.action==toggleShortcut) return toggleExtensionIcon(t.index);
     if (t.action>=mediaOpen && t.action<=mediaQueue) return mediaAction(t);
     if (t.action==installUpdate) return checkUpdates(true);
     if (t.action==homePage) return openHomePage();
@@ -1719,7 +1729,7 @@ void Window::command(Target t) {
     case search: focusField(t.action); break;
     case go: if (editing == search) submit(); else focusField(search); break;
     case focus: hideField(); if (!inSettings()) focusPage(); break;
-    case downloads: showDownloads(); break;
+    case downloads: showToolbarMenu(); break;
     case bookmark: togglePin(tabs[index]->page,tabs[index]->icon); break;
     case addBookmark: addFavorite(tabs[index]->page,tabs[index]->icon); break;
     case removePin:
@@ -1967,7 +1977,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (!w && flyout && !flyout->settings) PostMessage(flyout->hwnd,WM_CLOSE,0,0);
         break;
     case WM_MOVE:
-        closeDownloads();
+        closeToolbarMenu();
         positionSuggestions();
         if (ready) hideTooltip();
         if (dragging) positionPill();
@@ -1976,7 +1986,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         break;
     case WM_SIZE:
         if (ready) {
-            closeDownloads();
+            closeToolbarMenu();
             hideTooltip();
             if ((dragging || pressed.action==sidebarGrip || pressed.action==mediaGrip) && (w==SIZE_MINIMIZED || l)) cancelDrag();
             if (w==SIZE_MINIMIZED) closeExtension();
@@ -2409,7 +2419,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case WM_CLOSE:
         cancelDrag();
         closeSuggestions();
-        closeDownloads();
+        closeToolbarMenu();
         closeExtension();
         shutdown();
         DestroyWindow(window);

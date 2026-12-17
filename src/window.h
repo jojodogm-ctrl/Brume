@@ -25,7 +25,7 @@ enum class Action {
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
     sidebarGrip, mediaGrip, mediaOpen, mediaPreview, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaSeek, mediaPlaylist, mediaQueue,
     previous, first, last, zoomIn, zoomOut, zoomReset,
-    bookmarks, barEntry, extensionButton, density, eco, showMemory, addBookmark,
+    bookmarks, barEntry, extensionButton, toggleShortcut, density, eco, showMemory, addBookmark,
     favorites, history, importer, addons, leaveHub, filter, openEntry, saveEntry,
     eraseEntry, clearHistory, pageUp, pageDown, pickSource, pickFolder, pickFile,
     category, commitImport, cancelImport, importWarnings, installLite, installClassic, installLocal, toggleExtension,
@@ -130,6 +130,10 @@ protected:
     virtual std::filesystem::path captureDestination();
     void readBookmarks();
     std::vector<Shortcut> shortcuts;
+    std::unordered_set<std::wstring> hiddenExtensions;
+    bool hasPinnedExtensions() const;
+    void toggleExtensionIcon(int index);
+    void drawExtensionList(Gdiplus::Graphics& g);
     struct ExtensionView {
         HWND hwnd = nullptr;
         std::wstring id, origin, url, link;
@@ -144,15 +148,15 @@ protected:
     };
     std::shared_ptr<ExtensionView> flyout;
     void closeExtension();
-    struct DownloadMenu {
-        static constexpr int outside = -1, close = -2, clear = -3;
-        static constexpr int width = 386, header = 52, row = 64, footer = 44;
+    struct ToolbarMenu {
+        static constexpr int outside = -1, close = -2, clear = -3, manage = -4, toggleAll = -5;
+        int width = 386, header = 52, row = 64, footer = 44;
         HWND hwnd = nullptr;
         int hover = outside, pressed = outside, offset = 0, rows = 0;
         POINT start{};
-        bool button = false;
+        bool button = false, extensions = false;
         int height() const { return rows ? header+rows*row+footer : 166; }
-    } downloadMenu;
+    } toolbarMenu;
     void drawDownloads(Gdiplus::Graphics& g);
 
 private:
@@ -209,12 +213,12 @@ private:
     void mediaVolumeAt(int x);
     int seekValue = -1, seekTimeline = -1;
     void seekAt(int x, bool commit);
-    void showDownloads();
-    void closeDownloads();
-    void positionDownloads();
+    void showToolbarMenu(bool extensions = false);
+    void closeToolbarMenu();
+    void positionToolbarMenu();
     void downloadsChanged(bool started) override;
     void downloadAction(int index);
-    static LRESULT CALLBACK downloadProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
+    static LRESULT CALLBACK toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
     static constexpr UINT tipTimer = 13;
     HWND tips = nullptr;
     bool nativeTips = false;

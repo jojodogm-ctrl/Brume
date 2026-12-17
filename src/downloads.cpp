@@ -9,7 +9,7 @@
 
 namespace brume {
 namespace {
-constexpr wchar_t downloadClass[] = L"Brume.Downloads";
+constexpr wchar_t toolbarClass[] = L"Brume.ToolbarMenu";
 
 struct SaveRequest {
     ComPtr<ICoreWebView2DownloadStartingEventArgs> args;
@@ -146,48 +146,60 @@ void Browser::finishDownload(Download& item, unsigned long long view) {
 }
 
 void Window::downloadsChanged(bool started) {
-    if (!downloadMenu.hwnd) {
-        if (started && options[pref::showDownloads] && GetForegroundWindow()==window && !minimized && !full && !inSettings()) showDownloads();
+    if (toolbarMenu.extensions) return;
+    if (!toolbarMenu.hwnd) {
+        if (started && options[pref::showDownloads] && GetForegroundWindow()==window && !minimized && !full && !inSettings()) showToolbarMenu();
         return;
     }
-    if (started) downloadMenu.offset = 0;
-    if (started || downloadMenu.rows!=std::min(5,int(transfers.size()))) positionDownloads();
-    InvalidateRect(downloadMenu.hwnd,nullptr,FALSE);
+    if (started) toolbarMenu.offset = 0;
+    if (started || toolbarMenu.rows!=std::min(5,int(transfers.size()))) positionToolbarMenu();
+    InvalidateRect(toolbarMenu.hwnd,nullptr,FALSE);
 }
 
-void Window::closeDownloads() {
-    if (downloadMenu.hwnd) DestroyWindow(downloadMenu.hwnd);
+void Window::closeToolbarMenu() {
+    if (toolbarMenu.hwnd) DestroyWindow(toolbarMenu.hwnd);
 }
 
-void Window::showDownloads() {
-    if (downloadMenu.hwnd) return closeDownloads();
+void Window::showToolbarMenu(bool extensions) {
+    if (toolbarMenu.hwnd) {
+        bool same = toolbarMenu.extensions==extensions;
+        closeToolbarMenu();
+        if (same) return;
+    }
     if (flyout && !flyout->settings) closeExtension();
     hideTooltip();
     auto instance = GetModuleHandle(nullptr);
-    WNDCLASSEX wc{sizeof(wc),CS_DROPSHADOW,downloadProc,0,0,instance,nullptr,LoadCursor(nullptr,IDC_ARROW),
-                  nullptr,nullptr,downloadClass,nullptr};
+    WNDCLASSEX wc{sizeof(wc),CS_DROPSHADOW,toolbarProc,0,0,instance,nullptr,LoadCursor(nullptr,IDC_ARROW),
+                  nullptr,nullptr,toolbarClass,nullptr};
     if (!RegisterClassEx(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
-    for (auto& item : transfers) item->available = item->canCopy();
-    HWND popup = CreateWindowEx(WS_EX_TOOLWINDOW,downloadClass,L"Téléchargements",WS_POPUP,
+    if (!extensions) for (auto& item : transfers) item->available = item->canCopy();
+    HWND popup = CreateWindowEx(WS_EX_TOOLWINDOW,toolbarClass,extensions ? L"Extensions" : L"Téléchargements",WS_POPUP,
                                 0,0,0,0,window,nullptr,instance,this);
     if (!popup) return;
-    downloadMenu.hwnd = popup;
+    toolbarMenu.hwnd = popup;
+    if (extensions) {
+        toolbarMenu.extensions = true;
+        toolbarMenu.width = 328;
+        toolbarMenu.row = 42;
+    }
     BOOL dark = TRUE;
     auto corner = DWMWCP_ROUND;
     COLORREF border = RGB(71,73,74);
     DwmSetWindowAttribute(popup,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
     DwmSetWindowAttribute(popup,DWMWA_BORDER_COLOR,&border,sizeof(border));
     DwmSetWindowAttribute(popup,DWMWA_WINDOW_CORNER_PREFERENCE,&corner,sizeof(corner));
-    positionDownloads();
+    positionToolbarMenu();
     ShowWindow(popup,GetForegroundWindow()==window ? SW_SHOW : SW_SHOWNOACTIVATE);
 }
 
-void Window::positionDownloads() {
-    auto& menu = downloadMenu;
-    menu.rows = std::min(int(transfers.size()),5);
-    menu.offset = std::min(menu.offset,int(transfers.size())-menu.rows);
-    menu.hover = menu.pressed = DownloadMenu::outside;
-    auto* button = control({Action::downloads});
+void Window::positionToolbarMenu() {
+    auto& menu = toolbarMenu;
+    int count = menu.extensions ? int(shortcuts.size()) : int(transfers.size());
+    int limit = menu.extensions ? std::clamp(int(height-150)/menu.row,1,9) : 5;
+    menu.rows = std::min(count,limit);
+    menu.offset = std::min(menu.offset,count-menu.rows);
+    menu.hover = menu.pressed = ToolbarMenu::outside;
+    auto* button = control(menu.extensions ? Target{Action::addons,-2} : Target{Action::downloads});
     float edge = button ? button->box.GetRight() : width-12;
     float x = std::clamp(edge-menu.width,8.f,width-menu.width-8);
     POINT at{std::lround(x*scale),std::lround((full ? 8 : 40)*scale)};
@@ -196,12 +208,12 @@ void Window::positionDownloads() {
 }
 
 void Window::downloadAction(int index) {
-    if (index==DownloadMenu::close) return closeDownloads();
-    if (index==DownloadMenu::clear) {
+    if (index==ToolbarMenu::close) return closeToolbarMenu();
+    if (index==ToolbarMenu::clear) {
         if (library.clearDownloads()) {
             std::erase_if(transfers,[](auto& item) { return !item->operation; });
-            positionDownloads();
-            InvalidateRect(downloadMenu.hwnd,nullptr,FALSE);
+            positionToolbarMenu();
+            InvalidateRect(toolbarMenu.hwnd,nullptr,FALSE);
         }
         return;
     }
@@ -213,30 +225,42 @@ void Window::downloadAction(int index) {
     } else if ((item->available = item->canCopy())) {
         PIDLIST_ABSOLUTE file = nullptr;
         if (SUCCEEDED(SHParseDisplayName(item->file.path.c_str(),nullptr,&file,0,nullptr))) {
-            closeDownloads();
+            closeToolbarMenu();
             SHOpenFolderAndSelectItems(file,0,nullptr,0);
             CoTaskMemFree(file);
         }
-    } else InvalidateRect(downloadMenu.hwnd,nullptr,FALSE);
+    } else InvalidateRect(toolbarMenu.hwnd,nullptr,FALSE);
 }
 
-LRESULT CALLBACK Window::downloadProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+LRESULT CALLBACK Window::toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     auto owner = reinterpret_cast<Window*>(GetWindowLongPtr(hwnd,GWLP_USERDATA));
     if (msg==WM_NCCREATE) {
         owner = static_cast<Window*>(reinterpret_cast<CREATESTRUCT*>(l)->lpCreateParams);
         SetWindowLongPtr(hwnd,GWLP_USERDATA,LONG_PTR(owner));
     }
     if (!owner) return DefWindowProc(hwnd,msg,w,l);
-    auto& menu = owner->downloadMenu;
+    auto& menu = owner->toolbarMenu;
     auto& list = owner->transfers;
-    int count = int(list.size());
+    int count = menu.extensions ? int(owner->shortcuts.size()) : int(list.size());
     POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+    auto activate = [&](int index,bool button) {
+        if (index==menu.outside) return;
+        if (!menu.extensions) return owner->downloadAction(index);
+        if (index==menu.toggleAll || (index>=0 && button)) return owner->toggleExtensionIcon(index);
+        owner->closeToolbarMenu();
+        if (index==menu.manage) owner->command({Action::addons});
+        else if (index>=0) owner->openExtension(index,false);
+    };
     auto hit = [&]() {
         float x = pt.x/owner->scale, y = pt.y/owner->scale;
         if (x<8 || x>=menu.width-8 || y<8 || y>=menu.height()-6) return menu.outside;
-        if (y<menu.header) return x>menu.width-48 ? menu.close : menu.outside;
+        if (y<menu.header) {
+            if (x>menu.width-48) return menu.close;
+            return menu.extensions && x>menu.width-165 ? menu.toggleAll : menu.outside;
+        }
         int row = int(y-menu.header)/menu.row;
         if (row<menu.rows && row+menu.offset<count) return row+menu.offset;
+        if (menu.extensions) return menu.manage;
         return menu.rows && x>menu.width-126 ? menu.clear : menu.outside;
     };
     auto hover = [&](int index, bool button) {
@@ -257,7 +281,8 @@ LRESULT CALLBACK Window::downloadProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         {
             Gdiplus::Graphics g(&buffer);
             g.ScaleTransform(owner->scale,owner->scale);
-            owner->drawDownloads(g);
+            if (menu.extensions) owner->drawExtensionList(g);
+            else owner->drawDownloads(g);
         }
         Gdiplus::Graphics(dc).DrawImage(&buffer,0,0,int(r.right),int(r.bottom));
         if (msg==WM_PAINT) EndPaint(hwnd,&ps);
@@ -268,7 +293,8 @@ LRESULT CALLBACK Window::downloadProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             POINT cursor{};
             GetCursorPos(&cursor);
             ScreenToClient(owner->window,&cursor);
-            if (HWND(l)!=owner->window || owner->hit(cursor).action!=Action::downloads || GetKeyState(VK_LBUTTON)>=0)
+            auto action = menu.extensions ? Action::addons : Action::downloads;
+            if (HWND(l)!=owner->window || owner->hit(cursor).action!=action || GetKeyState(VK_LBUTTON)>=0)
                 PostMessage(hwnd,WM_CLOSE,0,0);
         }
         break;
@@ -280,7 +306,8 @@ LRESULT CALLBACK Window::downloadProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             menu.offset = std::clamp(menu.offset,next-menu.rows+1,next);
             hover(next,true);
         }
-        if (w==VK_RETURN && menu.hover>=0 && menu.hover<count) owner->downloadAction(menu.hover);
+        if (menu.extensions && w==VK_SPACE && menu.hover>=0) activate(menu.hover,true);
+        if (w==VK_RETURN) activate(menu.hover,false);
         return 0;
     case WM_MOUSEWHEEL:
         menu.offset = std::clamp(menu.offset-GET_WHEEL_DELTA_WPARAM(w)/WHEEL_DELTA,0,count-menu.rows);
@@ -293,9 +320,9 @@ LRESULT CALLBACK Window::downloadProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         int index = hit();
         bool button = pt.x>(menu.width-54)*owner->scale;
         hover(index,button);
-        bool enabled = index!=menu.outside && (index<0 || (list[index]->operation ? button : list[index]->available));
+        bool enabled = index!=menu.outside && (menu.extensions || index<0 || (list[index]->operation ? button : list[index]->available));
         SetCursor(LoadCursor(nullptr,enabled ? IDC_HAND : IDC_ARROW));
-        if (GetCapture()==hwnd && menu.pressed>=0 && menu.pressed<count &&
+        if (!menu.extensions && GetCapture()==hwnd && menu.pressed>=0 && menu.pressed<count &&
             (std::abs(pt.x-menu.start.x)>=GetSystemMetrics(SM_CXDRAG) ||
              std::abs(pt.y-menu.start.y)>=GetSystemMetrics(SM_CYDRAG))) {
             auto item = list[menu.pressed];
@@ -317,14 +344,16 @@ LRESULT CALLBACK Window::downloadProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case WM_LBUTTONDOWN:
         menu.start = pt;
         menu.pressed = hit();
-        if (menu.pressed>=0 && list[menu.pressed]->operation && pt.x<(menu.width-54)*owner->scale)
+        if (!menu.extensions && menu.pressed>=0 && list[menu.pressed]->operation && pt.x<(menu.width-54)*owner->scale)
             menu.pressed = menu.outside;
         SetCapture(hwnd);
         return 0;
     case WM_LBUTTONUP: {
         int index = menu.pressed;
         if (GetCapture()==hwnd) ReleaseCapture();
-        if (index!=menu.outside && index==hit()) owner->downloadAction(index);
+        bool button = pt.x>(menu.width-54)*owner->scale;
+        if (index==hit() && (!menu.extensions || index<0 || button==(menu.start.x>(menu.width-54)*owner->scale)))
+            activate(index,button);
         return 0;
     }
     case WM_CAPTURECHANGED:

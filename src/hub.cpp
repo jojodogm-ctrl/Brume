@@ -201,6 +201,22 @@ void Window::markSecurePassUpdated() const {
     std::wofstream(profileDirectory()/"securepass-window-v1") << securePassId();
 }
 
+bool Window::hasPinnedExtensions() const {
+    return std::any_of(shortcuts.begin(),shortcuts.end(),[&](const auto& item) {
+        return !hiddenExtensions.contains(item.id);
+    });
+}
+
+void Window::toggleExtensionIcon(int index) {
+    if (index!=ToolbarMenu::toggleAll && (index<0 || index>=int(shortcuts.size()))) return;
+    std::wstring id = index<0 ? L"" : shortcuts[index].id;
+    bool hide = id.empty() ? hasPinnedExtensions() : !hiddenExtensions.contains(id);
+    if (!library.setExtensionHidden(id,hide)) return notify(L"Impossible d’enregistrer ce choix");
+    hiddenExtensions = library.hiddenExtensions();
+    redraw();
+    if (toolbarMenu.hwnd) InvalidateRect(toolbarMenu.hwnd,nullptr,FALSE);
+}
+
 void Window::updateShortcuts(const std::vector<Extension>& items) {
     std::vector<Shortcut> active;
     for (auto& item : items) {
@@ -210,6 +226,7 @@ void Window::updateShortcuts(const std::vector<Extension>& items) {
     if (std::none_of(active.begin(),active.end(),[&](auto& item) { return item.id==volume; }))
         for (auto& tab : tabs) tab->volume = 100;
     if (active==shortcuts) return;
+    if (toolbarMenu.extensions) closeToolbarMenu();
     shortcuts = std::move(active);
     library.saveShortcuts(shortcuts);
     redraw();
@@ -232,7 +249,7 @@ void Window::checkExtensions(ICoreWebView2* web) {
 
 void Window::showHub(Action nextPanel) {
     closeExtension();
-    closeDownloads();
+    closeToolbarMenu();
     hideField();
     if (full) setFull(false);
     if (inSettings()) {

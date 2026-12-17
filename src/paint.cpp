@@ -1151,8 +1151,55 @@ void Window::drawSuggestions(Graphics& g) {
     }
 }
 
+void Window::drawExtensionList(Graphics& g) {
+    auto& menu = toolbarMenu;
+    float w = menu.width, h = menu.height();
+    g.Clear(Color(0xff242526));
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    glyph(g,addons,26,25,emphasis);
+    text(g,L"Extensions",{44,0,w-210,50},16,light,bold);
+    if (menu.hover==menu.toggleAll) box(g,{w-165,10,117,30},7,highlight);
+    text(g,hasPinnedExtensions() ? L"Tout masquer" : L"Tout afficher",
+         {w-165,10,117,30},12.5f,muted,body,StringAlignmentCenter);
+    if (menu.hover==menu.close) box(g,{w-42,10,30,30},7,highlight);
+    glyph(g,closeTab,w-27,25,muted);
+    for (int i=0;i<menu.rows;++i) {
+        int index = menu.offset+i;
+        const auto& item = shortcuts[index];
+        float y = menu.header+menu.row*(i+.5f);
+        bool pinned = !hiddenExtensions.contains(item.id);
+        bool over = menu.hover==index;
+        if (over) box(g,{8,y-19,w-16,38},9,highlight);
+        if (auto icon = iconFor(item.id)) bitmapIcon(g,icon,30,y);
+        else glyph(g,addons,30,y,faint);
+        text(g,item.name,{52,y-13,w-114,26},13.5f,light);
+        float x = w-31;
+        if (over && menu.button) box(g,{x-15,y-15,30,30},7,highlight);
+        auto ink = pinned || (over && menu.button) ? light : faint;
+        auto state = g.Save();
+        g.TranslateTransform(x,y);
+        if (!pinned) g.RotateTransform(40);
+        PointF pin[]{{-4,-7},{4,-7},{3,0},{6,3},{-6,3},{-3,0}};
+        SolidBrush face(ink);
+        Pen pen(ink,1.3f);
+        if (pinned) g.FillPolygon(&face,pin,6);
+        else g.DrawPolygon(&pen,pin,6);
+        line(g,ink,0,3,0,8,1.3f);
+        g.Restore(state);
+    }
+    if (int(shortcuts.size())>menu.rows) {
+        float step = float(menu.rows*menu.row)/shortcuts.size();
+        box(g,{w-5,menu.header+menu.offset*step,2,step*menu.rows},1,Color(0x66ffffff));
+    }
+    line(g,edge,16,h-menu.footer,w-16,h-menu.footer);
+    if (menu.hover==menu.manage) box(g,{8,h-40,w-16,34},8,highlight);
+    text(g,L"Gérer les extensions",{20,h-42,w-72,38},13.5f,muted,bold);
+    glyph(g,forward,w-31,h-23,muted);
+}
+
 void Window::drawDownloads(Graphics& g) {
-    auto& menu = downloadMenu;
+    auto& menu = toolbarMenu;
     float w = menu.width, h = float(menu.height());
     g.Clear(Color(0xff242526));
     g.SetSmoothingMode(SmoothingModeAntiAlias);

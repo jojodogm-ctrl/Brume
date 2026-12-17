@@ -2,6 +2,7 @@
 #include "import.h"
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace Gdiplus { class Bitmap; }
 
@@ -44,6 +45,8 @@ public:
     void savePanelPages(const std::wstring& id, const ExtensionPages& pages) const;
     std::vector<Shortcut> shortcuts() const;
     void saveShortcuts(const std::vector<Shortcut>& items) const;
+    std::unordered_set<std::wstring> hiddenExtensions() const;
+    bool setExtensionHidden(const std::wstring& id, bool hidden) const;
     std::vector<DownloadRecord> recentDownloads() const;
     void rememberDownload(const DownloadRecord& file) const;
     bool clearDownloads() const;

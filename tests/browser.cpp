@@ -159,6 +159,19 @@ public:
         SendMessage(window,WM_LBUTTONUP,0,pt);
     }
 
+    void menuClick(int x,int y) {
+        auto hwnd = toolbarMenu.hwnd;
+        auto point = MAKELPARAM(std::lround(x*scale),std::lround(y*scale));
+        SendMessage(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        SendMessage(hwnd,WM_LBUTTONUP,0,point);
+    }
+
+    void openExtensionStore() {
+        click({Action::addons,-2});
+        if (toolbarMenu.extensions) menuClick(90,toolbarMenu.height()-24);
+        check(panel==Action::addons && !toolbarMenu.hwnd,"Open the extension store from the toolbar");
+    }
+
     Action menuPick = Action::none;
     bool picked = false, pageMenuSeen = false, editMenuSeen = false;
 
@@ -883,7 +896,7 @@ public:
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
         auto preview = [&](const wchar_t* name) {
             RECT r{};
-            auto popup = downloadMenu.hwnd;
+            auto popup = toolbarMenu.hwnd;
             check(popup && GetClientRect(popup,&r) && r.right>0 && r.bottom>0,"Download panel visible");
             Bitmap view(r.right,r.bottom,PixelFormat32bppRGB);
             {
@@ -898,8 +911,8 @@ public:
         checkAddressDismissal();
         key('J');
         preview(L".deps/downloads-empty.png");
-        SendMessage(downloadMenu.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
-        check(!downloadMenu.hwnd,"Close downloads with Escape");
+        SendMessage(toolbarMenu.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+        check(!toolbarMenu.hwnd,"Close downloads with Escape");
         visit(site.url(12));
         wait(12);
         checkAddressDismissal();
@@ -929,7 +942,7 @@ public:
         BOOL dialogOpen = TRUE;
         auto dialog = QUERY(current().web.Get(),ICoreWebView2_9);
         check(dialog && SUCCEEDED(dialog->get_IsDefaultDownloadDialogOpen(&dialogOpen)) && !dialogOpen,"Hide the default dialog");
-        if (!downloadMenu.hwnd) click({Action::downloads});
+        if (!toolbarMenu.hwnd) click({Action::downloads});
         preview(L".deps/downloads.png");
         auto data = item->dragData();
         FORMATETC type{CF_HDROP,nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
@@ -968,18 +981,18 @@ public:
         download(L"slow");
         check(pump(10000,[&] { return transfers.size()==3; }),"Receive download from another tab");
         check(pump(5000,[&] { return current().downloads==1 && transfers[0]->file.bytes>0; }),"Download progress");
-        check(pump(500,[&] { return downloadMenu.rows==3; }),"Update visible download menu");
+        check(pump(500,[&] { return toolbarMenu.rows==3; }),"Update visible download menu");
         check(!transfers[0]->dragData() && current().protectedPage(),"Block partial file drags and protect source tab");
         preview(L".deps/downloads-progress.png");
-        auto cancel = MAKELPARAM(std::lround((downloadMenu.width-37)*scale),
-                                 std::lround((downloadMenu.header+downloadMenu.row/2)*scale));
-        SendMessage(downloadMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,cancel);
-        SendMessage(downloadMenu.hwnd,WM_LBUTTONUP,0,cancel);
+        auto cancel = MAKELPARAM(std::lround((toolbarMenu.width-37)*scale),
+                                 std::lround((toolbarMenu.header+toolbarMenu.row/2)*scale));
+        SendMessage(toolbarMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,cancel);
+        SendMessage(toolbarMenu.hwnd,WM_LBUTTONUP,0,cancel);
         check(pump(5000,[&] { return !current().downloads && !transfers[0]->operation; }) &&
               !transfers[0]->error.empty() && !transfers[0]->dragData() && library.recentDownloads().size()==2,
               "Cancel an active file without adding it to history");
         key('J');
-        check(!downloadMenu.hwnd,"Toggle downloads");
+        check(!toolbarMenu.hwnd,"Toggle downloads");
         options[pref::askPath] = 1;
         open({site.url(14),{}});
         wait(14);
@@ -1001,10 +1014,10 @@ public:
         item->file.path = folder/L"missing.txt";
         check(!item->dragData(),"Reject missing downloads");
         item->file.path = original;
-        auto clear = MAKELPARAM(std::lround((downloadMenu.width-55)*scale),
-                                std::lround((downloadMenu.height()-22)*scale));
-        SendMessage(downloadMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,clear);
-        SendMessage(downloadMenu.hwnd,WM_LBUTTONUP,0,clear);
+        auto clear = MAKELPARAM(std::lround((toolbarMenu.width-55)*scale),
+                                std::lround((toolbarMenu.height()-22)*scale));
+        SendMessage(toolbarMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,clear);
+        SendMessage(toolbarMenu.hwnd,WM_LBUTTONUP,0,clear);
         check(transfers.empty() && library.recentDownloads().empty() && std::filesystem::exists(original),
               "Clear the list without deleting files");
         std::puts("Download history restore, missing files and clear passed");
@@ -2313,7 +2326,7 @@ public:
         click({leaveHub});
         auto previousUrl = current().page.url;
         key('T');
-        click({addons,-2});
+        openExtensionStore();
         check(!has(installDark) && !has(toggleExtension),"Wait for the installed list before showing actions");
         check(pump(5000,[&] { return current().web && !current().creating; }),"Extension host");
         check(pump(4000,[&]{return has(installDark);}),"Replace the store placeholders with extension cards");
@@ -2451,7 +2464,7 @@ public:
         size(1280,820);
         visit(site.url(12));
         wait(12);
-        click({addons,-2});
+        openExtensionStore();
         check(pump(5000,[&] { return current().web && !current().creating; }),"Load store");
         pump(550);
         for (auto& entry : products) {
@@ -2548,7 +2561,7 @@ public:
                 document.body.append('Brume offline example');
             })())JS");
         }
-        click({addons,-2});
+        openExtensionStore();
         click({installed});
         check(pump(6000,[&] { return has({toggleExtension,0}); }),"Detect installed catalog package");
         check(!has({product.install}),"Never offer duplicate installation");
@@ -2674,7 +2687,7 @@ public:
             }
         }
         closeExtension();
-        click({addons,-2});
+        openExtensionStore();
         click({installed});
         check(pump(6000,[&] { return has({toggleExtension,0}); }),"Refresh store");
         click({toggleExtension,0});
@@ -2682,11 +2695,41 @@ public:
         std::printf("Catalog install, UI and disable passed for %s\n",product.folder);
     }
 
+    void checkExtensionList() {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,900,620,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        for (int i=0;i<18;++i) shortcuts.push_back({std::wstring(32,wchar_t('a'+i)),L"Example "+std::to_wstring(i)});
+        library.saveShortcuts(shortcuts);
+        recalculate();
+        check(has({extensionButton,0}) && !has({extensionButton,17}),"Keep the address bar usable with many extensions");
+        click({addons,-2});
+        auto& popup = toolbarMenu;
+        check(popup.hwnd && popup.extensions && popup.rows>0 && popup.rows<18,"List overflow extensions in a scrollable menu");
+        menuClick(popup.width-30,popup.header+popup.row/2);
+        check(popup.hwnd && !has({extensionButton,0}) && has({extensionButton,1}) &&
+              library.hiddenExtensions().contains(shortcuts[0].id),"Hide a shortcut by ID without disabling it");
+        SendMessage(popup.hwnd,WM_MOUSEWHEEL,MAKEWPARAM(0,WORD(-20*WHEEL_DELTA)),0);
+        check(popup.offset+popup.rows==18,"Scroll to the last extension");
+        menuClick(popup.width-30,popup.header+popup.row*popup.rows-20);
+        check(hiddenExtensions.contains(shortcuts.back().id),"Toggle an overflowing extension");
+        menuClick(popup.width-102,24);
+        check(!has({extensionButton,1}) && shortcuts.size()==18 && hiddenExtensions.size()==18,
+              "Fold every shortcut into the puzzle button");
+        menuClick(popup.width-102,24);
+        check(has({extensionButton,0}) && hiddenExtensions.empty(),"Restore shortcuts in original order");
+        SendMessage(popup.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+        check(!popup.hwnd,"Dismiss the extension menu");
+        rightClick({extensionButton,0},toggleShortcut);
+        std::swap(shortcuts.front(),shortcuts[1]);
+        recalculate();
+        check(has({extensionButton,0}) && !has({extensionButton,1}),"Keep visibility after reordering");
+    }
+
     void checkToolbar(TestSite& site) {
         using enum Action;
         auto folder = extensionsDirectory() / "uBOL";
         check(!extensionIcon(folder).empty(),"Read declared extension icon");
-        click({addons,-2});
+        openExtensionStore();
         check(pump(6000,[&] { return current().web && !current().creating; }),"Toolbar host");
         pump(450);
         installModule(folder);
@@ -2742,7 +2785,7 @@ public:
             check(pump(12000,[&] { return flyout && flyout->loaded; }),"Open panel after closing last tab");
             click({extensionButton,0});
             check(!flyout,"Second click closes panel");
-            click({addons,-2});
+            openExtensionStore();
             check(pump(10000,[&] { return current().web && has({toggleExtension,0}); }),"Reopen manager");
             click({leaveHub});
             check(!current().live(),"Release manager");
@@ -2764,8 +2807,9 @@ public:
         GetWindowRect(flyout->hwnd,&panelRect);
         GetClientRect(window,&client);
         MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&client),2);
-        auto button = std::find_if(controls.begin(),controls.end(),[](auto& c){
-            return c.target==Target{Action::extensionButton,0};
+        Target anchor = has({Action::extensionButton,0}) ? Target{Action::extensionButton,0} : Target{Action::addons,-2};
+        auto button = std::find_if(controls.begin(),controls.end(),[&](auto& c){
+            return c.target==anchor;
         });
         check(button!=controls.end(),"Active popup button");
         auto icon = pixels(button->box,scale);
@@ -2909,10 +2953,16 @@ public:
         key('L');
         type(site.url(20));
         wait(20);
-        click({extensionButton,0});
+        rightClick({extensionButton,0},toggleShortcut);
+        click({addons,-2});
+        menuClick(84,toolbarMenu.header+toolbarMenu.row/2);
+        check(!toolbarMenu.hwnd && !has({extensionButton,0}),"Launch a hidden extension from the list");
         checkSitePanel(false);
         SendMessage(flyout->hwnd,WM_KEYDOWN,VK_ESCAPE,0);
         check(pump(2000,[&]{return !flyout;}),"Escape closes Lite");
+        click({addons,-2});
+        menuClick(toolbarMenu.width-30,toolbarMenu.header+toolbarMenu.row/2);
+        SendMessage(toolbarMenu.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
         click({extensionButton,0});
         click({extensionButton,0});
         check(!flyout,"Cancel popup during creation");
@@ -2952,7 +3002,7 @@ public:
         prefs = std::move(fresh);
         recalculate();
         std::puts("Extension toolbar, bookmark navigation, sizing and pin scrolling passed");
-        click({addons,-2});
+        openExtensionStore();
         check(pump(7000,[&] { return has({toggleExtension,0}); }),"Manage Lite");
         click({toggleExtension,0});
         check(pump(5000,[&] { return shortcuts.empty(); }),"Disable Lite before testing other extensions");
@@ -2963,7 +3013,7 @@ public:
             key('L');
             type(site.url(15));
             wait(15);
-            click({addons,-2});
+            openExtensionStore();
             check(pump(7000,[&] { return current().web && has({toggleExtension,0}); }),"Open extension manager");
             std::printf("Installing %s in the test profile\n",folder);
             installModule(extensionsDirectory()/folder);
@@ -3021,7 +3071,7 @@ public:
             });
             check(pump(6000,[&] { return changed; }),"Disable or remove tested extension");
             key('W');
-            click({addons,-2});
+            openExtensionStore();
             click({installed});
             check(pump(10000,[&] {
                 return shortcuts.empty() && has({toggleExtension,0}) && has({toggleExtension,1})==securePass;
@@ -3178,7 +3228,7 @@ public:
         prefs.limit = 3;
         visit(site.url(15));
         wait(15);
-        click({addons,-2});
+        openExtensionStore();
         check(pump(8000,[&]{
             return panel==addons && current().web && !current().creating && has({products[0].install});
         }),"Wait for the first page of the extension store");
@@ -3214,7 +3264,7 @@ public:
             <a id="settings" href="settings.html" target="_blank">Settings</a>)";
         std::ofstream(module / "settings.html") << R"(<title>Settings</title>
             <a id="outside" href="http://127.0.0.1:1/" target="_blank">Outside</a>)";
-        click({addons,-2});
+        openExtensionStore();
         check(pump(10000,[&] { return current().web && !current().creating; }),"Local extension manager");
         click({installed});
         installModule(module);
@@ -3325,6 +3375,13 @@ int run() {
         check(app.create(),"Reopen window");
         app.restoreSession(site);
         app.checkLibrary(folder);
+    }
+    {
+        auto icons = folder / "toolbar-icons";
+        check(std::filesystem::create_directory(icons),"Toolbar icon profile");
+        Harness app(icons);
+        check(app.create(),"Create extension list window");
+        app.checkExtensionList();
     }
     {
         auto sidebar = folder / "sidebar";

@@ -28,6 +28,7 @@ struct Database {
              "BEGIN DELETE FROM hidden_bookmarks WHERE url=OLD.url; END;"
              "CREATE TABLE IF NOT EXISTS extension_pages (id TEXT PRIMARY KEY,popup TEXT,options TEXT);"
              "CREATE TABLE IF NOT EXISTS shortcuts (id TEXT PRIMARY KEY,name TEXT NOT NULL);"
+             "CREATE TABLE IF NOT EXISTS hidden_extensions (id TEXT PRIMARY KEY);"
              "CREATE TABLE IF NOT EXISTS downloads (path TEXT PRIMARY KEY,bytes INTEGER,finished INTEGER);"
              "CREATE TABLE IF NOT EXISTS icons (key TEXT PRIMARY KEY,pixels BLOB NOT NULL)");
     }
@@ -259,6 +260,25 @@ std::vector<Shortcut> Library::shortcuts() const {
         while (sqlite3_step(connection.statement)==SQLITE_ROW)
             result.push_back({connection.string(0),connection.string(1)});
     return result;
+}
+
+std::unordered_set<std::wstring> Library::hiddenExtensions() const {
+    Database connection(path);
+    std::unordered_set<std::wstring> hidden;
+    if (connection.prepare("SELECT id FROM hidden_extensions"))
+        while (sqlite3_step(connection.statement)==SQLITE_ROW) hidden.insert(connection.string(0));
+    return hidden;
+}
+
+bool Library::setExtensionHidden(const std::wstring& id, bool hidden) const {
+    Database connection(path);
+    if (id.empty()) return connection.exec(hidden ?
+        "INSERT OR IGNORE INTO hidden_extensions SELECT id FROM shortcuts" :
+        "DELETE FROM hidden_extensions WHERE id IN (SELECT id FROM shortcuts)");
+    if (!connection.prepare(hidden ? "INSERT OR IGNORE INTO hidden_extensions VALUES(?)" :
+                                     "DELETE FROM hidden_extensions WHERE id=?")) return false;
+    connection.bind(1,id);
+    return sqlite3_step(connection.statement)==SQLITE_DONE;
 }
 
 void Library::saveShortcuts(const std::vector<Shortcut>& items) const {

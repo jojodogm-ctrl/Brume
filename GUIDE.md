@@ -46,6 +46,8 @@ Allow user-initiated windows in the permissions settings. Brume keeps the origin
 
 ## Extensions and memory
 
+The puzzle button lists all active extensions, including icons that no longer fit in the toolbar. Click a name to open the extension or its pin to change visibility. The header hides or restores all icons without disabling anything. The footer opens the store. With no active extensions the puzzle opens the store directly.
+
 Open **Paramètres → Extensions** to review and install individual extensions. Some browser APIs and sign-in flows depend on WebView2. For SecurePass, select **Connectez-vous avec Bitdefender** to open the provider's sign-in page.
 
 After installing or enabling a password manager, reload the login page and unlock the vault. The extension controls which entries match the site and whether it fills on page load. Check the [Bitwarden autofill settings](https://bitwarden.com/help/auto-fill-browser/) or the [SecurePass autofill guide](https://www.bitdefender.com/consumer/support/answer/109265/) for the provider's options.
