@@ -10,13 +10,15 @@ To use Brume as your default browser, open **Paramètres → Général → Navig
 
 ## Tabs and bookmarks
 
-Pages fade in as their first content becomes available. Switching tabs fades out the previous page first. Turn off animations in Brume or Windows for instant transitions.
+Pages fade in as their first content becomes available. When switching or closing tabs, Brume keeps the previous view visible during the fade. Slower pages, extension cards and import previews show placeholders while loading. Turn off animations in Brume or Windows for instant transitions.
 
 Drag the divider at the right edge of the sidebar. The page resizes as you drag. Drag the divider to the left to fold the sidebar, or double-click it to restore automatic sizing. Brume remembers the preferred width and limits it when the window is narrow.
 
 Press Ctrl+L to enter a web address or search. Ctrl+T opens a tab, Ctrl+W closes it, and Ctrl+Shift+T reopens a closed tab. Ctrl+D pins or unpins the current site. A dot under a pinned site means its tab is open. Click a pin again to return to the same tab.
 
-Click the address bar to see up to three suggestions. Brume looks up recent searches, pins, bookmarks and sites locally. Typing can select the rest of a matching domain. Keep typing to replace the selected part. Use the arrow keys and Enter to open a result, Tab to fill the bar or Escape to cancel. Disabling history hides past searches and visits from suggestions.
+Click the address bar to see up to three suggestions from recent searches, pins, bookmarks, open tabs and visited sites. Try partial words in any order. Typing can select the rest of a matching domain. Keep typing to replace the selected part. Use the arrow keys and Enter to open a result, Tab to fill the bar or Escape to cancel. The keyboard selection stays active until you move the pointer. Disabling history hides past searches and visits from suggestions.
+
+Suggestions are local by default. Turn on Google suggestions in the privacy settings to send partial search phrases to Google after a short pause. Brume keeps the search engine you selected for submitted searches.
 
 Use Ctrl+Shift+O for bookmarks, Ctrl+H for history and Ctrl+J for downloads. Drag a completed download to the desktop to copy it. Use **Importer mes données** to review bookmarks, history and open tabs from a supported profile before importing. Sign in to sites separately.
 
@@ -24,13 +26,13 @@ Use Ctrl+Shift+O for bookmarks, Ctrl+H for history and Ctrl+J for downloads. Dra
 
 The mini player appears above the sidebar footer for the main YouTube player and music services such as YouTube Music, Spotify and Deezer. On other sites, Brume looks for sustained audio and music details or playback controls that identify a track. A background video or notification alone cannot open the player. Sites that provide no track information may be left out.
 
-Click the preview to return to its tab, drag the volume bar or use the mouse wheel, and use the center button to pause or resume. Skip buttons depend on the page's playback controls. The compact sidebar keeps the play button.
+Click the preview to return to its tab, drag the volume bar or use the mouse wheel, and use the center button to pause or resume. When the site supports seeking, click the playback bar or drag it to preview a time and release to jump there. Skip buttons depend on the page's playback controls. The compact sidebar keeps the play button.
 
 Brume saves the last volume set in the mini player, including zero, and applies it to new playback sessions after a restart. Adjustments to an individual site's own controls leave the saved level unchanged.
 
 The newest playing tab takes priority. Paused sessions stay accessible for up to ten minutes. Closing the card leaves playback running. The picture stays fixed for each YouTube video or song. Brume uses the video thumbnail or album art when available and falls back to the site icon. Protected content still requires support from the provider and WebView2.
 
-On YouTube, hovering over a thumbnail does not open the player. On YouTube Music, **À suivre** shows up to six rows at a time. Scroll over the list to browse the available queue and click a song to play it in the background. Scroll above the list to adjust the volume. The player displays the current cover when available and shrinks when tabs need more room. Drag the top handle to reveal or hide controls and tracks gradually. Brume remembers the height when you release the handle. Double-click it to return to automatic sizing.
+On YouTube, hovering over a thumbnail does not open the player. On YouTube Music, **À suivre** shows up to six rows at a time. Scroll down to request more tracks from the site and click a song to play it in the background. The player holds its size while the queue refreshes. Scroll above the list to adjust the volume. Drag the top handle to reveal or hide controls and tracks gradually. Brume remembers the height when you release the handle. Double-click it to let the player shrink automatically when tabs need more room.
 
 ## Signing in with another site
 
