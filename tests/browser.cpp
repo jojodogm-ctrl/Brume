@@ -668,9 +668,10 @@ public:
         auto target = folder/L"drop";
         ComPtr<IShellItem> dir;
         ComPtr<IDropTarget> drop;
-        check(source==path && std::filesystem::create_directory(target) &&
-              SUCCEEDED(SHCreateItemFromParsingName(target.c_str(),nullptr,IID_PPV_ARGS(&dir))) &&
-              SUCCEEDED(dir->BindToHandler(nullptr,BHID_SFUIObject,IID_PPV_ARGS(&drop))),"Create a folder drop target");
+        check(std::filesystem::equivalent(source,path),"Drag the downloaded file");
+        check(std::filesystem::create_directory(target) &&
+              SUCCEEDED(SHCreateItemFromParsingName(target.c_str(),nullptr,IID_PPV_ARGS(&dir))),"Open the drop folder");
+        check(SUCCEEDED(dir->BindToHandler(nullptr,BHID_SFUIObject,IID_PPV_ARGS(&drop))),"Create a folder drop target");
         POINTL point{-25000,-25000};
         DWORD effect = DROPEFFECT_COPY;
         check(SUCCEEDED(drop->DragEnter(data.Get(),MK_LBUTTON,point,&effect)) && (effect&DROPEFFECT_COPY),
