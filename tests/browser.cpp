@@ -707,6 +707,31 @@ public:
         check(suggestions.rows[0].url==L"https://music.youtube.com/","Rank a relevant multi-word site first");
         SetWindowText(edit,L"youtbe");
         check(suggestions.rows[0].url==L"https://www.youtube.com/","Tolerate a missing letter");
+        check(!options[pref::googleSuggestions],"Keep typed searches local by default");
+        options[pref::googleSuggestions] = 1;
+        auto reply = [&](const wchar_t* query) {
+            std::promise<std::vector<std::wstring>> result;
+            result.set_value({L"recette tarte aux pommes",L"recette tarte tatin"});
+            suggestions.requested = query;
+            suggestions.predictions = result.get_future();
+            SendMessage(window,WM_TIMER,suggestionTimer,0);
+        };
+        SetWindowText(edit,L"recette tarte");
+        reply(L"recette tarte");
+        check(suggestions.rows[0].title==L"recette tarte aux pommes" && suggestions.rows.size()==3 &&
+              input()==L"recette tarte","Blend predictions with the typed query without changing the address");
+        SetWindowText(edit,L"concert");
+        press(VK_DOWN);
+        reply(L"recette tarte");
+        check(suggestions.selected==0 && suggestions.rows[0].title==L"concert dates",
+              "Preserve selection when a stale prediction arrives");
+        suggestions.predictions = {};
+        for (auto text : {L"name@example.org",L"https://example.org/",L"localhost:8080",L"example.org/path"}) {
+            SetWindowText(edit,text);
+            SendMessage(window,WM_TIMER,suggestionTimer,0);
+            check(!suggestions.predictions.valid(),"Keep addresses out of the prediction service");
+        }
+        options[pref::googleSuggestions] = 0;
         SetWindowText(edit,L"");
         for (auto c : std::wstring_view(L"you")) SendMessage(edit,WM_CHAR,c,1);
         DWORD start=0,end=0;
@@ -2143,6 +2168,13 @@ public:
         check(options.homepage==site.url(15) && panel==settings && current().view==view,
               "Save a custom home page without navigating");
         check(dispatchShortcut(VK_TAB,false,false,false,false),"Settings keyboard navigation");
+        click({section,pref::privacy});
+        pump(250);
+        check(has({preference,pref::googleSuggestions}) && !options[pref::googleSuggestions],
+              "Offer Google predictions as an opt-in privacy setting");
+        click({preference,pref::googleSuggestions});
+        check(loadPreferences(profileDirectory()/"preferences.dat")[pref::googleSuggestions],
+              "Save the prediction preference");
         click({section,pref::search});
         pump(270);
         check(options[pref::engine]==0 && has({chooseEngine,7}),"Default engine and available alternatives");
@@ -2190,8 +2222,17 @@ public:
     }
 
     void checkSettingsRestore() {
+        using enum Action;
         check(options[pref::engine]==1 && !options[pref::motion] && prefs.landscape && options[pref::mute],
               "Preferences survive restart");
+        check(options[pref::googleSuggestions],"Keep predictions enabled after restart");
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        key(VK_OEM_COMMA);
+        click({section,pref::privacy});
+        click({preference,pref::googleSuggestions});
+        check(!loadPreferences(profileDirectory()/"preferences.dat")[pref::googleSuggestions],
+              "Disable predictions independently of the search engine");
+        click({leaveHub});
     }
 
     std::filesystem::path captureDestination() override {

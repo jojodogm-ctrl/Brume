@@ -2,11 +2,67 @@
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <shlwapi.h>
+#include <winhttp.h>
+#include <yyjson.h>
+#include <thread>
 #include <algorithm>
 #include <cmath>
 
 namespace brume {
 namespace {
+bool searchPhrase(const std::wstring& text) {
+    if (text.size()<2 || text.size()>80 || !IsCharAlphaW(text.front())) return false;
+    size_t run = 0;
+    for (auto c : text) {
+        if (c==L' ') run = 0;
+        else if ((!IsCharAlphaNumericW(c) && c!=L'\'' && c!=L'-') || ++run>24) return false;
+    }
+    return true;
+}
+
+std::vector<std::wstring> predictions(const std::wstring& query) {
+    wchar_t escaped[1024];
+    DWORD length = std::size(escaped);
+    if (FAILED(UrlEscapeW(query.c_str(),escaped,&length,URL_ESCAPE_AS_UTF8 | URL_ESCAPE_SEGMENT_ONLY))) return {};
+    using Handle = std::unique_ptr<void,decltype(&WinHttpCloseHandle)>;
+    Handle session(WinHttpOpen(L"Brume",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,nullptr,nullptr,0),WinHttpCloseHandle);
+    if (!session) return {};
+    WinHttpSetTimeouts(session.get(),1500,1500,1500,1800);
+    Handle host(WinHttpConnect(session.get(),L"suggestqueries.google.com",INTERNET_DEFAULT_HTTPS_PORT,0),WinHttpCloseHandle);
+    if (!host) return {};
+    auto path = std::wstring(L"/complete/search?client=firefox&hl=fr&oe=utf-8&q=")+escaped;
+    Handle request(WinHttpOpenRequest(host.get(),L"GET",path.c_str(),nullptr,nullptr,nullptr,WINHTTP_FLAG_SECURE),
+                   WinHttpCloseHandle);
+    DWORD disabled = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
+    if (!request || !WinHttpSetOption(request.get(),WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled)) ||
+        !WinHttpSendRequest(request.get(),nullptr,0,nullptr,0,0,0) || !WinHttpReceiveResponse(request.get(),nullptr))
+        return {};
+    DWORD status = 0, bytes = sizeof(status);
+    if (!WinHttpQueryHeaders(request.get(),WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
+                             nullptr,&status,&bytes,nullptr) || status!=200) return {};
+    std::string json;
+    char buffer[4096];
+    do {
+        if (!WinHttpReadData(request.get(),buffer,sizeof(buffer),&bytes) || json.size()+bytes>65536) return {};
+        json.append(buffer,bytes);
+    } while (bytes);
+    std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(yyjson_read(json.data(),json.size(),0),yyjson_doc_free);
+    if (!doc) return {};
+    std::vector<std::wstring> result;
+    auto list = yyjson_arr_get(yyjson_doc_get_root(doc.get()),1);
+    size_t i,count;
+    yyjson_val* item;
+    yyjson_arr_foreach(list,i,count,item) {
+        if (!yyjson_is_str(item) || yyjson_get_len(item)>360) continue;
+        wchar_t value[120];
+        int n = MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,yyjson_get_str(item),int(yyjson_get_len(item)),value,120);
+        std::wstring text(value,n);
+        if (searchPhrase(text) && _wcsicmp(text.c_str(),query.c_str())) result.push_back(std::move(text));
+        if (result.size()==5) break;
+    }
+    return result;
+}
+
 std::wstring destination(const Page& page) {
     if (page.url.empty()) return page.title;
     auto host = hostName(page.url);
@@ -162,6 +218,44 @@ void Window::suggest(bool initial) {
             return row.url.empty() && !_wcsicmp(row.title.c_str(),input.c_str());
         })) menu.rows.push_back({{},input});
     showSuggestions();
+    KillTimer(window,suggestionTimer);
+    if (options[pref::googleSuggestions] && searchPhrase(input))
+        SetTimer(window,suggestionTimer,220,nullptr);
+}
+
+void Window::pollSuggestions() {
+    KillTimer(window,suggestionTimer);
+    auto& menu = suggestions;
+    if (!menu.hwnd || editing!=Action::location || !options[pref::googleSuggestions] ||
+        !searchPhrase(menu.input) || menu.selected>=0 || menu.pressed>=0) return;
+    if (menu.predictions.valid()) {
+        if (menu.predictions.wait_for(std::chrono::seconds(0))!=std::future_status::ready) {
+            SetTimer(window,suggestionTimer,50,nullptr);
+            return;
+        }
+        auto terms = menu.predictions.get();
+        if (menu.requested==menu.input) {
+            if (terms.empty()) return;
+            auto& rows = menu.rows;
+            if (!rows.empty() && rows.back().url.empty() && rows.back().title==menu.input) rows.pop_back();
+            for (auto& term : terms) {
+                if (std::any_of(rows.begin(),rows.end(),[&](const Page& row) {
+                    return !_wcsicmp(term.c_str(),row.title.c_str());
+                })) continue;
+                if (rows.size()==3) rows.pop_back();
+                rows.push_back({{},std::move(term)});
+                if (rows.size()==3) break;
+            }
+            if (rows.size()<3) rows.push_back({{},menu.input});
+            showSuggestions();
+            return;
+        }
+    }
+    menu.requested = menu.input;
+    std::packaged_task<std::vector<std::wstring>()> job([input=menu.input]{return predictions(input);});
+    menu.predictions = job.get_future();
+    std::thread(std::move(job)).detach();
+    SetTimer(window,suggestionTimer,50,nullptr);
 }
 
 void Window::showSuggestions() {
@@ -212,6 +306,7 @@ void Window::positionSuggestions() {
 }
 
 void Window::closeSuggestions() {
+    KillTimer(window,suggestionTimer);
     if (suggestions.hwnd) DestroyWindow(suggestions.hwnd);
     suggestions = {};
 }
@@ -219,6 +314,7 @@ void Window::closeSuggestions() {
 void Window::chooseSuggestion(int index, bool complete) {
     if (index<0 || index>=int(suggestions.rows.size())) return;
     auto page = suggestions.rows[index];
+    KillTimer(window,suggestionTimer);
     auto text = page.url.empty() ? page.title : page.url;
     suggestions.completing = true;
     SetWindowText(edit,text.c_str());

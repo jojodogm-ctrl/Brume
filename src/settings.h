@@ -40,7 +40,7 @@ enum Key {
     autofill, autosave, clearAutofill, clearPasswords, vaults,
     eco, limit, showRam, discard, folder, systemFolder, askPath, showDownloads, clearDownloads,
     language, translation, spelling, motion, statusBar, tools, dialogs, accelerator, reset, sitePermissions,
-    autoUpdate, checkUpdate, defaultBrowser, count
+    autoUpdate, checkUpdate, defaultBrowser, googleSuggestions, count
 };
 
 struct Item {
@@ -73,6 +73,7 @@ inline constexpr Item items[] = {
     {scheme,appearance,L"Thème des sites",L"Couleur demandée aux sites compatibles.",L"Système|Clair|Sombre"},
     {tracking,privacy,L"Prévention du suivi",L"Le mode strict peut gêner le fonctionnement de certains sites.",L"Désactivée|Simple|Équilibrée|Stricte",2},
     {record,privacy,L"Enregistrer les visites",L"Ajouter les pages à l’historique de Brume. La session reste distincte.",L"",1},
+    {googleSuggestions,privacy,L"Suggestions Google",L"Envoyer à Google les recherches en cours de saisie dans la barre d’adresse."},
     {eraseHistory,privacy,L"Effacer l’historique",L"Supprimer les visites de Brume et du moteur web.",nullptr},
     {cache,privacy,L"Vider le cache",L"Effacer les fichiers web temporaires conservés sur le disque.",nullptr},
     {cookies,privacy,L"Supprimer les cookies",L"Cette action peut déconnecter tes comptes.",nullptr},

@@ -14,6 +14,7 @@ bool useSystemPopups();
 inline constexpr UINT hubTimer = 4;
 inline constexpr UINT settingsTimer = 14;
 inline constexpr UINT pageTimer = 16;
+inline constexpr UINT suggestionTimer = 20;
 inline constexpr BYTE accentGray = 230;
 inline constexpr float tabHeight = 34, pinsY = 40, pageRadius = 6;
 inline constexpr float densityScale[] = {.9f,1.f,1.15f,1.3f};
@@ -112,6 +113,8 @@ protected:
         std::vector<Source> sources;
         std::vector<Page> rows;
         std::wstring input;
+        std::wstring requested;
+        std::future<std::vector<std::wstring>> predictions;
         POINT keyboardPoint{};
         int hover = -1, selected = -1, pressed = -1;
         bool completing = false;
@@ -360,6 +363,7 @@ private:
     void positionField();
     void suggest(bool initial);
     void showSuggestions();
+    void pollSuggestions();
     void completeHost();
     void positionSuggestions();
     void closeSuggestions();

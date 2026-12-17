@@ -2203,6 +2203,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         command({GET_XBUTTON_WPARAM(w) == XBUTTON1 ? back : forward});
         return TRUE;
     case WM_TIMER:
+        if (w==suggestionTimer) {
+            pollSuggestions();
+            return 0;
+        }
         if (!ready) return 0;
         if (w==gripTimer) {
             if (gripPending) resizeGrip(gripPosition,true);
