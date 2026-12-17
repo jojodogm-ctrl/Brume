@@ -2027,7 +2027,10 @@ public:
             check(pump(6000,[&] { return changed; }),"Disable or remove tested extension");
             key('W');
             click({addons,-2});
-            check(pump(10000,[&] { return shortcuts.empty() && has({toggleExtension,0}); }),"Refresh extensions");
+            click({installed});
+            check(pump(10000,[&] {
+                return shortcuts.empty() && has({toggleExtension,0}) && has({toggleExtension,1})==securePass;
+            }),"Refresh the installed extensions after restarting the engine");
             click({leaveHub});
             check(tabs.size()==1 && loaded()==0,"No live tab after extension change");
         }
