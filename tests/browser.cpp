@@ -2283,6 +2283,126 @@ public:
         std::puts("Tooltips: sizing, position, DPI, drag, dismissal and 40 releases passed");
     }
 
+    void checkTrees(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        prefs.limit = 10;
+        auto link = [&](int n,bool background=false) {
+            options[pref::popup] = background;
+            auto size = tabs.size();
+            auto* origin = &current();
+            auto script = L"(()=>{const a=document.body.appendChild(document.createElement('a'));"
+                          L"a.href='"+site.url(n)+L"'; a.target='_blank'; a.rel='noopener'; a.id='openChild'})()";
+            scriptResult(origin->web.Get(),script.c_str());
+            origin->web->CallDevToolsProtocolMethod(L"Runtime.evaluate",
+                LR"JS({"expression":"document.body.lastElementChild.click()","userGesture":true})JS",nullptr);
+            check(pump(9000,[&] {
+                if (tabs.size()!=size+1) return false;
+                for (auto& item : tabs)
+                    if (item->page.url==site.url(n) && item->page.title==L"Page "+std::to_wstring(n) &&
+                        !item->opener && !item->loading) return true;
+                return false;
+            }),"Open a real link in a new tab");
+            check(background ? origin==&current() : current().page.url==site.url(n),"Respect link focus");
+            options[pref::popup] = 0;
+        };
+        visit(site.url(61));
+        wait(61);
+        link(62);
+        check(!options[pref::treeTabs] && !current().branch.depth && !has({fold,0}),"Default flat tabs");
+        close(1);
+        command({settings});
+        command({section,pref::appearance});
+        pump(200);
+        command({preference,pref::treeTabs});
+        check(loadPreferences(profileDirectory()/"preferences.dat")[pref::treeTabs],"Opt in to tree tabs");
+        command({back});
+        open({site.url(69),L"Other"},true);
+        link(62);
+        link(63);
+        select(0);
+        link(64,true);
+        check(tabs[1]->branch.depth==1 && tabs[2]->branch.depth==2 && tabs[3]->branch.depth==1 &&
+              tabs[4]->page.url==site.url(69) && !tabs[4]->branch.depth && has({fold,0}) && has({fold,1}),
+              "Nest links before the following root without changing popup lifetime");
+        select(2);
+        pump(350);
+        options[pref::treeDepth] = 0;
+        link(65);
+        check(prefs.active==4 && current().branch.depth==1,"Group deeper links at the chosen depth");
+        close(4);
+        options[pref::treeDepth] = 4;
+        wait(63);
+        pump(350);
+        if (!useSystemPopups()) {
+            scriptResult(current().web.Get(),L"document.getElementById('openChild').style.cssText="
+                         L"'position:fixed;inset:0;z-index:999;background:#fff'");
+            pump(160);
+            menuPick = openChild;
+            current().web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",
+                LR"({"type":"mousePressed","x":32,"y":32,"button":"right","buttons":2,"clickCount":1})",nullptr);
+            current().web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",
+                LR"({"type":"mouseReleased","x":32,"y":32,"button":"right","buttons":0,"clickCount":1})",nullptr);
+            check(pump(5000,[&] { return tabs.size()==6; }) && !tabs[3]->live() &&
+                  tabs[3]->branch.depth==3 && tabs[3]->page.url==site.url(65) && prefs.active==2,
+                  "Open a link from the menu without starting a background renderer");
+            menuPick = none;
+            close(3);
+            pump(200);
+        }
+        auto web = current().web;
+        screenshot(1280,820,1,L".deps/tree-tabs.png");
+        click({fold,1});
+        pump(210);
+        check(!has({tab,2}) && has({tab,3}) && current().web==web && tabs[1]->branch.folded,
+              "Fold without unloading or leaving the active child");
+        click({fold,0});
+        pump(50);
+        click({fold,0});
+        pump(200);
+        check(has({tab,1}) && !has({tab,2}) && has({tab,3}),"Reverse a fold without losing nested state");
+        screenshot(1280,820,1,L".deps/tree-folded.png");
+        tabs[1]->edited = true;
+        rightClick({tab,0},unloadTree);
+        check(!tabs[0]->live() && tabs[1]->live() && current().web==web && !tabs[3]->live(),
+              "Unload only unprotected background pages");
+        rightClick({tab,0},closeTree);
+        check(tabs.size()==5,"Protect an edited child from bulk close");
+        tabs[1]->edited = false;
+        save();
+    }
+
+    void checkRestoredTree(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        wait(63);
+        check(options[pref::treeTabs] && tabs.size()==5 && prefs.active==2 && loaded()==1 &&
+              tabs[1]->branch.folded && !has({tab,2}),"Restore folded trees without waking other tabs");
+        rightClick({tab,1},fold);
+        pump(220);
+        auto drag = [&](int from,int to) {
+            auto point = center({tab,to});
+            SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,center({tab,from}));
+            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,point);
+            SendMessage(window,WM_LBUTTONUP,0,point);
+            pump(220);
+        };
+        drag(0,2);
+        check(tabs[0]->page.url==site.url(61) && !tabs[0]->branch.depth,"Reject a cyclic drop");
+        drag(1,4);
+        check(tabs[1]->page.url==site.url(64) && tabs[2]->page.url==site.url(69) &&
+              tabs[3]->page.url==site.url(62) && tabs[3]->branch.depth==1 && current().branch.depth==2 &&
+              prefs.active==4,"Move a branch and retain the active document");
+        rightClick({tab,3},makeRoot);
+        pump(220);
+        check(!tabs[3]->branch.depth && current().branch.depth==1,"Promote the whole branch");
+        close(3);
+        check(!current().branch.depth && prefs.active==3,"Promote children when only the parent closes");
+        rightClick({tab,0},closeTree);
+        check(tabs.size()==2 && tabs[0]->page.url==site.url(69) && current().page.url==site.url(63),
+              "Close exactly one subtree");
+    }
+
     void checkDetach(TestSite& site) {
         using enum Action;
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -2299,7 +2419,10 @@ public:
         };
         visit(site.url(31));
         wait(31);
-        open({site.url(32),{}});
+        options[pref::treeTabs] = 1;
+        int child = insertChild(current());
+        tabs[child]->page = {site.url(32),{}};
+        select(child);
         wait(32);
         pump(360);
         auto* web = current().web.Get();
@@ -2322,7 +2445,8 @@ public:
         start({tab,1});
         SendMessage(window,WM_LBUTTONUP,0,outside);
         check(detached && tabs.size()==1 && current().page.url==site.url(31) && GetCapture()!=window &&
-              detached->current().web.Get()==web && detached->current().controller.Get()==controller,
+              detached->current().web.Get()==web && detached->current().controller.Get()==controller &&
+              !detached->current().branch.depth && !hasChildren(0),
               "Transfer the live tab and restore its predecessor");
         HWND owner = nullptr;
         check(SUCCEEDED(controller->get_ParentWindow(&owner)) && IsChild(detached->handle(),owner) &&
@@ -2340,9 +2464,12 @@ public:
         visit(site.url(33));
         wait(33);
         pump(310);
-        start({tab,0});
+        prefs.pins.insert(prefs.pins.begin(),current().page);
+        openPin(0);
+        start({pin,0});
         SendMessage(window,WM_LBUTTONUP,0,outside);
-        check(detached && tabs.size()==1 && current().page.url.empty(),"Detach the last tab");
+        check(detached && tabs.size()==1 && current().page.url.empty() && pinnedTab(site.url(33))<0 &&
+              pinIndex(site.url(33))==0 && detached->current().pinUrl.empty(),"Detach the last tab and preserve its pin");
         SendMessage(window,WM_CLOSE,0,0);
         detached->visit(site.url(34));
         check(pump(8000,[&] { return detached->current().page.title==L"Page 34" && !detached->current().loading; }),
@@ -3758,6 +3885,18 @@ int run() {
         Harness app(icons);
         check(app.create(),"Create extension list window");
         app.checkExtensionList();
+    }
+    {
+        auto tree = folder / "tree";
+        check(std::filesystem::create_directory(tree),"Tree profile");
+        {
+            Harness app(tree);
+            check(app.create(),"Create tree window");
+            app.checkTrees(site);
+        }
+        Harness restored(tree);
+        check(restored.create(),"Reopen tree window");
+        restored.checkRestoredTree(site);
     }
     {
         auto detached = folder / "detached";

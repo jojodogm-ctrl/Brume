@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <shlobj.h>
+#include <utility>
 
 namespace brume {
 
@@ -43,6 +44,7 @@ void Browser::begin(HWND hwnd, const std::wstring& url,Browser* source) {
     if (source || options[pref::startup]) {
         prefs.tabs.clear();
         prefs.tabPins.clear();
+        prefs.branches.clear();
         prefs.active = 0;
         if (!source && options[pref::startup]==2 && !options.homepage.empty() && url.empty())
             prefs.tabs.push_back({options.homepage,{}});
@@ -64,6 +66,7 @@ void Browser::begin(HWND hwnd, const std::wstring& url,Browser* source) {
     }
     for (auto& page : prefs.tabs) {
         auto tab = std::make_unique<Tab>();
+        if (!prefs.branches.empty()) tab->branch = prefs.branches[tabs.size()];
         if (!prefs.tabPins.empty()) {
             int pin = prefs.tabPins[tabs.size()];
             if (pin>=0) tab->pinUrl = prefs.pins[pin].url;
@@ -73,6 +76,7 @@ void Browser::begin(HWND hwnd, const std::wstring& url,Browser* source) {
     }
     prefs.tabs.clear();
     prefs.tabPins.clear();
+    prefs.branches.clear();
     if (tabs.empty()) tabs.push_back(std::make_unique<Tab>());
     if (prefs.active < 0 || prefs.active >= int(tabs.size())) prefs.active = 0;
     ready = true;
@@ -114,9 +118,15 @@ void Browser::save() {
     while (auto* parent = find(active->opener)) active = parent;
     state.active = 0;
     std::vector<bool> linked(prefs.pins.size());
+    std::vector<int> levels;
     for (auto* peer : group->windows) for (auto& tab : peer->tabs) {
+        levels.resize(tab->branch.depth);
+        int depth = levels.empty() ? 0 : levels.back();
+        levels.push_back(depth);
         if (tab->opener || tab->page.url.starts_with(L"file:") ||
             (group->windows.size()>1 && tab->page.url.empty())) continue;
+        ++levels.back();
+        state.branches.push_back({depth,tab->branch.folded});
         if (tab.get()==active) state.active = int(state.tabs.size());
         state.tabs.push_back(tab->page);
         int pin = tab->pinUrl.empty() ? -1 : pinIndex(tab->pinUrl);
@@ -183,6 +193,14 @@ void Browser::select(int index) {
     if (index < 0 || index >= int(tabs.size())) return;
     Tab* previous = nullptr;
     if (index != prefs.active) {
+        if (options[pref::treeTabs]) {
+            int depth = tabs[index]->branch.depth;
+            for (int i=index-1; i>=0 && depth; --i) {
+                if (tabs[i]->branch.depth>=depth) continue;
+                tabs[i]->branch.folded = false;
+                depth = tabs[i]->branch.depth;
+            }
+        }
         webFullscreen(false);
         previous = &current();
         previous->frameUntil = 0;
@@ -224,27 +242,108 @@ void Browser::open(Page page, bool background, std::wstring pinUrl) {
     else select(int(tabs.size()) - 1);
 }
 
-void Browser::close(int index) {
-    if (index < 0 || index >= int(tabs.size())) return;
-    Tab& t = *tabs[index];
-    auto opener = t.opener;
-    if (isWebUrl(t.page.url) && !opener) {
-        closed.emplace_front(t.page,t.pinUrl);
-        if (closed.size() > 20) closed.pop_back();
+bool Browser::hasChildren(int index) const {
+    return index>=0 && index+1<int(tabs.size()) && tabs[index+1]->branch.depth>tabs[index]->branch.depth;
+}
+
+int Browser::branchEnd(int index) const {
+    int end = index+1;
+    while (end<int(tabs.size()) && tabs[end]->branch.depth>tabs[index]->branch.depth) ++end;
+    return end;
+}
+
+int Browser::insertChild(Tab& parent) {
+    int at = int(tabs.size());
+    auto child = std::make_unique<Tab>();
+    if (options[pref::treeTabs]) {
+        constexpr int limits[] = {1,2,3,5,maxPages};
+        int limit = limits[options[pref::treeDepth]];
+        int root = int(tabs.size())-1;
+        while (root>0 && tabs[root].get()!=&parent) --root;
+        while (tabs[root]->branch.depth>=limit) --root;
+        if (!hasChildren(root)) tabs[root]->branch.folded = false;
+        child->branch.depth = tabs[root]->branch.depth+1;
+        child->entering = true;
+        at = branchEnd(root);
     }
-    bool active = index == prefs.active;
+    tabs.insert(tabs.begin()+at,std::move(child));
+    if (prefs.active>=at) ++prefs.active;
+    return at;
+}
+
+void Browser::promoteChildren(int index) {
+    int end = branchEnd(index);
+    for (int i=index+1; i<end; ++i) --tabs[i]->branch.depth;
+}
+
+int Browser::moveBranch(int from,int to,Placement placement) {
+    int end = branchEnd(from);
+    if (placement!=Placement::root && to>=from && to<end) return -1;
+    int pos = placement==Placement::root ? int(tabs.size()) :
+              placement==Placement::before ? to : branchEnd(to);
+    int depth = placement==Placement::root ? 0 : tabs[to]->branch.depth+(placement==Placement::inside);
+    if (placement==Placement::inside) tabs[to]->branch.folded = false;
+    int delta = depth-tabs[from]->branch.depth;
+    for (int i=from; i<end; ++i) tabs[i]->branch.depth += delta;
+    auto* active = &current();
+    if (pos<from) std::rotate(tabs.begin()+pos,tabs.begin()+from,tabs.begin()+end);
+    else {
+        std::rotate(tabs.begin()+from,tabs.begin()+end,tabs.begin()+pos);
+        pos -= end-from;
+    }
+    for (int i=0; i<int(tabs.size()); ++i) if (tabs[i].get()==active) prefs.active = i;
+    changed();
+    return pos;
+}
+
+int Browser::unloadBranch(int index) {
+    int released = 0;
+    int end = branchEnd(index);
+    for (int i=index; i<end; ++i) {
+        auto& t = *tabs[i];
+        if (i==prefs.active || t.protectedPage() || !t.controller || t.creating || t.view==outgoing) continue;
+        discard(t);
+        ++released;
+    }
+    releaseEnvironment();
+    redraw();
+    return released;
+}
+
+void Browser::close(int index,bool branch) {
+    if (index < 0 || index >= int(tabs.size())) return;
+    int end = branch ? branchEnd(index) : index+1;
+    if (!branch) promoteChildren(index);
+    if (branch) {
+        for (int i=index; i<end; ++i) {
+            auto& item = *tabs[i];
+            if (item.edited || item.downloads || item.opener || item.children || item.keep)
+                return notify(L"Cette branche contient un onglet protégé. Ferme-le séparément.");
+        }
+    }
+    bool active = prefs.active>=index && prefs.active<end;
     if (active) webFullscreen(false);
+    for (int i=end-1; i>=index; --i) {
+        auto& item = *tabs[i];
+        if (isWebUrl(item.page.url) && !item.opener) {
+            closed.emplace_front(item.page,item.pinUrl);
+            if (closed.size() > 20) closed.pop_back();
+        }
+    }
+    Tab& t = *tabs[active ? prefs.active : index];
+    auto opener = t.opener;
     if (t.controller && t.pageReady && !opener && !closingController &&
-        (outgoing==t.view || (active && !outgoing && tabs.size()>1 && fadeOutPage(true)))) {
+        (outgoing==t.view || (active && !outgoing && int(tabs.size())>end-index && fadeOutPage(true)))) {
         outgoing = t.view;
         closingController = std::move(t.controller);
     }
-    discard(t);
-    tabs.erase(tabs.begin() + index);
+    for (int i=end-1; i>=index; --i) discard(*tabs[i]);
+    tabs.erase(tabs.begin()+index,tabs.begin()+end);
     // A discarded successor must wait for the last WebView's process to exit.
     releaseEnvironment();
     if (tabs.empty()) tabs.push_back(std::make_unique<Tab>());
-    if (index < prefs.active || prefs.active >= int(tabs.size())) --prefs.active;
+    if (active) prefs.active = std::min(index,int(tabs.size())-1);
+    else if (index<prefs.active) prefs.active -= end-index;
     if (active) {
         int next = prefs.active;
         for (int i = 0; i < int(tabs.size()); ++i)
@@ -272,6 +371,8 @@ bool Browser::takeTab(Browser& source,int index) {
     t.subscriptions.clear();
     environment = source.environment;
     tabs.front() = std::exchange(source.tabs[index],std::make_unique<Tab>());
+    source.tabs[index]->branch = t.branch;
+    t.branch = {};
     t.pinUrl.clear();
     t.awaitingPaint = false;
     t.frameUntil = 0;
@@ -288,8 +389,10 @@ bool Browser::takeTab(Browser& source,int index) {
 void Browser::move(int from, int to) {
     if (from == to || from < 0 || to < 0 || from >= int(tabs.size()) || to >= int(tabs.size())) return;
     auto* active = &current();
+    promoteChildren(from);
     auto tab = std::move(tabs[from]);
     tabs.erase(tabs.begin() + from);
+    tab->branch = {to<int(tabs.size()) ? tabs[to]->branch.depth : 0,false};
     tabs.insert(tabs.begin() + to, std::move(tab));
     for (int i = 0; i < int(tabs.size()); ++i) if (tabs[i].get() == active) prefs.active = i;
     changed();
@@ -387,6 +490,7 @@ void Browser::openPin(int index, bool background) {
     if (found<0) {
         for (int i = 0; i < int(tabs.size()); ++i) {
             if (tabs[i]->pinUrl.empty() && tabs[i]->page.url==page.url) {
+                if (tabs[i]->branch.depth) i = moveBranch(i,0,Placement::root);
                 tabs[i]->pinUrl = page.url;
                 found = i;
                 break;
@@ -972,14 +1076,15 @@ void Browser::attach(Tab& tab,bool moved) {
                 auto* parent = activeView();
                 if (!parent || !environment) return;
                 if (int(tabs.size())>=maxPages) return notify(L"Limite d’onglets atteinte");
-                auto& child = *tabs.emplace_back(std::make_unique<Tab>());
+                int index = insertChild(*parent);
+                auto& child = *tabs[index];
                 if (isWebUrl(url)) child.page = {url,hostName(url)};
                 child.popup = true;
                 child.request = request;
                 child.opener = parent->view;
                 ++parent->children;
                 create(child);
-                if (!background && !child.failed) select(int(tabs.size())-1);
+                if (!background && !child.failed) select(index);
                 else changed();
             });
         }));

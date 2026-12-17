@@ -34,6 +34,16 @@ Use Ctrl+Shift+O for bookmarks, Ctrl+H for history and Ctrl+J for downloads. Dra
 
 When importing from Brave, select the profile you use. Brume also detects Beta and Nightly profiles. Bookmarks keep their original order and you can search by folder name in the bookmarks view. If the main bookmarks file cannot be read, the preview tells you when it uses a backup. History keeps the latest visit to each address. If Brave is writing its history database, close it and repeat the import. Repeating an import skips duplicate entries.
 
+## Tree tabs
+
+Turn on **Paramètres → Apparence → Onglets en arborescence** to group links under the page that opened them. The default is a flat list. Ctrl+T still creates a top-level tab. **Profondeur des branches** limits nesting for new links. Right-click a link and choose **Ouvrir dans un onglet enfant** to save it in the background without loading the page yet.
+
+Click a chevron to fold or expand a branch. The number beside a folded tab counts the pages inside it. Folding keeps the current page on screen. Switching to a hidden child with the keyboard reveals its parents. The compact icon view shows all tabs. Restoring a session keeps the branches and their folded state.
+
+Drag a branch onto the middle of a row to nest it, or to the top or bottom edge to place it beside that branch. Choose **Sortir de la branche** to move a subtree to the top level. Detaching a tab into another window moves just that page. Its children stay together in the original window.
+
+Closing a single parent keeps its children. The context menu can close the whole branch or unload inactive pages while retaining their places. Unloading skips the current page, active media, downloads, edited forms, sign-in windows and tabs marked to stay in memory.
+
 ## Background playback
 
 The mini player appears above the sidebar footer for the main YouTube player and music services such as YouTube Music, Spotify and Deezer. On other sites, Brume looks for sustained audio and music details or playback controls that identify a track. A background video or notification alone cannot open the player. Sites that provide no track information may be left out.

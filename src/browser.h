@@ -57,6 +57,8 @@ std::wstring mediaScript();
 
 struct Tab {
     Page page;
+    TabBranch branch;
+    bool entering = false;
     std::wstring pinUrl;
     Icon icon;
     unsigned long long view = 0, hiddenAt = 0, navigation = 0, lastActive = 0, nextTrim = 0;
@@ -105,7 +107,7 @@ public:
     void select(int index);
     void open(Page page = {}, bool background = false, std::wstring pinUrl = {});
     void openLaunch(const std::wstring& url);
-    void close(int index);
+    void close(int index,bool branch = false);
     void reopen();
     void move(int from, int to);
     void visit(const std::wstring& url);
@@ -120,6 +122,12 @@ public:
     void changed();
 
 protected:
+    enum class Placement { before, inside, after, root };
+    bool hasChildren(int index) const;
+    int branchEnd(int index) const;
+    int insertChild(Tab& parent);
+    int moveBranch(int from,int to,Placement placement);
+    int unloadBranch(int index);
     bool takeTab(Browser& source,int index);
     void saveForUpdate();
     Library library;
@@ -193,6 +201,7 @@ private:
     unsigned long long nextView = 0, selection = 0, trimming = 0;
 
     Tab* find(unsigned long long view);
+    void promoteChildren(int index);
     void load(Tab& tab);
     void create(Tab& tab);
     void reveal(Tab& tab);

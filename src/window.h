@@ -25,7 +25,7 @@ enum class Action {
     minimize, maximize, exit, pin, tab, closeTab, add, memory, glass, artwork, customize, search, go, installUpdate,
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
     sidebarGrip, mediaGrip, mediaOpen, mediaPreview, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaSeek, mediaPlaylist, mediaQueue,
-    previous, first, last, zoomIn, zoomOut, zoomReset,
+    previous, first, last, zoomIn, zoomOut, zoomReset, fold, closeTree, unloadTree, makeRoot, openChild,
     bookmarks, barEntry, extensionButton, toggleShortcut, density, eco, showMemory, addBookmark,
     favorites, history, importer, addons, leaveHub, filter, openEntry, saveEntry,
     eraseEntry, clearHistory, pageUp, pageDown, pickSource, pickFolder, pickFile,
@@ -260,6 +260,11 @@ private:
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     int pinTop = 0, tabTop = 0, pinRows = 0, tabRows = 0;
     std::vector<int> tabOrder;
+    std::vector<unsigned> tabRails;
+    int foldedActive = -1;
+    bool treeVisible() const { return options[pref::treeTabs] && !prefs.compact; }
+    float treeInset(int index) const;
+    void foldBranch(int index);
     float splitY = 0, tabsY = 0;
     float gripStart = 0;
     std::chrono::steady_clock::time_point gripFrame{};
@@ -297,6 +302,9 @@ private:
         int begin = 0, end = 0, entering = -1;
         float offset = 0, progress = 1;
         ULONGLONG start = 0;
+        int branch = -1;
+        float clipY = 0;
+        Tab* anchor = nullptr;
     } rows;
     float dropProgress = 1;
     ULONGLONG dropStart = 0;

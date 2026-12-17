@@ -51,6 +51,11 @@ wchar_t iconForCommand(UINT id, Target context, std::wstring_view label) {
     case showBookmark: return 0xe7b3;
     case eraseEntry: return 0xe74d;
     case closeTab: return 0xe711;
+    case closeTree: return 0xe8bb;
+    case unloadTree: return 0xe75c;
+    case fold: return 0xe70d;
+    case makeRoot: return 0xe72b;
+    case openChild: return 0xe8a7;
     case toggleKeep: return 0xe7c1;
     case history: return 0xe81c;
     case favorites: return 0xe734;
@@ -532,10 +537,24 @@ void Window::handlePageMenus(Tab& tab) {
                     DestroyMenu(list);
                     return;
                 }
+                std::wstring link;
+                ComPtr<ICoreWebView2ContextMenuTarget> target;
+                if (options[pref::treeTabs] && SUCCEEDED(context->args->get_ContextMenuTarget(&target)) && target) {
+                    LPWSTR raw = nullptr;
+                    if (SUCCEEDED(target->get_LinkUri(&raw)) && raw && isWebUrl(raw)) link = raw;
+                    CoTaskMemFree(raw);
+                    if (!link.empty())
+                        InsertMenuW(list,0,MF_BYPOSITION | MF_STRING,UINT(Action::openChild),L"Ouvrir dans un onglet enfant");
+                }
                 context->args->put_Handled(TRUE);
                 auto pick = showMenu(list,pt);
-                if (!life.expired() && current().view==id && pick>=firstWebCommand &&
-                    pick-firstWebCommand<commands.size())
+                if (life.expired() || current().view!=id) return;
+                if (pick==UINT(Action::openChild) && !link.empty()) {
+                    if (int(tabs.size())>=maxPages) return notify(L"Limite d’onglets atteinte");
+                    int index = insertChild(current());
+                    tabs[index]->page = {link,hostName(link)};
+                    changed();
+                } else if (pick>=firstWebCommand && pick-firstWebCommand<commands.size())
                     context->args->put_SelectedCommandId(commands[pick-firstWebCommand]);
             });
         }));

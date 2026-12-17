@@ -8,6 +8,7 @@
 #include <bit>
 #include <cmath>
 #include <cwctype>
+#include <utility>
 
 namespace brume {
 using namespace Gdiplus;
@@ -553,6 +554,12 @@ void Window::mediaVolumeAt(int x) {
     setVolume(t,value);
 }
 
+float Window::treeInset(int index) const {
+    if (!treeVisible()) return 0;
+    float space = std::max(0.f,sidebar-paneOffset-157);
+    return (16+std::min(space,14.f*tabs[index]->branch.depth))*openness;
+}
+
 void Window::recalculate() {
     controls.clear();
     wallpaper.update(window,options.wallpaper,!minimized && panel==none && current().page.url.empty(),animations);
@@ -573,8 +580,32 @@ void Window::recalculate() {
     sidebar = page.X;
     paneOffset = sidebar-paneWidth;
     tabOrder.clear();
-    for (int i=0; i<int(tabs.size()); ++i)
+    if (rows.branch>=0 && (!treeVisible() || !hasChildren(rows.branch) || tabs[rows.branch].get()!=rows.anchor)) {
+        KillTimer(window,rowsTimer);
+        rows = {};
+    }
+    foldedActive = -1;
+    int hidden = -1;
+    for (int i=0; i<int(tabs.size()); ++i) {
+        bool entering = std::exchange(tabs[i]->entering,false);
+        if (hidden>=0 && tabs[i]->branch.depth>tabs[hidden]->branch.depth) {
+            if (i==prefs.active) foldedActive = hidden;
+            continue;
+        }
+        hidden = treeVisible() && tabs[i]->branch.folded && rows.branch!=i ? i : -1;
+        if (entering && treeVisible() && rows.branch<0) animateTabs(i+1,int(tabs.size()),-10,i);
         if (tabs[i]->pinUrl.empty()) tabOrder.push_back(i);
+    }
+    if (treeVisible()) {
+        tabRails.resize(tabs.size());
+        unsigned rails = 0;
+        for (auto it=tabOrder.rbegin(); it!=tabOrder.rend(); ++it) {
+            int depth = std::min(tabs[*it]->branch.depth,21);
+            rails &= (1u<<depth)-1;
+            tabRails[*it] = rails;
+            if (depth) rails |= 1u<<(depth-1);
+        }
+    }
     layoutPlayer();
     if (inSettings()) return settingsControls();
     if (!full) {
@@ -652,15 +683,30 @@ void Window::recalculate() {
             auto& site = linked<0 ? prefs.pins[i] : tabs[linked]->page;
             addControl(pin,{8+(tile+8)*(j%3)*openness,y,std::lerp(38.f,tile,openness),h},
                        title(site)+L"\n"+hostName(site.url),i);
+            if (treeVisible() && hasChildren(linked) && openness>.8f)
+                addControl(fold,{controls.back().box.GetRight()-18,y+1,17,17},
+                           tabs[linked]->branch.folded ? L"Déplier la branche" : L"Replier la branche",linked);
         }
         float newY = splitY+std::lerp(4.f,34.f,openness);
         addControl(add,{8,newY,paneWidth-16,32},L"Nouvel onglet   Ctrl+T");
         tabsY = newY+tabHeight;
         tabRows = std::max(1,int((tabBottom-tabsY-9)/tabHeight));
         tabTop = std::clamp(tabTop,0,std::max(0,int(tabOrder.size())-tabRows));
-        for (int row=tabTop; row<std::min(int(tabOrder.size()),tabTop+tabRows); ++row) {
+        int after = 0, extra = 0;
+        if (rows.branch>=0) {
+            auto first = std::upper_bound(tabOrder.begin(),tabOrder.end(),rows.branch);
+            auto last = std::lower_bound(first,tabOrder.end(),branchEnd(rows.branch));
+            int begin = std::max(tabTop,int(first-tabOrder.begin()));
+            after = int(last-tabOrder.begin());
+            extra = std::max(0,after-begin);
+            rows.clipY = tabsY+tabHeight*(begin-tabTop);
+            rows.offset = tabHeight*std::clamp(tabTop+tabRows-begin,0,extra);
+        }
+        for (int row=tabTop; row<std::min(int(tabOrder.size()),tabTop+tabRows+extra); ++row) {
+            if (row>=tabTop+tabRows && row<after) continue;
             int i = tabOrder[row];
             float y = tabsY+tabHeight*(row-tabTop);
+            if (extra && row>=after) y -= extra*tabHeight-rows.offset;
             auto& t = *tabs[i];
             if (tabs.size()==1 && t.page.url.empty()) break;
             auto tipText = title(t.page);
@@ -669,6 +715,9 @@ void Window::recalculate() {
             else if (t.sleeping) tipText += L"  ·  En veille";
             else if (t.protectedPage()) tipText += L"  ·  Gardé en mémoire";
             addControl(tab,{8,y,paneWidth-16,32},tipText,i);
+            if (treeVisible() && hasChildren(i) && openness>.5f)
+                addControl(fold,{6+treeInset(i)-12,y+4,22,24},
+                           t.branch.folded ? L"Déplier la branche" : L"Replier la branche",i);
             if (openness>.5f)
                 addControl(closeTab,{paneWidth-37,y+4,24,24},L"Fermer l’onglet   Ctrl+W",i);
         }
@@ -1041,7 +1090,7 @@ void Window::selected() {
     recalculate();
     ensureVisible();
     setHot({});
-    if (entering && control({tab,prefs.active})) animateTabs(0,0,0,prefs.active);
+    if (entering && rows.entering!=prefs.active && control({tab,prefs.active})) animateTabs(0,0,0,prefs.active);
     if (IsWindowVisible(window)) focusPage();
 }
 
@@ -1051,7 +1100,8 @@ void Window::ensureVisible() {
         int row = pinIndex(current().pinUrl)/(prefs.compact ? 1 : 3);
         pinTop = std::clamp(pinTop,std::max(0,row-pinRows+1),row);
     } else {
-        int row = int(std::lower_bound(tabOrder.begin(),tabOrder.end(),prefs.active)-tabOrder.begin());
+        int visible = foldedActive<0 ? prefs.active : foldedActive;
+        int row = int(std::lower_bound(tabOrder.begin(),tabOrder.end(),visible)-tabOrder.begin());
         tabTop = std::clamp(tabTop,std::max(0,row-tabRows+1),row);
     }
 }
@@ -1137,8 +1187,27 @@ void Window::submit() {
 void Window::stopTabMotion() {
     if (!rows.start) return;
     KillTimer(window,rowsTimer);
+    bool folding = rows.branch>=0;
     rows = {};
-    invalidate({0,tabsY-2,sidebar,height-tabsY+2});
+    if (folding) recalculate();
+    invalidate({0,0,sidebar,height});
+}
+
+void Window::foldBranch(int index) {
+    if (!treeVisible() || !hasChildren(index)) return;
+    auto& t = *tabs[index];
+    bool reverse = rows.anchor==&t;
+    float progress = reverse ? 1-rows.progress : 0;
+    if (!reverse) stopTabMotion();
+    t.branch.folded = !t.branch.folded;
+    if (animations && !minimized && !slideDuration && SetTimer(window,rowsTimer,15,nullptr)) {
+        rows.branch = index;
+        rows.anchor = &t;
+        rows.progress = progress;
+        rows.start = GetTickCount64()-ULONGLONG(145*(1-std::cbrt(1-progress)));
+    } else stopTabMotion();
+    setHot({});
+    changed();
 }
 
 void Window::animateTabs(int begin,int end,float offset,int entering) {
@@ -1151,7 +1220,10 @@ void Window::animateTabs(int begin,int end,float offset,int entering) {
 RectF Window::tabBounds(const Control& control) const {
     auto r = control.box;
     int index = control.target.index;
-    if (rows.start) {
+    if (rows.branch>=0 && index>rows.branch) {
+        float amount = rows.anchor->branch.folded ? rows.progress : 1-rows.progress;
+        r.Y -= std::round(rows.offset*amount*scale)/scale;
+    } else if (rows.start && rows.branch<0) {
         float remaining = 1-rows.progress;
         if (index>=rows.begin && index<rows.end) r.Y += std::round(rows.offset*remaining*scale)/scale;
         if (index==rows.entering && control.target.action==tab) {
@@ -1166,9 +1238,11 @@ RectF Window::tabBounds(const Control& control) const {
 Target Window::hit(POINT point) const {
     for (auto it = controls.rbegin(); it != controls.rend(); ++it) {
         auto action = it->target.action;
-        auto r = (action==tab || action==closeTab) ? tabBounds(*it) : it->box;
+        bool row = action==tab || action==closeTab || (action==fold && it->box.Y>=tabsY);
+        auto r = row ? tabBounds(*it) : it->box;
+        if (row && rows.branch>=0 && it->target.index>rows.branch && point.y/scale<rows.clipY) continue;
         if (action==preference && !pane.list.Contains(point.x/scale,point.y/scale)) continue;
-        if ((action==tab || action==closeTab) && r.GetBottom()>tabBottom) continue;
+        if (row && r.GetBottom()>tabBottom) continue;
         if (r.Contains(point.x / scale, point.y / scale)) return it->target;
     }
     return {};
@@ -1218,7 +1292,7 @@ void Window::setHot(Target target) {
     bool reshow = tooltip.hwnd!=nullptr;
     hideTooltip();
     auto animate = [](Target t) {
-        return t.action==pin || t.action==tab || t.action==add || t.action==barEntry ||
+        return t.action==pin || t.action==tab || t.action==fold || t.action==add || t.action==barEntry ||
                t.action==extensionButton || t.index==-2 || t.action==collapse || t.action==togglePane || t.action==menu ||
                t.action==glass || t.action==memory || t.action==customize || t.action==back || t.action==forward ||
                t.action==reload || t.action==bookmark || t.action==downloads || t.action==installUpdate ||
@@ -1468,7 +1542,7 @@ void Window::updateDrag(POINT pt) {
 float Window::dragOffset(int index) const {
     if (!dragging || !animations || pressed.action!=tab || index==pressed.index) return 0;
     auto shift = [&](Target t) {
-        if (t.action!=tab) return 0.f;
+        if (t.action!=tab || options[pref::treeTabs]) return 0.f;
         if (index>pressed.index && index<=t.index) return -6.f;
         if (index<pressed.index && index>=t.index) return 6.f;
         return 0.f;
@@ -1489,7 +1563,14 @@ Target Window::dropTarget(POINT pt) const {
     auto cell = hit(pt);
     if (pressed.action==tab && !tabOrder.empty() && x<sidebar && y>=tabsY && y<tabBottom-2) {
         int row = tabTop+int((y-tabsY)/tabHeight);
-        return {tab,tabOrder[std::min({row,tabTop+tabRows-1,int(tabOrder.size())-1})]};
+        int at = tabOrder[std::min({row,tabTop+tabRows-1,int(tabOrder.size())-1})];
+        if (!options[pref::treeTabs]) return {tab,at};
+        if (pressed.index<0 || pressed.index>=int(tabs.size()) || tabs[pressed.index].get()!=dragSource) return {};
+        float offset = y-tabsY-tabHeight*(row-tabTop);
+        auto where = row>=int(tabOrder.size()) ? Placement::root : offset<8 ? Placement::before :
+                     offset>24 || prefs.compact ? Placement::after : Placement::inside;
+        if (where!=Placement::root && at>=pressed.index && at<branchEnd(pressed.index)) return {};
+        return {tab,at,int(where)};
     }
     if (pressed.action==tab && (pressed.index<0 || pressed.index>=int(tabs.size()) ||
         tabs[pressed.index].get()!=dragSource || dragSource->page.url.empty())) return {};
@@ -1576,6 +1657,15 @@ void Window::finishDrag(Target destination,POINT point) {
     if (origin.action==tab) {
         if (origin.index>=int(tabs.size()) || tabs[origin.index].get()!=source) return;
         if (destination.action==tab) {
+            if (options[pref::treeTabs] && destination.row>=0) {
+                int at = moveBranch(origin.index,destination.index,Placement(destination.row));
+                if (at<0) return;
+                auto row = int(std::lower_bound(tabOrder.begin(),tabOrder.end(),at)-tabOrder.begin());
+                tabTop = std::clamp(tabTop,std::max(0,row-tabRows+1),row);
+                recalculate();
+                animateTabs(at,branchEnd(at),origin.index<at ? -9.f : 9.f,at);
+                return confirmDrop({tab,at},L"Branche déplacée");
+            }
             move(origin.index,destination.index);
             if (animations && origin.index!=destination.index && control(destination)) {
                 if (origin.index<destination.index) animateTabs(origin.index,destination.index,9,destination.index);
@@ -1608,6 +1698,16 @@ void Window::popup(Target t, POINT pt) {
         AppendMenu(list, MF_STRING | (checked ? MF_CHECKED : 0), UINT_PTR(a), name);
     };
     auto line = [list] { AppendMenu(list, MF_SEPARATOR, 0, nullptr); };
+    auto treeItems = [&](int index) {
+        if (!options[pref::treeTabs] || index<0) return;
+        if (tabs[index]->branch.depth) item(makeRoot,L"Sortir de la branche");
+        if (!hasChildren(index)) return;
+        line();
+        if (treeVisible()) item(fold,tabs[index]->branch.folded ? L"Déplier la branche" : L"Replier la branche");
+        item(unloadTree,L"Décharger la branche");
+        auto label = L"Fermer la branche ("+std::to_wstring(branchEnd(index)-index)+L")";
+        item(closeTree,label.c_str());
+    };
     std::wstring url = favorite.url;
     Icon icon;
     if (t.action==pin) url = prefs.pins[t.index].url;
@@ -1646,11 +1746,13 @@ void Window::popup(Target t, POINT pt) {
             line();
             item(toggleKeep, L"Toujours garder en mémoire", pageTab.keep);
         }
+        treeItems(t.index);
         line();
         item(closeTab, L"Fermer l’onglet\tCtrl+W");
     } else if (t.action == pin) {
         item(duplicate, L"Ouvrir dans un nouvel onglet");
         item(addBookmark, L"Ajouter aux favoris");
+        treeItems(pinnedTab(url));
         if (pinnedTab(url)>=0) item(closeTab,L"Fermer l’onglet");
         line();
         item(removePin, L"Retirer des raccourcis");
@@ -1699,7 +1801,7 @@ void Window::popup(Target t, POINT pt) {
         item(memory, L"Économie de mémoire…");
         item(fullscreen, L"Plein écran\tF11", full);
         line();
-        item(exit, L"Quitter Brume\tAlt+F4");
+        item(exit, L"Fermer la fenêtre\tAlt+F4");
     }
     UINT pick = showMenu(list,pt,t,icon);
     if (!pick || !ready) return;
@@ -1719,9 +1821,10 @@ void Window::popup(Target t, POINT pt) {
     } else if (Action(pick)==addBookmark && t.action==pin) {
         auto& page = prefs.pins[t.index];
         addFavorite(page,iconFor(page.url));
-    } else if (Action(pick)==closeTab && t.action==pin) {
+    } else if (t.action==pin && (Action(pick)==closeTab || Action(pick)==fold ||
+               Action(pick)==unloadTree || Action(pick)==closeTree)) {
         int linked = pinnedTab(url);
-        if (linked>=0) command({closeTab,linked});
+        if (linked>=0) command({Action(pick),linked});
     } else if (Action(pick) == duplicate && t.action == pin) open(prefs.pins[t.index]);
     else if (Action(pick) == memory || Action(pick) == glass) popup({Action(pick)}, pt);
     else command({Action(pick), t.index});
@@ -1879,11 +1982,31 @@ void Window::command(Target t) {
         openPin(index);
         break;
     case tab: select(index); break;
+    case fold: return foldBranch(index);
+    case unloadTree: {
+        if (!options[pref::treeTabs] || !hasChildren(index)) return;
+        int released = unloadBranch(index);
+        return notify(!released ? L"Aucun onglet inactif à décharger" : released==1 ? L"1 onglet déchargé" :
+                      std::to_wstring(released)+L" onglets déchargés");
+    }
+    case makeRoot: {
+        if (!options[pref::treeTabs] || !tabs[index]->branch.depth) return;
+        stopTabMotion();
+        int at = moveBranch(index,0,Placement::root);
+        ensureVisible();
+        recalculate();
+        return animateTabs(at,branchEnd(at),-9,at);
+    }
+    case closeTree:
+        if (!options[pref::treeTabs] || !hasChildren(index)) return;
+        [[fallthrough]];
     case closeTab: {
+        stopTabMotion();
         int top = tabTop;
         bool row = control({tab,index})!=nullptr;
-        close(index);
-        if (row && tabTop==top)
+        auto count = tabs.size();
+        close(index,t.action==closeTree);
+        if (row && tabTop==top && count>tabs.size())
             animateTabs(index,int(tabs.size()),tabHeight);
         break;
     }
@@ -2438,6 +2561,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (panel==favorites && (t.action==saveEntry || t.action==eraseEntry)) t.action = openEntry;
+        if (t.action==fold) {
+            if (tabs[t.index]->pinUrl.empty()) t.action = tab;
+            else t = {pin,pinIndex(tabs[t.index]->pinUrl)};
+        }
         if (t.action==tab || t.action==closeTab || t.action==pin || t.action==memory || t.action==extensionButton ||
             t.action==barEntry || t==Target{importer,-2} || (t.action==openEntry && panel==favorites)) {
             ClientToScreen(window, &pt);
@@ -2537,7 +2664,8 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             if (!animations || minimized || t>=1) stopTabMotion();
             else {
                 rows.progress = 1-(1-t)*(1-t)*(1-t);
-                invalidate({0,tabsY-2,sidebar,height-tabsY+2});
+                float top = rows.branch<0 ? tabsY-2 : pinsY;
+                invalidate({0,top,sidebar,height-top});
             }
             return 0;
         }

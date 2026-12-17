@@ -614,11 +614,21 @@ void Window::drawDropTargets(Graphics& g) {
         g.DrawEllipse(&rim,x-3,y-3,6.f,6.f);
     };
     if (drop.action==tab) {
-        if (auto* at = control(drop)) {
+        if (auto* at = control({tab,drop.index})) {
             auto r = at->box;
-            bool after = drop.index>=pressed.index;
+            if (drop.row==int(Placement::inside)) {
+                box(g,r,7,Color(BYTE(12+16*dropProgress),255,255,255),cue);
+                return;
+            }
+            bool after = drop.row<0 ? drop.index>=pressed.index : drop.row!=int(Placement::before);
+            if (drop.row==int(Placement::after)) {
+                int end = branchEnd(drop.index);
+                for (auto& row : controls) if (row.target.action==tab && row.target.index>drop.index &&
+                                               row.target.index<end) r = row.box;
+            }
             float y = after ? r.GetBottom()+1 : r.Y-1;
-            marker(r.X+5,y+dragOffset(drop.index)/2,r.GetRight()-2,false);
+            float start = drop.row==int(Placement::root) ? 0 : treeInset(drop.index);
+            marker(r.X+5+start,y+dragOffset(drop.index)/2,r.GetRight()-2,false);
         }
         return;
     }
@@ -983,8 +993,11 @@ void Window::draw(Graphics& g) {
             continue;
         }
         if (a>=mediaGrip && a<=mediaQueue) continue;
-        if (a==tab || a==closeTab) {
+        bool row = a==tab || a==closeTab || (a==fold && r.Y>=tabsY);
+        bool sliding = row && rows.branch>=0 && i>rows.branch;
+        if (row) {
             r = tabBounds(c);
+            if (sliding && (r.GetBottom()<=rows.clipY || (a!=tab && r.Y<rows.clipY))) continue;
             if (r.GetBottom()>tabBottom) continue;
             if (dragging) r.Y += std::round(dragOffset(i)*scale)/scale;
         }
@@ -1022,10 +1035,19 @@ void Window::draw(Graphics& g) {
                 box(g,{x-8,y-8,16,16},5,Color(0xffcccccc));
                 text(g,shortcuts[i].name.substr(0,1),{x-10,y-10,20,19},11,focusColor,bold,StringAlignmentCenter);
             }
+        } else if (a==fold) {
+            float open = tabs[i]->branch.folded ? 0.f : 1.f;
+            if (rows.branch==i) open = open ? rows.progress : 1-rows.progress;
+            if (amount) box(g,{x-8,y-8,16,16},5,hoverFill);
+            auto color = hovered || foldedActive==i ? light : muted;
+            float dx = 3.2f*open, dy = 3.2f*(1-open);
+            float tx = x+1.5f*(1-open), ty = y+1.5f*open;
+            line(g,color,tx-dy-dx,ty-dx+dy,tx,ty,1.4f);
+            line(g,color,tx,ty,tx-dy+dx,ty-dx-dy,1.4f);
         } else if (a==pin) {
             auto& data = prefs.pins[i];
             int linked = pinnedTab(data.url);
-            bool chosen = linked==prefs.active && panel==none;
+            bool chosen = linked>=0 && (linked==prefs.active || linked==foldedActive) && panel==none;
             float lift = animations ? std::round(amount*scale)/scale : 0;
             r.Y -= lift;
             float opacity = std::clamp(std::abs(2*openness-1)*2.5f-1.5f,0.f,1.f);
@@ -1040,22 +1062,48 @@ void Window::draw(Graphics& g) {
             if (lifted) box(g,r,9,Color(0x63202021));
         } else if (a==tab) {
             auto& t = *tabs[i];
-            bool chosen = i==prefs.active && panel==none;
+            bool chosen = (i==prefs.active || i==foldedActive) && panel==none;
             bool pointed = hovered || hot==Target{closeTab,i};
             bool dormant = !t.live() && !t.page.url.empty();
+            bool clip = sliding && r.Y<rows.clipY;
+            auto state = clip ? g.Save() : 0;
+            if (clip) g.SetClip(RectF{0,rows.clipY,sidebar,tabHeight},CombineModeIntersect);
             if (lifted) box(g,r,8,Color(0x0dffffff),Color(0x1dffffff));
             else if (chosen) {
                 float strength = rows.entering==i ? rows.progress : 1;
                 box(g,r,8,Color(BYTE(39*strength),255,255,255),Color(BYTE(16*strength),255,255,255));
             }
             else if (pointed || amount) box(g,r,6,hot.action==closeTab ? highlight : hoverFill);
+            float inset = treeInset(i);
+            if (inset && openness>.5f) {
+                float end = r.X+inset-3;
+                for (int d=0; d<std::min(t.branch.depth,21); ++d) {
+                    float rail = r.X+(16+14*d)*openness-3;
+                    if (rail>=end) break;
+                    bool elbow = d+1==t.branch.depth;
+                    bool more = (tabRails[i] & (1u<<d))!=0;
+                    if (more || elbow) line(g,edge,rail,r.Y-1,rail,more ? r.GetBottom()+1 : y,1);
+                    if (elbow) line(g,edge,rail,y,end-(hasChildren(i) ? 6 : 0),y,1);
+                }
+                if (hasChildren(i) && !t.branch.folded) line(g,edge,end,y+7,end,r.GetBottom()+1,1);
+            }
+            r.X += inset;
+            r.Width -= inset;
             siteIcon(g,t.page,t.icon ? t.icon : iconFor(t.page.url),r.X+19-2*openness,y);
             if (openness>.3f) {
                 std::wstring name = t.page.url.empty() ? L"Accueil" :
                                     t.page.title.empty() ? hostName(t.page.url) : t.page.title;
-                bool status = dormant || t.protectedPage() || t.sleeping;
+                bool count = treeVisible() && t.branch.folded && hasChildren(i);
+                bool status = !count && (dormant || t.protectedPage() || t.sleeping);
                 float space = lifted ? 10 : pointed || chosen ? 32 : status ? 27 : 8;
-                text(g,name,{r.X+32,r.Y,r.Width-32-space,r.Height},14,labelInk(lifted ? faint : dormant ? muted : light));
+                if (count && r.Width>space+64) {
+                    float alpha = rows.branch==i ? rows.progress : 1.f;
+                    RectF badge{r.GetRight()-space-26,y-9,26,18};
+                    box(g,badge,7,neutral(BYTE(29*alpha)));
+                    text(g,std::to_wstring(branchEnd(i)-i-1),badge,11,neutral(BYTE(230*alpha)),bold,StringAlignmentCenter);
+                    space += 30;
+                }
+                text(g,name,{r.X+32,r.Y,std::max(1.f,r.Width-32-space),r.Height},14,labelInk(lifted ? faint : dormant ? muted : light));
                 if (status && !lifted && !pointed && !chosen) {
                     if (dormant || t.sleeping) {
                         Pen stroke(faint,1.2f);
@@ -1063,6 +1111,7 @@ void Window::draw(Graphics& g) {
                     } else circle(g,r.GetRight()-17,y,2.5f,t.audio ? emphasis : peach);
                 }
             }
+            if (clip) g.Restore(state);
         } else if (a==add) {
             if (amount) box(g,r,6,hoverFill);
             glyph(g,add,r.X+19-2*openness,y,hovered ? light : muted);
