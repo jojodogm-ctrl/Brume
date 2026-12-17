@@ -44,6 +44,14 @@ struct Database {
         statement = nullptr;
         return db && sqlite3_prepare_v2(db,sql,-1,&statement,nullptr) == SQLITE_OK;
     }
+    bool filterUrls() {
+        return db && sqlite3_create_function(db,"sensitive_url",1,SQLITE_UTF16 | SQLITE_DETERMINISTIC | SQLITE_DIRECTONLY,
+            nullptr,[](sqlite3_context* context,int,sqlite3_value** args) {
+                auto raw = static_cast<const wchar_t*>(sqlite3_value_text16(args[0]));
+                size_t size = sqlite3_value_bytes16(args[0])/sizeof(wchar_t);
+                sqlite3_result_int(context,!raw || isSensitiveUrl({raw,size}));
+            },nullptr,nullptr)==SQLITE_OK;
+    }
     void bind(int i, const std::wstring& text) {
         sqlite3_bind_text16(statement,i,text.c_str(),-1,SQLITE_TRANSIENT);
     }
@@ -86,7 +94,7 @@ Added Library::merge(const ImportData& data, bool bookmarks, bool history) const
     auto stmt = connection.statement;
     Added result;
     auto write = [&](const Page& page, int kind, long long time, int& count) {
-        if (!isWebUrl(page.url)) return true;
+        if (!isWebUrl(page.url) || isSensitiveUrl(page.url)) return true;
         sqlite3_reset(stmt);
         sqlite3_bind_int(stmt,1,kind);
         connection.bind(2,page.url);
@@ -106,7 +114,7 @@ Added Library::merge(const ImportData& data, bool bookmarks, bool history) const
     if (bookmarks && !data.bookmarks.empty()) {
         if (!connection.prepare("INSERT OR IGNORE INTO bookmark_folders(url,folder) VALUES(?,?)")) return {};
         for (auto& page : data.bookmarks) {
-            if (page.folder.empty() || !isWebUrl(page.url)) continue;
+            if (page.folder.empty() || !isWebUrl(page.url) || isSensitiveUrl(page.url)) continue;
             sqlite3_reset(connection.statement);
             connection.bind(1,page.url);
             connection.bind(2,page.folder);
@@ -133,6 +141,7 @@ void Library::separatePins(const std::vector<Page>& pins) const {
     if (!connection.prepare("INSERT OR IGNORE INTO hidden_bookmarks SELECT url FROM pages WHERE kind=1 AND url=?")
         || !connection.exec("BEGIN IMMEDIATE")) return;
     for (auto& pin : pins) {
+        if (isSensitiveUrl(pin.url)) continue;
         sqlite3_reset(connection.statement);
         connection.bind(1,pin.url);
         if (sqlite3_step(connection.statement)!=SQLITE_DONE) return;
@@ -141,7 +150,7 @@ void Library::separatePins(const std::vector<Page>& pins) const {
 }
 
 bool Library::addToBar(const Page& page) const {
-    if (!isWebUrl(page.url)) return false;
+    if (!isWebUrl(page.url) || isSensitiveUrl(page.url)) return false;
     Database connection(path);
     if (!connection.exec("BEGIN IMMEDIATE") || !connection.prepare(
         "INSERT INTO pages(kind,url,title,visited) VALUES(1,?,?,"
@@ -160,9 +169,9 @@ std::vector<Visit> Library::search(bool bookmarks, const std::wstring& query, in
                                    bool barOnly) const {
     std::vector<Visit> result;
     Database connection(path);
-    if (!connection.prepare(
+    if (!connection.filterUrls() || !connection.prepare(
         "SELECT pages.url,title,visited,folder FROM pages LEFT JOIN bookmark_folders f "
-        "ON pages.kind=1 AND f.url=pages.url WHERE kind=?1 AND "
+        "ON pages.kind=1 AND f.url=pages.url WHERE kind=?1 AND NOT sensitive_url(pages.url) AND "
         "(?2='' OR instr(lower(pages.url),lower(?2)) OR instr(lower(title),lower(?2)) OR instr(lower(folder),lower(?2))) "
         "AND (?5=0 OR NOT EXISTS(SELECT 1 FROM hidden_bookmarks h WHERE h.url=pages.url)) "
         "ORDER BY visited DESC,pages.rowid DESC LIMIT ?3 OFFSET ?4")) return result;
@@ -187,6 +196,7 @@ bool Library::hiddenFromBar(const std::wstring& url) const {
 }
 
 bool Library::setBarHidden(const std::wstring& url, bool hidden) const {
+    if (isSensitiveUrl(url)) return false;
     Database connection(path);
     if (!connection.prepare(hidden ?
         "INSERT OR IGNORE INTO hidden_bookmarks SELECT url FROM pages WHERE kind=1 AND url=?" :
@@ -198,7 +208,8 @@ bool Library::setBarHidden(const std::wstring& url, bool hidden) const {
 IconMap Library::icons() const {
     Database connection(path);
     IconMap result;
-    if (!connection.prepare("SELECT key,pixels FROM icons ORDER BY rowid DESC LIMIT 128")) return result;
+    if (!connection.filterUrls() || !connection.prepare(
+        "SELECT key,pixels FROM icons WHERE NOT sensitive_url(key) ORDER BY rowid DESC LIMIT 128")) return result;
     while (sqlite3_step(connection.statement)==SQLITE_ROW) {
         if (sqlite3_column_bytes(connection.statement,1)!=32*32*4) continue;
         auto raw = sqlite3_column_blob(connection.statement,1);
@@ -216,6 +227,7 @@ IconMap Library::icons() const {
 }
 
 void Library::saveIcon(const std::wstring& key, const Icon& image) const {
+    if (image && isSensitiveUrl(key)) return;
     Database connection(path);
     if (!image) {
         if (!connection.prepare("DELETE FROM icons WHERE key=?")) return;

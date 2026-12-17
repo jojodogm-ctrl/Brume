@@ -118,6 +118,10 @@ struct Import {
     bool add(Group group, Page page, long long timestamp = 0, wstring folder = {}) {
         auto& urls = seen[group];
         if (!isWebUrl(page.url) || urls.contains(page.url)) return true;
+        if (isSensitiveUrl(page.url)) {
+            warn(L"Des liens de connexion ou signés ont été ignorés pour protéger tes données.");
+            return true;
+        }
         if (urls.size() >= (group == tab ? size_t(maxPages) : maxRows)) {
             warn(group == tab ? L"Seuls les 512 premiers onglets ont été retenus."
                               : L"Import limité à 100 000 favoris et 100 000 pages d’historique.");

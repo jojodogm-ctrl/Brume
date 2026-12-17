@@ -201,6 +201,27 @@ void firefox(const fs::path& profile) {
     assert(privateWindow.tabs.empty() && privateWindow.bookmarks.empty());
 }
 
+void sensitiveLinks(const fs::path& profile) {
+    auto db = create(profile / L"History",
+        "CREATE TABLE urls(url TEXT, title TEXT, last_visit_time INTEGER);"
+        "INSERT INTO urls VALUES ('https://recent.test/login?code=sample', 'Ignored', 13344473601000000);"
+        "INSERT INTO urls VALUES ('https://recent.test/?q=travel', 'Kept', 13344473600000000);");
+    assert(sqlite3_close(db)==SQLITE_OK);
+    write(profile / L"Bookmarks", R"({"roots":{"bookmark_bar":{"children":[
+        {"type":"url","url":"https://files.test/?sig=sample","name":"Ignored"},
+        {"type":"url","url":"https://travel.test/?code=summer","name":"Saved"}]}}})");
+    auto data = readSource({L"Browser",profile,SourceKind::chromium});
+    assert(data.warnings.size()==1 && data.warnings[0].find(L"sample")==std::wstring::npos);
+    assert(data.history.size()==1 && data.history.front().page.title==L"Kept");
+    assert(data.bookmarks.size()==1 && data.bookmarks.front().title==L"Saved");
+    auto tabs = profile / L"tabs.json";
+    write(tabs,R"({"tabs":[{"entries":[{"url":"https://sign.test/#access_token=sample"}],"pinned":true},
+                           {"entries":[{"url":"https://travel.test/#map"}]}]})");
+    auto session = readSource({L"",tabs});
+    assert(session.tabs.size()==1 && session.tabs[0].url==L"https://travel.test/#map");
+    assert(session.bookmarks.empty() && session.warnings.size()==1);
+}
+
 void arc(const fs::path& root) {
     auto sidebar = root / L"StorableSidebar.json";
     write(sidebar, R"({"sidebar":{"containers":[{"global":{}},{
@@ -282,6 +303,7 @@ int main() {
     if (!SetEnvironmentVariableW(L"LOCALAPPDATA", local.c_str()) ||
         !SetEnvironmentVariableW(L"APPDATA", roaming.c_str())) return 1;
     assert(findSources().empty());
+    sensitiveLinks(root / L"Links");
     chromium(local / L"Google/Chrome/User Data/Profile 2");
     chromeSession(local / L"BraveSoftware/Brave-Browser/User Data/Default");
     brave(local / L"BraveSoftware/Brave-Browser/User Data/Profile 2");

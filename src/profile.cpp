@@ -135,6 +135,54 @@ bool searchPrefix(wstring_view text) {
     return false;
 }
 
+std::string fieldName(wstring_view name) {
+    auto hex = [](wchar_t c) {
+        if (c>=L'0' && c<=L'9') return c-L'0';
+        if (c>=L'a' && c<=L'f') return c-L'a'+10;
+        if (c>=L'A' && c<=L'F') return c-L'A'+10;
+        return -1;
+    };
+    std::string result;
+    for (size_t i=0; i<name.size(); ++i) {
+        auto c = name[i];
+        if (c==L'%') {
+            if (i+2>=name.size()) return {};
+            int a = hex(name[i+1]), b = hex(name[i+2]);
+            if (a<0 || b<0) return {};
+            c = wchar_t(16*a+b);
+            i += 2;
+        }
+        if (c==L'_' || c==L'-') continue;
+        if (c>=L'A' && c<=L'Z') c += L'a'-L'A';
+        if (result.size()>=32 || c<L'!' || c>L'~') return {};
+        result += char(c);
+    }
+    return result;
+}
+
+bool sensitiveFields(wstring_view fields, bool callback) {
+    constexpr std::string_view secrets[] = {
+        "token","accesstoken","idtoken","refreshtoken","authtoken","sessiontoken","resettoken",
+        "passwordresettoken","recoverytoken","verificationtoken","tokenhash","oauthtoken","apitoken",
+        "authorizationcode","authcode","oobcode","codeverifier","clientsecret","oauthverifier",
+        "password","passwd","apikey","sessionid","jwt","samlresponse","samlrequest","assertion",
+        "signature","sig","xamzsignature","xamzsecuritytoken","xgoogsignature"
+    };
+    bool code = false, oauth = false;
+    while (!fields.empty()) {
+        auto field = fields.substr(0,fields.find_first_of(L"&;"));
+        fields.remove_prefix(std::min(fields.size(),field.size()+1));
+        auto split = field.find(L'=');
+        if (split==field.npos || split+1==field.size()) continue;
+        auto key = fieldName(field.substr(0,split));
+        if (std::find(std::begin(secrets),std::end(secrets),key)!=std::end(secrets)) return true;
+        if (key=="code") code = true;
+        if (key=="state" || key=="scope" || key=="sessionstate" || key=="redirecturi" || key=="iss") oauth = true;
+        if (callback && (key=="key" || key=="ticket" || key=="otp" || key=="state")) return true;
+    }
+    return code && (callback || oauth);
+}
+
 bool replaceFile(const std::filesystem::path& file, const std::string& data) {
     auto temp = file.wstring() + L"." + std::to_wstring(GetCurrentProcessId())
         + L"." + std::to_wstring(GetTickCount64()) + L".tmp";
@@ -164,6 +212,43 @@ wstring hostName(const wstring& url) {
 
 bool isWebUrl(const wstring& url) {
     return !hostName(url).empty();
+}
+
+bool isSensitiveUrl(wstring_view url) {
+    auto prefix = protocol(url);
+    if (!prefix) return false;
+    auto hash = url.find(L'#');
+    auto page = url.substr(0,hash);
+    auto query = page.find(L'?');
+    auto path = page.substr(0,query);
+    auto start = path.find(L'/',prefix);
+    bool callback = false;
+    auto route = [&](wstring_view path) {
+        bool password = false;
+        while (!path.empty()) {
+            auto segment = path.substr(0,path.find(L'/'));
+            path.remove_prefix(std::min(path.size(),segment.size()+1));
+            auto name = fieldName(segment);
+            bool recovery = name=="passwordreset" || name=="resetpassword" || name=="magiclink" ||
+                            name=="verifyemail" || (password && name=="reset");
+            if (recovery && !path.empty()) return true;
+            if (recovery || name=="auth" || name=="login" || name=="signin" || name=="signinoidc" ||
+                name=="oauth" || name=="oauth2" || name=="oauth2callback" || name=="callback" ||
+                name=="sso" || name=="reset" || name=="recovery") callback = true;
+            password = name=="password" || name=="passwords";
+        }
+        return false;
+    };
+    if (start!=path.npos && route(path.substr(start+1))) return true;
+    if (query!=page.npos && sensitiveFields(page.substr(query+1),callback)) return true;
+    if (hash==url.npos) return false;
+    auto fragment = url.substr(hash+1);
+    auto params = fragment.find(L'?');
+    if (params!=fragment.npos && params<fragment.find(L'=')) {
+        if (route(fragment.substr(0,params))) return true;
+        fragment.remove_prefix(params+1);
+    }
+    return sensitiveFields(fragment,callback);
 }
 
 wstring searchTerms(const wstring& url) {

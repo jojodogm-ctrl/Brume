@@ -75,6 +75,34 @@ void addresses() {
     assert(address(wstring(6000, L'?')).empty());
 }
 
+void sensitiveUrls() {
+    for (auto url : {
+        L"https://example.org/callback?code=sample",
+        L"https://example.org/return?state=sample&code=sample",
+        L"https://example.org/return#id_token=sample&state=sample",
+        L"https://example.org/#/auth/callback?code=sample",
+        L"https://example.org/#/profile?%41ccess%5FToken=sample",
+        L"https://example.org/account?view=full&ReSeT-ToKeN=sample",
+        L"https://example.org/password/reset/sample",
+        L"https://example.org/reset-password/sample",
+        L"https://example.org/verify?oobCode=sample",
+        L"https://example.org/file?expires=123&X-Amz-Signature=sample",
+        L"https://example.org/file?sig=sample",
+        L"https://example.org/?bad%=&token=sample"
+    }) assert(isWebUrl(url) && isSensitiveUrl(url));
+    for (auto url : {
+        L"https://example.org/coupons?code=summer",
+        L"https://example.org/map?state=CA",
+        L"https://example.org/gallery?code=blue#state=CA",
+        L"https://example.org/#/products?collection=summer",
+        L"https://example.org/login", L"https://example.org/reset-password",
+        L"https://example.org/?%ZZ=public&token_count=20", L"https://example.org/?key%00=public",
+        L"https://www.youtube.com/watch?v=sample&list=favorites&t=60#comments",
+        L"https://www.google.com/search?q=access_token%3Ddemo%26secret",
+        L"https://example.org/docs#access_token", L"https://example.org/?signature="
+    }) assert(!isSensitiveUrl(url));
+}
+
 void sessions() {
     fs::path dir = fs::path(L".deps") / (L"profile-check-" + std::to_wstring(GetCurrentProcessId())
         + L"-" + std::to_wstring(GetTickCount64()));
@@ -223,6 +251,7 @@ void sessions() {
 
 int main() {
     addresses();
+    sensitiveUrls();
     sessions();
     std::cout << "Address and session tests passed\n";
 }

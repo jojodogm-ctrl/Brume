@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace brume {
@@ -43,6 +44,7 @@ pref::Preferences loadPreferences(const std::filesystem::path& file);
 std::wstring address(const std::wstring& input, int provider = 0);
 std::wstring searchTerms(const std::wstring& url);
 bool isWebUrl(const std::wstring& url);
+bool isSensitiveUrl(std::wstring_view url);
 std::wstring hostName(const std::wstring& url);
 
 }
