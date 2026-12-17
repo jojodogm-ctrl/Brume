@@ -57,4 +57,22 @@ Copy-Item -LiteralPath "$root\old.exe" -Destination "$portable\Brume.exe"
 Test-Setup 'portable' "update 1.0.0 to $version" @("/DIR=$portable",'/PORTABLE=1')
 if ((Get-Item "$portable\Brume.exe").VersionInfo.ProductVersion -ne $version -or
     (Test-Path -LiteralPath "$portable\unins000.dat")) { throw 'Portable update changed installation mode' }
-Write-Output 'Fresh install, selective update, repair and portable update passed'
+Add-Type -OutputAssembly "$root\newer.exe" -OutputType WindowsApplication -TypeDefinition @'
+[assembly: System.Reflection.AssemblyFileVersion("100.0.0.0")]
+public class NewerBrume { public static void Main() {} }
+'@
+foreach ($dir in @($app,$portable)) {
+    $log = "$root\downgrade-$(Split-Path -Leaf $dir).log"
+    $options = @("/DIR=$dir")
+    if ($dir -eq $portable) { $options += '/PORTABLE=1' }
+    Copy-Item -LiteralPath "$root\newer.exe" -Destination "$dir\Brume.exe" -Force
+    Set-Content -LiteralPath "$dir\GUIDE.md" -Value 'Newer version'
+    $before = (Get-FileHash -LiteralPath "$dir\Brume.exe","$dir\GUIDE.md").Hash
+    & $setup /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/LOG=$log" @options | Out-Null
+    if (!$LASTEXITCODE -or !(Select-String -Path $log -SimpleMatch 'Brume: blocked downgrade' -Quiet)) {
+        throw 'Setup did not reject an older release'
+    }
+    $after = (Get-FileHash -LiteralPath "$dir\Brume.exe","$dir\GUIDE.md").Hash
+    if (Compare-Object $before $after) { throw 'Downgrade modified installed files' }
+}
+Write-Output 'Fresh install, selective update, repair, portable update and downgrade protection passed'

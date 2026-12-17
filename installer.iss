@@ -90,7 +90,9 @@ begin
   if not Repair then begin
     Previous := VersionToStr(Installed);
     if Copy(Previous, Length(Previous) - 1, 2) = '.0' then Delete(Previous, Length(Previous) - 1, 2);
-    Repair := StrToVersion('{#Version}', Target) and SamePackedVersion(Installed, Target);
+    if not StrToVersion('{#Version}', Target) then exit;
+    if ComparePackedVersion(Installed, Target) > 0 then exit;
+    Repair := SamePackedVersion(Installed, Target);
   end;
   if Repair then begin
     Heading := 'Réparation de Brume';
@@ -108,7 +110,7 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if not Existing then exit;
+  if Heading = '' then exit;
   if (CurPageID = wpReady) or (CurPageID = wpInstalling) then begin
     WizardForm.PageNameLabel.Caption := Heading;
     WizardForm.PageDescriptionLabel.Caption := Description;
@@ -170,9 +172,16 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
+  Installed, Target: Int64;
   Page: TOutputMarqueeProgressWizardPage;
 begin
   Result := '';
+  if GetPackedVersion(ExpandConstant('{app}\Brume.exe'), Installed) and
+     StrToVersion('{#Version}', Target) and (ComparePackedVersion(Installed, Target) > 0) then begin
+    Log('Brume: blocked downgrade from ' + VersionToStr(Installed) + ' to {#Version}');
+    Result := 'Une version plus récente de Brume est déjà installée. Les fichiers sont conservés.';
+    exit;
+  end;
   if WebViewInstalled then exit;
   Page := CreateOutputMarqueeProgressPage('Installation de Microsoft Edge WebView2',
     'Brume utilise ce moteur pour afficher les pages web.');
