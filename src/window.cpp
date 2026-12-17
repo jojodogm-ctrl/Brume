@@ -449,18 +449,22 @@ void Window::previewSnap(POINT cursor) {
     if (snapPreview) placeContent();
 }
 
-void Window::placeContent() {
+void Window::placeContent(bool sliding) {
     snapPreview = false;
     auto rect = pixels(page,scale);
     int w = rect.right-rect.left, h = rect.bottom-rect.top;
-    // Keep a single viewport while the native clip slides around its center.
-    int viewport = slideDuration ? rect.right-std::lround(54*scale) : w;
-    int inset = (viewport-w)/2;
-    resize({0,0,viewport,h});
-    SetWindowPos(content,nullptr,rect.left-inset,rect.top,viewport,h,SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS);
+    // Keep the right edge stationary and expose the existing surface as the divider moves.
+    int viewport = w;
+    if (sliding)
+        viewport = w<=bounds.right ? bounds.right : rect.right-std::lround(54*scale);
+    int inset = viewport-w;
+    if (!sliding || bounds.right!=viewport || bounds.bottom!=h) {
+        resize({0,0,viewport,h});
+        SetWindowPos(content,nullptr,rect.left-inset,rect.top,viewport,h,SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS);
+    }
     int radius = std::lround(scale*2*pageRadius);
     HRGN clip = full ? nullptr : CreateRoundRectRgn(inset,0,inset+w+1,h+1,radius,radius);
-    if (!SetWindowRgn(content,clip,TRUE) && clip) DeleteObject(clip);
+    if (!SetWindowRgn(content,clip,!sliding) && clip) DeleteObject(clip);
     if (flyout && !flyout->settings) positionExtension();
     positionField();
 }
@@ -475,7 +479,7 @@ void Window::dragSidebar(int x) {
         prefs.compact = compact;
     }
     options.sidebarWidth = size;
-    layout();
+    layoutSidebar();
 }
 
 void Window::toggleSidebar() {
@@ -499,14 +503,19 @@ void Window::animateSidebar() {
     float t = float(GetTickCount64()-slideStart)/slideDuration;
     if (t>=1 || !animations || minimized || full) return layout();
     openness = std::lerp(slideFrom,prefs.compact ? 0.f : 1.f,t*t*(3-2*t));
+    layoutSidebar();
+}
+
+void Window::layoutSidebar() {
+    float previous = sidebar;
     recalculate();
     int top = tabTop, pins = pinTop;
     ensureVisible();
     if (top!=tabTop || pins!=pinTop) recalculate();
-    placeContent();
-    if (panel!=none || (!current().controller && prefs.landscape)) InvalidateRect(window,nullptr,FALSE);
+    placeContent(true);
+    if (panel!=none || !current().pageReady) InvalidateRect(window,nullptr,FALSE);
     else {
-        invalidate({0,0,expandedWidth(width,options.sidebarWidth)+6,height});
+        invalidate({0,0,std::max(previous,sidebar)+6,height});
         invalidate({0,0,width,page.Y});
     }
 }
@@ -987,7 +996,8 @@ Target Window::dropTarget(POINT pt) const {
 
 void Window::cancelDrag() {
     bool active = dragging;
-    bool resized = pressed.action==sidebarGrip || pressed.action==mediaGrip;
+    bool divider = pressed.action==sidebarGrip;
+    bool resized = divider || pressed.action==mediaGrip;
     if (active) {
         KillTimer(window,dragTimer);
         pill.close();
@@ -1000,6 +1010,7 @@ void Window::cancelDrag() {
     dragging = false;
     drop = {};
     if (GetCapture()==window) ReleaseCapture();
+    if (divider && ready && !minimized) placeContent();
     if (resized && ready) saveOptions();
     if (active && ready) {
         if (nativeTips) SendMessage(tips,TTM_ACTIVATE,TRUE,0);
@@ -1537,7 +1548,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         break;
     case WM_ACTIVATEAPP:
         if (!w) setHot({});
-        if (!w && dragging) cancelDrag();
+        if (!w && (dragging || pressed.action==sidebarGrip)) cancelDrag();
         if (!w && flyout && !flyout->settings) PostMessage(flyout->hwnd,WM_CLOSE,0,0);
         break;
     case WM_MOVE:
@@ -1551,7 +1562,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (ready) {
             closeDownloads();
             hideTooltip();
-            if (dragging && (w==SIZE_MINIMIZED || l)) cancelDrag();
+            if ((dragging || pressed.action==sidebarGrip) && (w==SIZE_MINIMIZED || l)) cancelDrag();
             if (w==SIZE_MINIMIZED) closeExtension();
             visibility(w == SIZE_MINIMIZED);
             if (w != SIZE_MINIMIZED) {
@@ -1581,7 +1592,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         break;
     case WM_ERASEBKGND:
-        fillGlass(HDC(w),0xff252525);
+        if (!slideDuration && pressed.action!=sidebarGrip) fillGlass(HDC(w),0xff252525);
         return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
@@ -1701,6 +1712,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             gripStart = mediaPanel.Height;
         }
         if (pressed.action==sidebarGrip) {
+            if (slideDuration) layout();
             if (msg==WM_LBUTTONDBLCLK) {
                 pressed = {};
                 options.sidebarWidth = 0;

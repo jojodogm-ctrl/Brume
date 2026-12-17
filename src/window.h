@@ -286,7 +286,8 @@ private:
     void dragSidebar(int x);
     void toggleSidebar();
     void animateSidebar();
-    void placeContent();
+    void layoutSidebar();
+    void placeContent(bool sliding = false);
     void resetFont(float factor);
     void positionField();
     void focusField(Action field);

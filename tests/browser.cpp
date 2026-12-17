@@ -520,19 +520,37 @@ public:
         pump(300);
         check(!prefs.compact && pageValue(L"innerWidth")==initial && current().view==original,
               "Rapid reversal restores viewport");
-        auto drag = [&](int target) {
+        auto drag = [&](int target, bool loseCapture=false) {
+            pageValue(L"window.resizes=0");
             auto start = center({sidebarGrip});
             auto end = MAKELPARAM(std::lround((target-4)*scale),HIWORD(start));
             SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,start);
             check(GetCapture()==window,"Capture the sidebar divider");
-            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,end);
-            SendMessage(window,WM_LBUTTONUP,0,end);
+            RECT surface{};
+            for (int step=1;step<=18;++step) {
+                int x = LOWORD(start)+(LOWORD(end)-LOWORD(start))*step/18;
+                SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,HIWORD(start)));
+                pump(12);
+                RECT actual{}, clip{};
+                GetWindowRect(content,&actual);
+                if (step==1) surface = actual;
+                check(EqualRect(&surface,&actual),"Keep the page stationary during a divider drag");
+                check(GetWindowRgnBox(content,&clip)>NULLREGION,"Clip the page to the divider");
+                MapWindowPoints(content,window,reinterpret_cast<POINT*>(&clip),2);
+                auto visible = pixels(page,scale);
+                check(std::abs(clip.left-visible.left)<=1 && std::abs(clip.right-visible.right)<=1,
+                      "Match the visible page to the moving divider");
+            }
+            if (loseCapture) ReleaseCapture();
+            else SendMessage(window,WM_LBUTTONUP,0,end);
             checkViewport();
+            check(current().view==original && pageValue(L"window.resizes<=2 && Math.round(scrollY)===830")==L"true",
+                  "Drag without reloading or reflowing at each mouse position");
         };
         drag(318);
         check(std::abs(sidebar-318)<=1 && loadPreferences(profileDirectory()/"preferences.dat").sidebarWidth==sidebar,
               "Remember a custom sidebar width");
-        drag(72);
+        drag(72,true);
         check(prefs.compact && sidebar==54,"Fold the sidebar from the divider");
         drag(300);
         check(!prefs.compact && std::abs(sidebar-300)<=1,"Expand a collapsed sidebar by dragging");
