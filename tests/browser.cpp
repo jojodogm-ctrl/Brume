@@ -483,10 +483,10 @@ public:
             MapWindowPoints(HWND_DESKTOP,window,reinterpret_cast<POINT*>(&host),2);
             auto area = pixels(page,scale);
             RECT expected{0,0,area.right-area.left,area.bottom-area.top};
-            check(EqualRect(&host,&area) && SUCCEEDED(current().controller->get_Bounds(&view)) &&
-                  EqualRect(&view,&expected),"Match both the host and the browser viewport to the divider");
             check(GetWindowRgnBox(content,&clip)>NULLREGION && clip.left==0 &&
                   std::abs(clip.right-expected.right)<=1,"Use the entire page surface");
+            check(EqualRect(&host,&area) && SUCCEEDED(current().controller->get_Bounds(&view)) &&
+                  EqualRect(&view,&expected),"Match both the host and the browser viewport to the divider");
         };
         auto sample = [](const char* label) {
             std::vector<ProcessSample> parts;
@@ -947,6 +947,45 @@ public:
         std::puts("Download history restore, missing files and clear passed");
     }
 
+    void checkPlayerMotion(int id, int initial) {
+        using enum Action;
+        auto start = center({mediaGrip,id});
+        auto saved = loadPreferences(profileDirectory()/"preferences.dat").playerHeight;
+        rememberVolume(options.mediaVolume);
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,start);
+        auto moveTo = [&](int size) {
+            int y = HIWORD(start)+std::lround((initial-size)*scale);
+            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(LOWORD(start),y));
+            check(pump(500,[&]{return std::abs(int(HIWORD(center({mediaGrip,id})))-y)<=1;}),
+                  "Follow the player grip in both directions while held");
+            check(GetCapture()==window && has({mediaToggle,id}),"Keep the transport available during a drag");
+            return center({mediaToggle,id});
+        };
+        auto small = moveTo(56);
+        auto middle = moveTo(91);
+        auto expanded = moveTo(104);
+        check(LOWORD(small)>LOWORD(middle) && LOWORD(middle)>LOWORD(expanded),
+              "Move the playback controls continuously");
+        check(moveTo(91)==middle && moveTo(56)==small,"Reverse the player without jumping");
+        if (initial==56) {
+            for (int h : {115,139,161,182,201,234,217,188,153,119}) moveTo(h);
+        } else {
+            moveTo(121);
+            check(has({mediaVolume,id}),"Reveal volume as the player grows");
+            moveTo(89);
+            check(!has({mediaVolume,id}),"Remove hidden volume targets");
+        }
+        moveTo(97);
+        pump(680);
+        check(loadPreferences(profileDirectory()/"preferences.dat").playerHeight==saved,
+              "Do not persist intermediate player heights with pending volume changes");
+        ReleaseCapture();
+        check(std::abs(loadPreferences(profileDirectory()/"preferences.dat").playerHeight-97)<=1,
+              "Save a partial height on capture loss");
+        SendMessage(window,WM_LBUTTONDBLCLK,MK_LBUTTON,center({mediaGrip,id}));
+        check(!options.playerHeight && center({mediaGrip,id})==start,"Restore automatic player height");
+    }
+
     void checkMedia(TestSite& site) {
         using enum Action;
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -1040,6 +1079,7 @@ public:
         current().web->PostWebMessageAsString(L"brume:media:silent");
         pageValue(L"banner.pause(); banner.remove(); chime.remove(); navigator.mediaSession.metadata=null");
         std::puts("Decorative video, notification audio and unrelated media metadata ignored");
+        checkPlayerMotion(id,130);
         screenshot(1280,820,1,L".deps/player.png");
         screenshot(955,598,1.25f,L".deps/player-small.png");
         click({mediaVolume,id});
@@ -1310,19 +1350,28 @@ public:
               current().page.url==site.url(90),"Play the scrolled track in the background and reset the list");
         for (int i=0;i<24;++i) open({site.url(91+i),{}},true);
         check(!has({mediaQueue,id,0}) && has({mediaToggle,id}),"Compact the player when tabs need space");
+        checkPlayerMotion(id,56);
         screenshot(1280,820,1,L".deps/music-folded.png");
         auto drag = [&](int delta) {
             auto start = center({mediaGrip,id});
             auto end = MAKELPARAM(LOWORD(start),HIWORD(start)-std::lround(delta*scale));
             SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,start);
-            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,end);
+            for (int i=1;i<30;++i) {
+                int y = HIWORD(start)-std::lround(delta*scale*i/30);
+                SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(LOWORD(start),y));
+            }
             SendMessage(window,WM_LBUTTONUP,0,end);
         };
         drag(160);
-        check(has({mediaQueue,id,1}) && !has({mediaQueue,id,4}) &&
+        check(std::abs(options.playerHeight-216)<=1 && has({mediaQueue,id,1}) && !has({mediaQueue,id,4}) &&
               loadPreferences(profileDirectory()/"preferences.dat").playerHeight==options.playerHeight,
               "Manually expand a crowded music queue");
         screenshot(1280,820,1,L".deps/music-expanded.png");
+        auto expanded = center({mediaGrip,id});
+        wheel(-220);
+        check(has({mediaQueue,id,22}) && center({mediaGrip,id})==expanded,
+              "Reveal the last track with a partially visible row");
+        wheel(220);
         drag(-220);
         check(!has({mediaQueue,id,0}) && has({mediaToggle,id}),"Drag to minimize the player");
         SendMessage(window,WM_LBUTTONDBLCLK,MK_LBUTTON,center({mediaGrip,id}));

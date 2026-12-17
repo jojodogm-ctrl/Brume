@@ -157,8 +157,16 @@ private:
     void pollUpdates();
     std::wstring updateDetail() const;
     Gdiplus::RectF mediaPanel;
-    int player = -1, queueRows = 0;
+    int player = -1;
     static constexpr float playerRow = 35, queueHeader = 25;
+    struct PlayerLayout {
+        int limit = 0;
+        float playX = 0, playY = 0, spacing = 0, closeY = 0;
+        float expand = 0, title = 0, artist = 0, progress = 0, volume = 0, header = 0;
+        float listY = 0, rows = 0, scroll = 0;
+        int first = 0, end = 0, maxTop = 0;
+        float rowY(int index) const { return listY+(index-scroll)*playerRow; }
+    } playerLayout;
     float tabBottom = 0;
     void layoutPlayer();
     void drawPlayer(Gdiplus::Graphics& g);
@@ -191,7 +199,7 @@ private:
     float splitY = 0, tabsY = 0;
     float gripStart = 0;
     std::chrono::steady_clock::time_point gripFrame{};
-    int gripPosition = 0;
+    int gripPosition = 0, draggedHeight = 0;
     bool gripPending = false;
     float openness = 1, slideFrom = 1;
     ULONGLONG slideStart = 0;
@@ -312,6 +320,7 @@ private:
     void toggleSidebar();
     void settleSidebar();
     void animateSidebar();
+    void fitSidebar();
     void layoutSidebar();
     void placeContent(bool sliding = false);
     void resetFont(float factor);

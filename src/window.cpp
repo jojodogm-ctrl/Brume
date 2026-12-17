@@ -194,66 +194,90 @@ void Window::layoutPlayer() {
     }
     tabBottom = height-38;
     mediaPanel = {};
-    queueRows = 0;
+    auto& p = playerLayout;
+    p = {};
     if (player<0) return;
     auto& t = *tabs[player];
     auto& media = t.media;
     float base = media.volume<0 ? 104.f : 130.f;
+    int count = int(media.queue.size());
     int pinLines = int(prefs.pins.size()+2)/3;
     int pages = std::max(1,int(tabOrder.size()));
     float room = height-49-pinsY-34-tabHeight-9;
     float limit = room-(pinLines ? 54 : 0)-tabHeight;
     float automatic = room-54*pinLines-tabHeight*pages;
-    float desired = options.playerHeight ? std::min(float(options.playerHeight),limit) : automatic;
-    bool small = desired<(options.playerHeight ? (base+56)/2 : base);
-    float h = compact ? 38.f : small ? 56.f : base;
-    if (!small && !compact && !media.queue.empty()) {
-        float allowance = desired-base-queueHeader;
-        if (options.playerHeight) allowance = std::min(allowance+playerRow/2,limit-base-queueHeader);
-        queueRows = std::clamp(int(allowance/playerRow),0,std::min(6,int(media.queue.size())));
-        media.queueTop = std::clamp(media.queueTop,0,int(media.queue.size())-queueRows);
-        if (queueRows) h += queueHeader+playerRow*queueRows;
-    }
+    float maximum = base+(count ? queueHeader+playerRow*std::min(count,6) : 0);
+    p.limit = int(std::min(limit,maximum));
+    int preferred = draggedHeight ? draggedHeight : options.playerHeight;
+    float h = float(std::min(preferred,p.limit));
+    if (compact) h = 38;
+    else if (!preferred) {
+        h = automatic<base ? 56.f : base;
+        int rows = int((std::min(automatic,maximum)-base-queueHeader)/playerRow);
+        if (rows>0) h += queueHeader+rows*playerRow;
+    } else h = std::max(56.f,h);
     mediaPanel = {8,height-44-h,sidebar-16,h};
     tabBottom = mediaPanel.Y-5;
     auto button = [&](Action action,float x,float y,float w,float height,std::wstring hint,int row=-1) {
         controls.push_back({{action,int(t.view),row},{mediaPanel.X+x,mediaPanel.Y+y,w,height},std::move(hint)});
     };
-    float w = mediaPanel.Width, center = w/2;
+    float w = mediaPanel.Width;
     auto toggle = media.pausedAt ? L"Reprendre" : L"Pause";
     if (compact) {
         button(mediaToggle,0,0,w,h,media.title+L"\n"+toggle);
         return;
     }
+
+    auto reveal = [h](float from,float to) {
+        float a = std::clamp((h-from)/(to-from),0.f,1.f);
+        return a*a*(3-2*a);
+    };
+    p.expand = reveal(78,104);
+    p.title = reveal(70,84);
+    p.artist = reveal(88,100);
+    p.progress = reveal(96,104);
+    p.volume = media.volume<0 ? 0 : reveal(111,128);
+    p.playX = w/2+10*(1-p.expand);
+    p.playY = std::lerp(32.f,82.f,std::min(1.f,(h-56)/48));
+    p.spacing = std::lerp(32.f,49.f,p.expand);
+    p.closeY = std::lerp(32.f,23.f,p.title);
     button(mediaGrip,0,-3,w,15,L"Glisser pour ajuster le lecteur · Double-clic pour la taille automatique");
-    button(mediaOpen,5,12,small ? 40 : w-33,small ? 40 : 42,media.title+L"\nAfficher l’onglet");
-    button(mediaDismiss,w-26,small ? 20 : 12,23,23,L"Masquer le lecteur");
-    float y = small ? 32 : 82, offset = small ? 32 : 49;
-    if (small) center += 10;
-    if (media.previous) button(mediaPrevious,center-offset-15,y-15,30,30,L"Précédent");
-    button(mediaToggle,center-17,y-17,34,34,toggle);
-    if (media.next) button(mediaNext,center+offset-15,y-15,30,30,L"Suivant");
-    if (small) return;
-    if (media.volume>=0) {
-        button(mediaMute,4,99,26,26,L"Activer ou couper le son");
-        button(mediaVolume,32,101,w-74,22,L"Volume · Glisser ou utiliser la molette");
+    button(mediaOpen,5,12,p.title>0 ? w-33 : 40,40,media.title+L"\nAfficher l’onglet");
+    button(mediaDismiss,w-26,p.closeY-11.5f,23,23,L"Masquer le lecteur");
+    if (media.previous) button(mediaPrevious,p.playX-p.spacing-15,p.playY-15,30,30,L"Précédent");
+    button(mediaToggle,p.playX-17,p.playY-17,34,34,toggle);
+    if (media.next) button(mediaNext,p.playX+p.spacing-15,p.playY-15,30,30,L"Suivant");
+    if (p.volume>0) {
+        button(mediaMute,4,99,26,std::min(h-99,26.f),L"Activer ou couper le son");
+        button(mediaVolume,32,101,w-74,std::min(h-101,22.f),L"Volume · Glisser ou utiliser la molette");
     }
-    for (int i=0;i<queueRows;++i) {
-        int index = media.queueTop+i;
-        auto& track = media.queue[index];
-        button(mediaQueue,5,base+queueHeader+i*playerRow,w-10,playerRow,
-               track.title+L"\n"+track.artist,index);
+
+    p.listY = base+queueHeader;
+    p.header = reveal(base+15,p.listY);
+    if (h<=p.listY) return;
+    p.rows = (h-p.listY)/playerRow;
+    p.maxTop = std::max(0,count-std::max(1,int(p.rows)));
+    media.queueTop = std::clamp(media.queueTop,0,p.maxTop);
+    p.scroll = std::min(float(media.queueTop),count-p.rows);
+    p.first = int(p.scroll);
+    p.end = std::min(count,int(std::ceil(p.scroll+p.rows)));
+    for (int i=p.first;i<p.end;++i) {
+        float y = p.rowY(i);
+        float top = std::max(p.listY,y);
+        float visible = std::min(h,y+playerRow)-top;
+        if (visible<16) continue;
+        auto& track = media.queue[i];
+        button(mediaQueue,5,top,w-10,visible,track.title+L"\n"+track.artist,i);
     }
 }
 
 void Window::dragPlayer(int y) {
-    if (player<0 || pressed.index!=int(tabs[player]->view) || (y==pressPoint.y && !options.playerHeight)) return;
-    int height = std::clamp(int(std::lround(gripStart+(pressPoint.y-y)/scale)),56,420);
-    if (height==options.playerHeight) return;
-    options.playerHeight = height;
-    recalculate();
-    ensureVisible();
-    redraw();
+    if (player<0 || pressed.index!=int(tabs[player]->view) || playerLayout.limit<56) return;
+    int next = std::clamp(int(std::lround(gripStart+(pressPoint.y-y)/scale)),56,playerLayout.limit);
+    if (next==mediaPanel.Height) return;
+    draggedHeight = next;
+    fitSidebar();
+    invalidate({0,pinsY-2,sidebar,height-pinsY+2});
 }
 
 void Window::setVolume(Tab& tab, int value, bool restore) {
@@ -297,7 +321,7 @@ void Window::mediaAction(Target target) {
     case mediaPrevious: t.web->PostWebMessageAsString(L"brume:media:previoustrack"); break;
     case mediaNext: t.web->PostWebMessageAsString(L"brume:media:nexttrack"); break;
     case mediaQueue:
-        if (target.row>=media.queueTop && target.row<media.queueTop+queueRows && target.row<int(media.queue.size()))
+        if (target.row>=0 && target.row<int(media.queue.size()) && control(target))
             t.web->PostWebMessageAsString((L"brume:media:queue:"+std::to_wstring(media.queueVersion)+
                                            L":"+std::to_wstring(target.row)).c_str());
         break;
@@ -442,12 +466,16 @@ void Window::layout() {
     if (factor!=scale || !editFont) resetFont(factor);
     width = area.right / scale;
     height = area.bottom / scale;
+    fitSidebar();
+    placeContent();
+    InvalidateRect(window,nullptr,FALSE);
+}
+
+void Window::fitSidebar() {
     recalculate();
     int top = tabTop, pins = pinTop;
     ensureVisible();
     if (top!=tabTop || pins!=pinTop) recalculate();
-    placeContent();
-    InvalidateRect(window,nullptr,FALSE);
 }
 
 void Window::sizeViewport(int w, int h) {
@@ -549,10 +577,7 @@ void Window::animateSidebar() {
 
 void Window::layoutSidebar() {
     float previous = sidebar;
-    recalculate();
-    int top = tabTop, pins = pinTop;
-    ensureVisible();
-    if (top!=tabTop || pins!=pinTop) recalculate();
+    fitSidebar();
     if (previous!=sidebar) placeContent(true);
     if (panel!=none || !current().pageReady) InvalidateRect(window,nullptr,FALSE);
     else {
@@ -1127,6 +1152,10 @@ void Window::cancelDrag() {
     bool divider = pressed.action==sidebarGrip;
     bool resized = divider || pressed.action==mediaGrip;
     if (gripPending && ready) resizeGrip(gripPosition,true);
+    if (draggedHeight) {
+        options.playerHeight = draggedHeight;
+        draggedHeight = 0;
+    }
     if (active) {
         KillTimer(window,dragTimer);
         pill.close();
@@ -1940,12 +1969,13 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         ScreenToClient(window, &pt);
         if (player>=0 && mediaPanel.Contains(pt.x/scale,pt.y/scale)) {
             auto& t = *tabs[player];
-            if (queueRows && pt.y/scale>=mediaPanel.GetBottom()-queueRows*playerRow-queueHeader) {
+            if (playerLayout.listY>0 && pt.y/scale>=mediaPanel.Y+playerLayout.listY-queueHeader) {
                 auto& media = t.media;
                 int delta = GET_WHEEL_DELTA_WPARAM(w);
                 int step = delta/WHEEL_DELTA;
                 if (!step) step = (delta>0)-(delta<0);
-                int top = std::clamp(media.queueTop-step,0,std::max(0,int(media.queue.size())-queueRows));
+                if (!playerLayout.rows) return 0;
+                int top = std::clamp(media.queueTop-step,0,playerLayout.maxTop);
                 if (top!=media.queueTop) {
                     media.queueTop = top;
                     recalculate();
