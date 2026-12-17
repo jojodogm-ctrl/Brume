@@ -13,7 +13,7 @@ using enum Action;
 
 namespace {
 constexpr UINT commandMessage = WM_APP + 2;
-constexpr UINT volumeTimer = 15, gripTimer = 17, mediaWaitTimer = 18;
+constexpr UINT volumeTimer = 15, gripTimer = 17, mediaWaitTimer = 18, effectsTimer = 19;
 constexpr UINT housekeeping = 2, dismiss = 3, hoverTimer = 5, slideTimer = 9, landingTimer = 10, dragTimer = 11, rowsTimer = 12;
 constexpr COLORREF fieldColor = RGB(48, 48, 48);
 
@@ -136,7 +136,10 @@ void Window::updateBackdrop(bool force) {
     SendMessage(tips,TTM_ACTIVATE,nativeTips && !dragging,0);
     SystemParametersInfo(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
     if (!options[pref::motion]) animations = FALSE;
-    if (!animations) stopPageFade();
+    if (!animations) {
+        stopPageFade();
+        if (ready) recalculate();
+    }
     BOOL instant = !animations;
     DwmSetWindowAttribute(window,DWMWA_TRANSITIONS_FORCEDISABLED,&instant,sizeof(instant));
     if (!force && backdrop==prefs.backdrop) return;
@@ -179,8 +182,10 @@ void Window::mediaChanged(Tab& tab, bool refresh) {
         media.volumeReady = true;
         if (media.volume>0 && options.mediaVolume>=0) setVolume(tab,options.mediaVolume,true);
     }
-    if (refresh) redraw();
-    else if (tab.media.watching) invalidate(mediaPanel);
+    if (refresh) {
+        if (playerMotion.view==tab.view) playerMotion.dirty = true;
+        redraw();
+    } else if (tab.media.watching) invalidate(mediaPanel);
 }
 
 void Window::expireMedia() {
@@ -189,6 +194,7 @@ void Window::expireMedia() {
     for (auto& t : tabs) {
         auto& m = t->media;
         if (m.queueUntil && now>=m.queueUntil) {
+            if (t->view==playerMotion.view) playerMotion.dirty = true;
             if (m.interrupted) {
                 m = {};
                 scheduleEco(*t);
@@ -201,6 +207,7 @@ void Window::expireMedia() {
             changed = true;
         }
         if (m.artworkUntil && now>=m.artworkUntil) {
+            if (t->view==playerMotion.view) playerMotion.dirty = true;
             m.artworkUntil = 0;
             changed = true;
         }
@@ -209,6 +216,41 @@ void Window::expireMedia() {
     mediaWaiting = waiting;
     if (!waiting) KillTimer(window,mediaWaitTimer);
     if (changed) redraw();
+}
+
+float Window::progressSince(ULONGLONG start, UINT duration) const {
+    if (!animations || !start) return 1;
+    auto now = GetTickCount64();
+    float t = now<=start ? 0.f : std::min(1.f,float(now-start)/duration);
+    return t*t*(3-2*t);
+}
+
+void Window::requestFrame(UINT delay) {
+    if (!animations || minimized || (frameDelay && frameDelay<=delay)) return;
+    if (SetTimer(window,effectsTimer,delay,nullptr)) frameDelay = delay;
+}
+
+void Window::advanceEffects() {
+    KillTimer(window,effectsTimer);
+    frameDelay = 0;
+    if (!ready || minimized) return;
+    auto& motion = playerMotion;
+    if (motion.start) {
+        motion.progress = progressSince(motion.start,205);
+        motion.opacity = std::lerp(motion.from,motion.view ? 1.f : 0.f,motion.progress);
+        bool sizeChanged = !motion.view || motion.oldHeight!=motion.targetHeight;
+        if (motion.progress==1) {
+            motion.start = 0;
+            motion.previous.reset();
+        } else requestFrame(15);
+        if (sizeChanged) {
+            fitSidebar();
+            invalidate({0,pinsY-2,sidebar,height-pinsY+2});
+        } else invalidate(mediaPanel);
+    } else if (player>=0 && player<int(tabs.size())) {
+        const auto& m = tabs[player]->media;
+        if (m.queueUntil || m.artworkUntil) invalidate(mediaPanel);
+    }
 }
 
 void Window::layoutPlayer() {
@@ -223,10 +265,32 @@ void Window::layoutPlayer() {
         }
     }
     tabBottom = height-38;
-    mediaPanel = {};
+    auto& motion = playerMotion;
+    auto view = player<0 ? 0 : tabs[player]->view;
+    bool animate = animations && !minimized && !full && !inSettings() && !slideDuration &&
+                   pressed.action!=mediaGrip && pressed.action!=sidebarGrip;
+    bool transition = animate && (view!=motion.view || motion.dirty);
+    if (!animate) {
+        motion = {};
+        motion.opacity = view ? 1 : 0;
+    } else if (transition) {
+        if (motion.frame) motion.previous = std::move(motion.frame);
+        bool pending = view && (tabs[player]->media.queueUntil || tabs[player]->media.artworkUntil);
+        motion.start = GetTickCount64()+(pending ? 105 : 0);
+        motion.progress = 0;
+        motion.from = motion.opacity;
+        motion.oldHeight = mediaPanel.Height;
+        motion.dirty = false;
+    }
+    if (motion.start) requestFrame(15);
+    motion.view = view;
     auto& p = playerLayout;
     p = {};
-    if (player<0) return;
+    if (player<0) {
+        if (motion.previous && motion.start) tabBottom = mediaPanel.Y-5;
+        else mediaPanel = {};
+        return;
+    }
     auto& t = *tabs[player];
     auto& media = t.media;
     float base = media.volume<0 ? 104.f : 130.f;
@@ -246,6 +310,9 @@ void Window::layoutPlayer() {
         int rows = int((std::min(automatic,maximum)-base-queueHeader)/playerRow);
         if (rows>0) h += queueHeader+rows*playerRow;
     } else h = std::max(56.f,h);
+    if (transition) motion.targetHeight = h;
+    if (motion.start && h==motion.targetHeight && motion.oldHeight>=56 && !compact)
+        h = std::round(std::lerp(motion.oldHeight,h,motion.progress));
     mediaPanel = {8,height-44-h,sidebar-16,h};
     tabBottom = mediaPanel.Y-5;
     auto button = [&](Action action,float x,float y,float w,float height,std::wstring hint,int row=-1) {
@@ -283,9 +350,10 @@ void Window::layoutPlayer() {
     }
 
     p.listY = base+queueHeader;
+    if (!count) return;
     p.header = reveal(base+15,p.listY);
     if (h<=p.listY) return;
-    p.rows = (h-p.listY)/playerRow;
+    p.rows = std::min(float(count),(h-p.listY)/playerRow);
     if (media.queueUntil) return;
     p.maxTop = std::max(0,count-std::max(1,int(p.rows)));
     media.queueTop = std::clamp(media.queueTop,0,p.maxTop);
@@ -2055,6 +2123,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         if (w==pageTimer) {
             advancePageFade();
+            return 0;
+        }
+        if (w==effectsTimer) {
+            advanceEffects();
             return 0;
         }
         if (w==mediaWaitTimer) {

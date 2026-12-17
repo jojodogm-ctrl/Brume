@@ -158,6 +158,17 @@ private:
     std::wstring updateDetail() const;
     Gdiplus::RectF mediaPanel;
     bool mediaWaiting = false;
+    struct {
+        Icon frame, previous;
+        ULONGLONG view = 0, start = 0;
+        float progress = 1, opacity = 0, from = 0;
+        float oldHeight = 0, targetHeight = 0;
+        bool dirty = false;
+    } playerMotion;
+    UINT frameDelay = 0;
+    void requestFrame(UINT delay);
+    void advanceEffects();
+    float progressSince(ULONGLONG start, UINT duration) const;
     int player = -1;
     static constexpr float playerRow = 35, queueHeader = 25;
     struct PlayerLayout {
@@ -171,6 +182,7 @@ private:
     float tabBottom = 0;
     void layoutPlayer();
     void drawPlayer(Gdiplus::Graphics& g);
+    void paintPlayer(Gdiplus::Graphics& g);
     void mediaChanged(Tab& tab, bool refresh) override;
     void expireMedia();
     void mediaAction(Target target);

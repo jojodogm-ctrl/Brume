@@ -39,6 +39,24 @@ void box(Graphics& g, RectF b, float radius, Color fill, Color outline = Color(0
     }
 }
 
+void layer(Graphics& g, Bitmap& bitmap, int left, int top, float opacity) {
+    if (opacity<=0) return;
+    auto state = g.Save();
+    g.ResetTransform();
+    g.SetInterpolationMode(InterpolationModeNearestNeighbor);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    int w = bitmap.GetWidth(), h = bitmap.GetHeight();
+    if (opacity>=1) g.DrawImage(&bitmap,left,top,w,h);
+    else {
+        ColorMatrix color{};
+        for (int i=0;i<5;++i) color.m[i][i] = i==3 ? opacity : 1;
+        ImageAttributes attrs;
+        attrs.SetColorMatrix(&color);
+        g.DrawImage(&bitmap,Rect(left,top,w,h),0,0,w,h,UnitPixel,&attrs);
+    }
+    g.Restore(state);
+}
+
 struct Skeleton {
     float phase = 0, opacity = 1;
     Skeleton(bool animate, float alpha = 1) : opacity(alpha) {
@@ -642,6 +660,34 @@ void Window::drawDropTargets(Graphics& g) {
 }
 
 void Window::drawPlayer(Graphics& g) {
+    auto& motion = playerMotion;
+    auto r = mediaPanel;
+    auto at = devicePoint(g,r.X,r.Y+6*(1-motion.opacity));
+    if (player<0) {
+        if (motion.previous) layer(g,*motion.previous,int(at.X),int(at.Y),motion.opacity);
+        return;
+    }
+    if (!animations || slideDuration || pressed.action==mediaGrip || pressed.action==sidebarGrip)
+        return paintPlayer(g);
+    int w = std::lround(r.Width*scale), h = std::lround(r.Height*scale);
+    auto& frame = motion.frame;
+    if (!frame || int(frame->GetWidth())!=w || int(frame->GetHeight())!=h)
+        frame = std::make_shared<Bitmap>(w,h,PixelFormat32bppPARGB);
+    if (frame->GetLastStatus()!=Ok) return paintPlayer(g);
+    {
+        Graphics card(frame.get());
+        card.Clear(Color(0u));
+        card.SetSmoothingMode(SmoothingModeAntiAlias);
+        card.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        card.ScaleTransform(scale,scale);
+        card.TranslateTransform(-r.X,-r.Y);
+        if (!motion.previous || motion.progress>0) paintPlayer(card);
+        if (motion.previous) layer(card,*motion.previous,0,0,1-motion.progress);
+    }
+    layer(g,*frame,int(at.X),int(at.Y),motion.opacity);
+}
+
+void Window::paintPlayer(Graphics& g) {
     if (player<0 || player>=int(tabs.size())) return;
     auto& t = *tabs[player];
     auto& m = t.media;
@@ -663,6 +709,7 @@ void Window::drawPlayer(Graphics& g) {
     else for (float dx : {-3.f,3.f}) box(g,{x+dx-1.6f,y-5.5f,3.2f,11},1,light);
     if (narrow) return;
 
+    if (m.artworkUntil || (m.queueUntil && p.rows>0)) requestFrame(45);
     bool grip = over(mediaGrip) || pressed.action==mediaGrip;
     box(g,{center-15,r.Y+5,30,3},1.5f,grip ? light : Color(0x50ffffff));
     bool music = m.music || (m.preview && m.preview->GetWidth()==m.preview->GetHeight());
@@ -949,7 +996,7 @@ void Window::draw(Graphics& g) {
     };
     bar(pinsY,pinStep(),pinTop,pinRows,prefs.compact ? int(prefs.pins.size()) : int(prefs.pins.size()+2)/3);
     bar(tabsY,tabHeight,tabTop,tabRows,int(tabOrder.size()));
-    if (player>=0 && visible.IntersectsWith(mediaPanel)) drawPlayer(g);
+    if ((player>=0 || playerMotion.previous) && visible.IntersectsWith(mediaPanel)) drawPlayer(g);
     if (landed.action!=none) {
         if (auto* at = control(landed)) {
             float t = std::min(1.f,(GetTickCount64()-landedAt)/360.f);
