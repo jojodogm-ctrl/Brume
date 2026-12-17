@@ -1,5 +1,6 @@
 #include "metrics.h"
 #include "window.h"
+#include "defaults.h"
 #include "catalog.h"
 #include "callback.h"
 #include <dwmapi.h>
@@ -434,6 +435,29 @@ public:
             [result](HRESULT,LPCWSTR json){ *result=json ? json : L"null"; }));
         check(SUCCEEDED(hr) && pump(3000,[&]{return !result->empty();}),"Read page");
         return *result;
+    }
+
+    void checkLaunch(TestSite& site) {
+        openLaunch(site.url(41));
+        wait(41);
+        auto send = [&](std::wstring value) {
+            COPYDATASTRUCT data{openLinkMessage,DWORD(value.size()*sizeof(wchar_t)),value.data()};
+            return SendMessage(window,WM_COPYDATA,0,LPARAM(&data));
+        };
+        check(!send(L"javascript:alert(1)") && !send(L"file:///C:/test.html") &&
+              !send(LR"(\\server\test.html)") && !send(LR"(C:\test.exe)") &&
+              !send(site.url(42)+L'\0'+L"extra"),"Reject unsupported Windows launch arguments");
+        check(send(site.url(42)),"Forward an external web link");
+        wait(42);
+        check(tabs.size()==2 && tabs.front()->page.url==site.url(41),"Preserve the previous tab");
+        auto file = testDirectory()/L"local page.htm";
+        std::ofstream(file)<<"<!doctype html><title>Local page</title>Hello";
+        check(send(file.wstring()),"Open a local HTML document");
+        check(pump(8000,[&] { return current().page.title==L"Local page" && !current().loading; }),
+              "Render the associated document");
+        save();
+        check(loadSession(profileDirectory()/"session.dat").tabs.size()==2,"Keep local documents out of the web session");
+        std::puts("Windows link forwarding and HTML file launch passed");
     }
 
     void checkSidebar(TestSite& site) {
@@ -1398,6 +1422,7 @@ public:
         pump(270);
         check(panel==settings && has({section,pref::extensions}) && !has({location}) && !has({pin,0}) &&
               !(GetWindowLongPtr(content,GWL_STYLE)&WS_VISIBLE),"Full settings view replaces page and sidebar");
+        check(has({preference,pref::defaultBrowser}),"Default browser control in general settings");
         screenshot(1280,820,1,L".deps/settings.png");
         screenshot(764,478,1,L".deps/settings-small.png");
         menuPick = Action(3);
@@ -2311,6 +2336,13 @@ int run() {
         Harness app(media);
         check(app.create(),"Create media window");
         app.checkMedia(site);
+    }
+    {
+        auto launch = folder / "launch";
+        check(std::filesystem::create_directory(launch),"Launch profile");
+        Harness app(launch);
+        check(app.create(),"Create launch window");
+        app.checkLaunch(site);
     }
     {
         auto signin = folder / "signin";

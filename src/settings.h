@@ -40,7 +40,7 @@ enum Key {
     autofill, autosave, clearAutofill, clearPasswords, vaults,
     eco, limit, showRam, discard, folder, systemFolder, askPath, showDownloads, clearDownloads,
     language, translation, spelling, motion, statusBar, tools, dialogs, accelerator, reset, sitePermissions,
-    autoUpdate, checkUpdate, count
+    autoUpdate, checkUpdate, defaultBrowser, count
 };
 
 struct Item {
@@ -57,6 +57,7 @@ struct Item {
 inline constexpr auto engines = L"DuckDuckGo|Google|Bing|Qwant|Ecosia|Startpage|Brave Search|Yahoo";
 inline constexpr auto permission = L"Selon le site|Bloquer";
 inline constexpr Item items[] = {
+    {defaultBrowser,general,L"Navigateur par défaut",L"Choisis Brume pour ouvrir les liens et les fichiers HTML dans Windows.",nullptr},
     {startup,general,L"Au démarrage",L"Choisis les pages à retrouver en ouvrant Brume.",L"Reprendre la session|Nouvel onglet|Page d’accueil"},
     {home,general,L"Page d’accueil",L"Utiliser la page actuelle ou revenir à l’accueil de Brume.",nullptr},
     {openHome,general,L"Ouvrir l’accueil",L"Accède à ta page d’accueil avec Alt + Début.",nullptr},

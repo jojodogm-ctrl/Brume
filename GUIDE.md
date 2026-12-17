@@ -6,6 +6,8 @@ Close running copies of Brume and run the Windows installer. Open Brume from the
 
 The interface is in French. Open **Paramètres** from the three-dot menu to change the search engine, appearance, startup behavior, downloads and site permissions. DuckDuckGo is the initial search provider.
 
+To use Brume as your default browser, open **Paramètres → Général → Navigateur par défaut** and choose Brume in Windows. The button also registers a portable copy. Windows can send HTTP and HTTPS links and local HTML files to a running instance. Local documents are excluded from session restore.
+
 ## Tabs and bookmarks
 
 Press Ctrl+L to enter a web address or search. Ctrl+T opens a tab, Ctrl+W closes it, and Ctrl+Shift+T reopens a closed tab. Ctrl+D pins or unpins the current site. A dot under a pinned site means its tab is open. Click a pin again to return to the same tab.

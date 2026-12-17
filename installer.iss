@@ -16,6 +16,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 AppMutex=Local\Brume.Browser
+ChangesAssociations=yes
 Uninstallable=not PortableUpdate
 CreateUninstallRegKey=not PortableUpdate
 SetupMutex=Local\Brume.Setup
@@ -54,7 +55,11 @@ Name: "{userprograms}\Brume"; Filename: "{app}\Brume.exe"; WorkingDir: "{app}"; 
 Name: "{userdesktop}\Brume"; Filename: "{app}\Brume.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: CanCreateShortcut
 
 [Run]
+Filename: "{app}\Brume.exe"; Parameters: "--register-browser"; Flags: runhidden waituntilterminated
 Filename: "{app}\Brume.exe"; Description: "Ouvrir Brume"; Flags: postinstall nowait skipifsilent
+
+[UninstallRun]
+Filename: "{app}\Brume.exe"; Parameters: "--unregister-browser"; Flags: runhidden waituntilterminated; RunOnceId: "BrumeBrowser"
 
 [Code]
 function PortableUpdate: Boolean;

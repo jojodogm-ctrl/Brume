@@ -1,4 +1,5 @@
 #include "window.h"
+#include "defaults.h"
 #include "brume-version.h"
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -280,7 +281,7 @@ void Window::recalculate() {
         float start = std::clamp(std::round((width-span)/2),left,std::max(left,right-span));
         urlBox = {start,4,span,30};
         addControl(location,urlBox,L"Adresse   Ctrl+L");
-        if (!current().page.url.empty())
+        if (isWebUrl(current().page.url))
             addControl(bookmark,{urlBox.GetRight()-30,5,28,28},
                        pinIndex(current().page.url)<0 ? L"Épingler à gauche   Ctrl+D" : L"Retirer des raccourcis   Ctrl+D");
 
@@ -744,7 +745,7 @@ void Window::putPin(Page page, const Icon& icon, int position) {
 }
 
 void Window::togglePin(const Page& page, const Icon& icon) {
-    if (page.url.empty()) return notify(L"Ouvre un site pour l’épingler");
+    if (!isWebUrl(page.url)) return notify(L"Ouvre un site pour l’épingler");
     int i = pinIndex(page.url);
     if (i<0) return putPin(page,icon,int(prefs.pins.size()));
     int linked = pinnedTab(page.url);
@@ -1363,6 +1364,15 @@ LRESULT CALLBACK Window::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     switch (msg) {
+    case WM_COPYDATA: {
+        auto* data = reinterpret_cast<const COPYDATASTRUCT*>(l);
+        if (!ready || !data || data->dwData!=openLinkMessage || !data->lpData || !data->cbData ||
+            data->cbData%sizeof(wchar_t) || data->cbData>16384*sizeof(wchar_t)) return FALSE;
+        auto url = launchTarget({static_cast<const wchar_t*>(data->lpData),data->cbData/sizeof(wchar_t)});
+        if (url.empty()) return FALSE;
+        queue([this,url] { if (ready) openLaunch(url); });
+        return TRUE;
+    }
     case WM_NCCALCSIZE:
         if (w && !IsIconic(window)) {
             auto& target = reinterpret_cast<NCCALCSIZE_PARAMS*>(l)->rgrc[0];

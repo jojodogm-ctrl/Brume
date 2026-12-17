@@ -83,6 +83,7 @@ public:
     Tab& current() { return *tabs[prefs.active]; }
     void select(int index);
     void open(Page page = {}, bool background = false, std::wstring pinUrl = {});
+    void openLaunch(const std::wstring& url);
     void close(int index);
     void reopen();
     void move(int from, int to);

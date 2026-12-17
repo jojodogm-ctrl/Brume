@@ -1,15 +1,18 @@
 #include "window.h"
+#include "defaults.h"
 #include <shlobj.h>
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command, int show) {
+    std::wstring argument(command);
+    if (argument==L"--register-browser") return brume::registerBrowser() ? 0 : 1;
+    if (argument==L"--unregister-browser") return brume::registerBrowser(true) ? 0 : 1;
+    if (argument.size()>1 && argument.front()==L'"' && argument.back()==L'"')
+        argument = argument.substr(1,argument.size()-2);
+    auto url = brume::launchTarget(argument);
     HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\Brume.Browser");
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (HWND previous = FindWindow(brume::windowClass, nullptr)) {
-            if (IsIconic(previous)) ShowWindow(previous, SW_RESTORE);
-            SetForegroundWindow(previous);
-        }
         CloseHandle(mutex);
-        return 0;
+        return brume::forwardLaunch(url.empty() ? L"" : argument) ? 0 : 1;
     }
     if (FAILED(OleInitialize(nullptr))) return 1;
     Gdiplus::GdiplusStartupInput input;
@@ -25,12 +28,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command, int show) {
     brume::updates::Package update;
     {
         brume::Window browser(directory);
-        std::wstring url(command);
-        if (url.size() > 1 && url.front() == L'"' && url.back() == L'"') url = url.substr(1,url.size()-2);
-        if (ec || !browser.create(brume::isWebUrl(url) ? url : L"")) {
+        if (ec || !browser.create(url)) {
             MessageBoxW(nullptr, L"Impossible de créer la fenêtre ou le profil local.", L"Brume", MB_ICONERROR);
             status = 1;
         } else {
+            SetPropW(browser.handle(),L"Brume.Ready",HANDLE(1));
             ShowWindow(browser.handle(), show);
             UpdateWindow(browser.handle());
             browser.startUpdates();

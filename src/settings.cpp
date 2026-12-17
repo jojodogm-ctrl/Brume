@@ -1,4 +1,5 @@
 #include "window.h"
+#include "defaults.h"
 #include "catalog.h"
 #include "callback.h"
 #include <algorithm>
@@ -316,6 +317,9 @@ void Window::settingsAction(Target target) {
         return setPreference(key,pick-1);
     }
     switch (key) {
+    case pref::defaultBrowser:
+        if (!openBrowserSettings(window)) notify(L"Impossible d’ouvrir les applications par défaut de Windows");
+        return;
     case pref::checkUpdate: return checkUpdates(true);
     case pref::openHome: return openHomePage();
     case pref::sitePermissions: return sitePermissions();

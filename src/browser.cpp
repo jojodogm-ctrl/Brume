@@ -74,8 +74,7 @@ void Browser::begin(HWND hwnd, const std::wstring& url) {
     if (tabs.empty()) tabs.push_back(std::make_unique<Tab>());
     if (prefs.active < 0 || prefs.active >= int(tabs.size())) prefs.active = 0;
     ready = true;
-    if (!url.empty() && !current().page.url.empty()) open({url, {}});
-    else if (!url.empty()) visit(url);
+    if (!url.empty()) openLaunch(url);
     else select(prefs.active);
 }
 
@@ -102,7 +101,7 @@ void Browser::save() {
     while (auto* parent = find(active->opener)) active = parent;
     state.active = 0;
     for (auto& tab : tabs) {
-        if (tab->opener) continue;
+        if (tab->opener || tab->page.url.starts_with(L"file:")) continue;
         if (tab.get()==active) state.active = int(state.tabs.size());
         state.tabs.push_back(tab->page);
         state.tabPins.push_back(tab->pinUrl.empty() ? -1 : pinIndex(tab->pinUrl));
@@ -158,6 +157,17 @@ void Browser::select(int index) {
     if (!t.pageReady) redraw(true);
 }
 
+void Browser::openLaunch(const std::wstring& url) {
+    if (current().page.url.empty() && !current().live()) {
+        current().page = {url,hostName(url)};
+        return select(prefs.active);
+    }
+    if (int(tabs.size())>=maxPages) return notify(L"Limite d’onglets atteinte");
+    auto& tab = tabs.emplace_back(std::make_unique<Tab>());
+    tab->page = {url,hostName(url)};
+    select(int(tabs.size())-1);
+}
+
 void Browser::open(Page page, bool background, std::wstring pinUrl) {
     if (!page.url.empty() && !isWebUrl(page.url)) return;
     if (int(tabs.size()) >= maxPages) return notify(L"Limite d’onglets atteinte");
@@ -173,7 +183,7 @@ void Browser::close(int index) {
     if (index < 0 || index >= int(tabs.size())) return;
     Tab& t = *tabs[index];
     auto opener = t.opener;
-    if (!t.page.url.empty() && !opener) {
+    if (isWebUrl(t.page.url) && !opener) {
         closed.emplace_front(t.page,t.pinUrl);
         if (closed.size() > 20) closed.pop_back();
     }
@@ -730,7 +740,8 @@ void Browser::attach(Tab& tab) {
             LPWSTR raw = nullptr;
             args->get_Uri(&raw);
             auto url = take(raw);
-            if (!t || (!isWebUrl(url) && !(t->popup && url==L"about:blank"))) {
+            bool local = t && url.starts_with(L"file:///") && url==t->page.url;
+            if (!t || (!local && !isWebUrl(url) && !(t->popup && url==L"about:blank"))) {
                 args->put_Cancel(TRUE);
                 if (t) notify(L"Adresse non prise en charge");
                 return;
@@ -809,7 +820,7 @@ void Browser::attach(Tab& tab) {
                                 if (tab && tab->navigation==completed && SUCCEEDED(hr) && value && !wcscmp(value,L"false"))
                                     unlinkPopup(*tab);
                             }));
-                    } else if (options[pref::record]) library.remember(t->page,false);
+                    } else if (options[pref::record] && isWebUrl(t->page.url)) library.remember(t->page,false);
                     scheduleEco(*t);
                 }
                 if (t->restoreScroll && t->scrollY) {
