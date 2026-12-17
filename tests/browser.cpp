@@ -861,6 +861,9 @@ public:
               std::to_wstring(level),"Apply the final drag value to the media");
         click({mediaMute,id});
         check(pump(3000,[&]{return original.media.volume==0 && !original.media.pendingUntil;}),"Mute the player");
+        POINT wheel{LOWORD(point),HIWORD(point)};
+        ClientToScreen(window,&wheel);
+        SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),MAKELPARAM(wheel.x,wheel.y));
         click({mediaMute,id});
         check(pump(3000,[&]{return original.media.volume==level && !original.media.pendingUntil;}),"Restore volume");
         click({mediaToggle,id});
@@ -923,7 +926,12 @@ public:
         screenshot(1280,820,1,L".deps/music.png");
         open({site.url(90),{}});
         wait(90);
-        click({mediaQueue,id,1});
+        auto stale = L"brume:media:queue:"+std::to_wstring(music.media.queueVersion)+L":0";
+        scriptResult(music.web.Get(),L"document.querySelector('ytmusic-player-queue-item[selected]').nextElementSibling.remove()");
+        music.web->PostWebMessageAsString(stale.c_str());
+        check(pump(4000,[&]{return !music.media.queue.empty() && music.media.queue.front().title==L"Waterline";}) &&
+              music.media.title==L"Afterglow","Ignore clicks on a removed queue item");
+        click({mediaQueue,id,0});
         check(pump(4000,[&]{return music.media.title==L"Waterline" && music.media.queue.size()==5;}) &&
               current().page.url==site.url(90),"Play a queued track without switching tabs");
         for (int i=0;i<24;++i) open({site.url(91+i),{}},true);
