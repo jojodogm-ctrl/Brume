@@ -1680,6 +1680,12 @@ void Window::pollUpdates() {
     else redraw();
 }
 
+bool Window::popupTrigger(Target target) const {
+    if (toolbarMenu.hwnd && target==(toolbarMenu.extensions ? Target{addons,-2} : Target{downloads})) return true;
+    return flyout && target.action==extensionButton && target.index>=0 && target.index<int(shortcuts.size()) &&
+           flyout->id==shortcuts[target.index].id;
+}
+
 void Window::command(Target t) {
     hideTooltip();
     if (t==Target{addons,-2} && !shortcuts.empty()) return showToolbarMenu(true);
@@ -1865,6 +1871,10 @@ bool Window::dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool 
         if (key == VK_F6) t = {location};
         if (key == VK_F11) t = {fullscreen};
         if (key == VK_ESCAPE) {
+            if (toolbarMenu.hwnd) {
+                PostMessage(toolbarMenu.hwnd,WM_CLOSE,0,0);
+                return true;
+            }
             if (flyout) {
                 PostMessage(flyout->hwnd,WM_CLOSE,0,0);
                 return true;
@@ -1985,6 +1995,15 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (hit(pt).action == none && (inSettings() ? y<40 : (y<page.Y || x<sidebar))) return HTCAPTION;
         return HTCLIENT;
     }
+    case WM_MOUSEACTIVATE:
+        if (LOWORD(l)==HTCLIENT && (HIWORD(l)==WM_LBUTTONDOWN || HIWORD(l)==WM_LBUTTONDBLCLK) &&
+            (toolbarMenu.hwnd || flyout)) {
+            auto pos = GetMessagePos();
+            POINT cursor{GET_X_LPARAM(pos),GET_Y_LPARAM(pos)};
+            ScreenToClient(window,&cursor);
+            if (popupTrigger(hit(cursor))) return MA_NOACTIVATE;
+        }
+        break;
     case WM_SETCURSOR:
         if (LOWORD(l)==HTCLIENT && (hot.action==mediaGrip || pressed.action==mediaGrip)) {
             SetCursor(LoadCursor(nullptr,IDC_SIZENS));
@@ -2179,6 +2198,15 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         if (dragging) cancelDrag();
         pressed = hit(pt);
+        if (popupTrigger(pressed)) {
+            auto action = pressed.action;
+            pressed = {};
+            if (action==extensionButton) closeExtension();
+            else closeToolbarMenu();
+            return 0;
+        }
+        closeToolbarMenu();
+        if (flyout && !flyout->settings) closeExtension();
         gripFrame = {};
         if (pressed.action==mediaGrip) {
             if (msg==WM_LBUTTONDBLCLK) {
@@ -2210,7 +2238,6 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             seekAt(pt.x,false);
         }
         dragSource = pressed.action==tab ? tabs[pressed.index].get() : nullptr;
-        if (flyout && !flyout->settings && pressed.action!=extensionButton) closeExtension();
         if (editing==homeField && pressed.action==preference && pressed.index==pref::home) {
             pressed = {};
             SetFocus(edit);

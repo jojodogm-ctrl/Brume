@@ -234,6 +234,7 @@ private:
     int seekValue = -1, seekTimeline = -1;
     void seekAt(int x, bool commit);
     void showToolbarMenu(bool extensions = false);
+    bool popupTrigger(Target target) const;
     void closeToolbarMenu();
     void positionToolbarMenu();
     void downloadsChanged(bool started) override;

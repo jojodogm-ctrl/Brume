@@ -240,14 +240,7 @@ LRESULT CALLBACK Window::extensionProc(HWND hwnd, UINT message, WPARAM w, LPARAM
         }
         break;
     case WM_ACTIVATE:
-        if (LOWORD(w)==WA_INACTIVE && !view->settings && view->shown) {
-            POINT pt{};
-            GetCursorPos(&pt);
-            ScreenToClient(owner->window,&pt);
-            if (HWND(l)!=owner->window || owner->hit(pt).action!=Action::extensionButton ||
-                !(GetKeyState(VK_LBUTTON)&0x8000))
-                PostMessage(hwnd,WM_CLOSE,0,0);
-        }
+        if (LOWORD(w)==WA_INACTIVE && !view->settings && view->shown) PostMessage(hwnd,WM_CLOSE,0,0);
         break;
     case WM_TIMER:
         if (w==revealTimer) owner->revealExtension();

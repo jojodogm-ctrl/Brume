@@ -482,7 +482,7 @@ void Window::hubAction(Target target) {
         return showHub(addons);
     }
     if (a==addons) hub.selectedId.clear();
-    if (a == favorites || a == history || a == importer || a == addons) return showHub(a);
+    if (a == favorites || a == history || a == importer || a == addons) return showHub(panel==a ? none : a);
     if (a == leaveHub) return showHub(none);
     if (a == pageUp || a == pageDown) {
         hub.offset = std::max(0,hub.offset+(a==pageDown ? hub.rows : -hub.rows));

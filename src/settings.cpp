@@ -266,7 +266,11 @@ void Window::sitePermissions() {
 
 void Window::settingsAction(Target target) {
     auto [a,i,_] = target;
-    if (a==section) return showSection(pref::Section(i));
+    if (a==section) {
+        if (i==pane.category && (i==pref::extensions || i==pref::downloads) && hub.query.empty())
+            return showHub(none);
+        return showSection(pref::Section(i));
+    }
     if (a==filter) return focusField(filter);
     if (a==clearFilter) {
         hideField();

@@ -289,17 +289,14 @@ LRESULT CALLBACK Window::toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_ACTIVATE:
-        if (LOWORD(w)==WA_INACTIVE) {
-            POINT cursor{};
-            GetCursorPos(&cursor);
-            ScreenToClient(owner->window,&cursor);
-            auto action = menu.extensions ? Action::addons : Action::downloads;
-            if (HWND(l)!=owner->window || owner->hit(cursor).action!=action || GetKeyState(VK_LBUTTON)>=0)
-                PostMessage(hwnd,WM_CLOSE,0,0);
-        }
+        if (LOWORD(w)==WA_INACTIVE) PostMessage(hwnd,WM_CLOSE,0,0);
         break;
     case WM_KEYDOWN:
-        if (w==VK_ESCAPE || (w=='J' && GetKeyState(VK_CONTROL)<0)) return DestroyWindow(hwnd);
+        if (w==VK_ESCAPE) return DestroyWindow(hwnd);
+        if (w=='J' && GetKeyState(VK_CONTROL)<0) {
+            if (!(l & (1<<30))) owner->showToolbarMenu();
+            return 0;
+        }
         if (count && (w==VK_UP || w==VK_DOWN || w==VK_TAB)) {
             bool up = w==VK_UP || (w==VK_TAB && GetKeyState(VK_SHIFT)<0);
             int next = menu.hover<0 ? (up ? count-1 : 0) : (menu.hover+(up ? -1 : 1)+count)%count;

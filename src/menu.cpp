@@ -377,6 +377,14 @@ UINT Window::showMenu(HMENU list, POINT pt, Target target, const Icon& icon) {
     UINT pick = trackMenu(list,pt);
     shownMenu = previous;
     DestroyMenu(list);
+    if (!pick && (target.action==Action::menu || target.action==Action::glass || target.action==Action::memory)) {
+        // TrackPopupMenu can leave the dismissing click in the owner's queue.
+        MSG next{};
+        if (PeekMessage(&next,window,WM_MOUSEFIRST,WM_MOUSELAST,PM_NOREMOVE) && next.hwnd==window &&
+            (next.message==WM_LBUTTONDOWN || next.message==WM_LBUTTONDBLCLK) &&
+            hit({GET_X_LPARAM(next.lParam),GET_Y_LPARAM(next.lParam)})==target)
+            PeekMessage(&next,window,next.message,next.message,PM_REMOVE);
+    }
     return pick;
 }
 

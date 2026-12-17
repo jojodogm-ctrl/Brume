@@ -159,6 +159,16 @@ public:
         SendMessage(window,WM_LBUTTONUP,0,pt);
     }
 
+    void clickFromPopup(HWND popup,Target target,UINT down=WM_LBUTTONDOWN) {
+        check(popup && IsWindow(popup),"Start the click with an open popup");
+        auto pt = center(target);
+        SendMessage(popup,WM_ACTIVATE,WA_INACTIVE,LPARAM(window));
+        SendMessage(window,down,MK_LBUTTON,pt);
+        pump(35);
+        SendMessage(window,WM_LBUTTONUP,0,pt);
+        pump(20);
+    }
+
     void menuClick(int x,int y) {
         auto hwnd = toolbarMenu.hwnd;
         auto point = MAKELPARAM(std::lround(x*scale),std::lround(y*scale));
@@ -2545,6 +2555,13 @@ public:
         SetWindowText(edit,L"traduction");
         check(has({installDeepL}) && !has({installDark}),"Catalog category search");
         check(dispatchShortcut(VK_ESCAPE,false,false,false,false),"Clear extension query");
+        click({section,pref::extensions});
+        check(panel==none && current().view==view,"Close the active store and preserve its tab");
+        command({settings});
+        click({section,pref::downloads});
+        click({section,pref::downloads});
+        check(panel==none,"Close the active downloads section");
+        openExtensionStore();
         click({leaveHub});
         check(panel==none && current().view==view && has({location}),"Return to original tab unchanged");
         open({site.url(13),{}});
@@ -2822,6 +2839,21 @@ public:
     void checkExtensionList() {
         using enum Action;
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,900,620,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        for (auto action : {favorites,history,importer}) {
+            click({action,-2});
+            check(panel==action,"Open a library panel from its button");
+            click({action,-2});
+            check(panel==none,"Close the library panel with the same button");
+        }
+        MSG pending{};
+        for (auto action : {menu,glass,memory}) {
+            PostMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,center({action}));
+            click({action});
+            check(!PeekMessage(&pending,window,WM_LBUTTONDOWN,WM_LBUTTONDOWN,PM_REMOVE),"Consume the menu dismissal");
+        }
+        PostMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,center({downloads}));
+        click({menu});
+        check(PeekMessage(&pending,window,WM_LBUTTONDOWN,WM_LBUTTONDOWN,PM_REMOVE),"Preserve a different button click");
         for (int i=0;i<18;++i) shortcuts.push_back({std::wstring(32,wchar_t('a'+i)),L"Example "+std::to_wstring(i)});
         library.saveShortcuts(shortcuts);
         recalculate();
@@ -2829,6 +2861,23 @@ public:
         click({addons,-2});
         auto& popup = toolbarMenu;
         check(popup.hwnd && popup.extensions && popup.rows>0 && popup.rows<18,"List overflow extensions in a scrollable menu");
+        clickFromPopup(popup.hwnd,{addons,-2});
+        check(!popup.hwnd && panel==none,"A second puzzle click closes the menu after deactivation");
+        click({addons,-2});
+        clickFromPopup(popup.hwnd,{downloads});
+        check(popup.hwnd && !popup.extensions,"Switch directly from extensions to downloads");
+        clickFromPopup(popup.hwnd,{downloads},WM_LBUTTONDBLCLK);
+        check(!popup.hwnd,"A rapid repeat closes downloads without reopening");
+        click({downloads});
+        clickFromPopup(popup.hwnd,{addons,-2});
+        check(popup.hwnd && popup.extensions,"Switch directly from downloads to extensions");
+        SendMessage(popup.hwnd,WM_ACTIVATE,WA_INACTIVE,0);
+        check(pump(500,[&]{return !popup.hwnd;}),"Dismiss the toolbar popup on outside activation");
+        click({downloads});
+        check(dispatchShortcut(VK_ESCAPE,false,false,false,false) && pump(500,[&]{return !popup.hwnd;}),
+              "Escape dismisses downloads when the owner has focus");
+        click({addons,-2});
+        check(popup.hwnd && popup.extensions,"Reopen the list on the next click");
         menuClick(popup.width-30,popup.header+popup.row/2);
         check(popup.hwnd && !has({extensionButton,0}) && has({extensionButton,1}) &&
               library.hiddenExtensions().contains(shortcuts[0].id),"Hide a shortcut by ID without disabling it");
@@ -2907,7 +2956,7 @@ public:
             check(!current().live(),"Return to empty workspace");
             click({extensionButton,0});
             check(pump(12000,[&] { return flyout && flyout->loaded; }),"Open panel after closing last tab");
-            click({extensionButton,0});
+            clickFromPopup(flyout->hwnd,{extensionButton,0});
             check(!flyout,"Second click closes panel");
             openExtensionStore();
             check(pump(10000,[&] { return current().web && has({toggleExtension,0}); }),"Reopen manager");
