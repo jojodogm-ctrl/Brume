@@ -34,7 +34,7 @@ enum class Action {
     manageExtension, extensionSettings, accounts, googleLogin, youtube, vault, importGuide,
     installDark, installVolume, installSponsor, installSpeed, installPrivacy, explore, installed, launchExtension,
     installCapture, installDeepL, installPip, installLanguage, installShazam, installDislike,
-    installKeepa, installSingle, installConsent, settings, section, preference, chooseEngine, clearFilter, homePage, homeField
+    installKeepa, installSingle, installConsent, installCookies, settings, section, preference, chooseEngine, clearFilter, homePage, homeField
 };
 
 struct Target {

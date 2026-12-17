@@ -58,6 +58,8 @@ The puzzle button lists all active extensions, including icons that no longer fi
 
 Open **Paramètres → Extensions** to review and install individual extensions. Some browser APIs and sign-in flows depend on WebView2. For SecurePass, select **Connectez-vous avec Bitdefender** to open the provider's sign-in page.
 
+[I still don't care about cookies](https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies) hides supported cookie banners and lets you exclude individual sites. Hiding a banner does not guarantee that cookies are rejected. Consent-O-Matic remains a separate option for applying consent preferences.
+
 After installing or enabling a password manager, reload the login page and unlock the vault. The extension controls which entries match the site and whether it fills on page load. Check the [Bitwarden autofill settings](https://bitwarden.com/help/auto-fill-browser/) or the [SecurePass autofill guide](https://www.bitdefender.com/consumer/support/answer/109265/) for the provider's options.
 
 Use the leaf at the bottom of the sidebar to adjust memory use. Brume can unload inactive tabs. A discarded page reloads when selected. Keep important pages open and save edits before closing the browser.

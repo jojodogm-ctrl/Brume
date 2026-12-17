@@ -116,6 +116,7 @@ Get-ExtensionPackage 'ReturnDislike' 'https://clients2.google.com/service/update
 Get-ExtensionPackage 'Keepa' 'https://clients2.google.com/service/update2/crx?response=redirect&prodversion=156.0.8078.149&acceptformat=crx3&x=id%3Dneebplgakaahbhdphmkckjjcegoiijjo%26installsource%3Dondemand%26uc' '6CCA47BA7FB3354E2639A08D582CC429483E6A368C27AC6ED484B6ED30BEF283' $true
 Get-ExtensionPackage 'SingleFile' 'https://clients2.google.com/service/update2/crx?response=redirect&prodversion=156.0.8078.149&acceptformat=crx3&x=id%3Dmpiodijhokgodhhofbcjdecpffjipkle%26installsource%3Dondemand%26uc' '1B0F593CD527ADDB0309AE3BEF1F3E9028AC4AC26F4111FBEC360BAC7E4D867E' $true
 Get-ExtensionPackage 'Consent' 'https://clients2.google.com/service/update2/crx?response=redirect&prodversion=156.0.8078.149&acceptformat=crx3&x=id%3Dmdjildafknihdffpkfmmpnpoiajfjnjd%26installsource%3Dondemand%26uc' 'A9D31D91A90131F7D3CAB2DC3E337E43F75F4F2B68E7FDE812E0CD24A813BE98' $true
+Get-ExtensionPackage 'CookieBanners' 'https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies/releases/download/v1.1.9/ISDCAC-chrome-source.zip' '8F70AB947CB2D274F4022A970F5DD3CECD8EC02B060E05187BEF9EE3CB18BBCB' $false
 
 function Copy-ExtensionLicense($name, $url, $hash) {
     $file = ".deps/$name.LICENSE.txt"

@@ -2694,7 +2694,7 @@ public:
                 if (!has({pageDown})) break;
                 click({pageDown});
             }
-            check(seen.size()==std::size(products) && seen.back()==installConsent && has({pageUp}),
+            check(seen.size()==std::size(products) && seen.back()==installCookies && has({pageUp}),
                   "Browse every catalog page in a narrow window");
             size(1280,820);
             click({installed});
@@ -2721,6 +2721,23 @@ public:
         visit(site.url(13));
         wait(13);
         pump(850);
+        auto bannerHidden = [&] {
+            return scriptResult(current().web.Get(),LR"JS((()=>{
+                const banner = document.body.appendChild(document.createElement('aside'));
+                banner.id = 'cookie-notice';
+                banner.textContent = 'Cookies';
+                return getComputedStyle(banner).display === 'none' && document.querySelector('main').offsetHeight > 0;
+            })())JS")==L"true";
+        };
+        if (product.install==installCookies) {
+            check(bannerHidden(),"Hide a cookie notice without hiding the page");
+            key('W');
+            check(pump(10000,engineStopped),"Stop the engine with the cookie filter enabled");
+            visit(site.url(13));
+            wait(13);
+            pump(850);
+            check(bannerHidden(),"Keep the cookie filter after restarting WebView2");
+        }
         if (product.install==installDark) {
             check(scriptResult(current().web.Get(),
                 LR"(document.documentElement.dataset.darkreaderMode==='dynamic' && document.querySelectorAll('style.darkreader').length>0)") == L"true",
@@ -2785,6 +2802,9 @@ public:
             check(flyout && flyout->web && flyout->id==shortcuts[0].id &&
                   scriptResult(flyout->web.Get(),L"document.body.innerText.trim().length>0")==L"true","Live extension UI");
         }
+        if (product.install==installCookies)
+            check(scriptResult(flyout->web.Get(),L"document.querySelector('#toggle').innerText.includes('127.0.0.1')")==L"true",
+                  "Offer a cookie banner exception for the active site");
         if (product.install==installLanguage) {
             check(scriptResult(flyout->web.Get(),L"document.querySelector('#welcome').hostname")==L"\"languagetool.org\"",
                   "LanguageTool offers its consent page");
@@ -2893,6 +2913,13 @@ public:
         check(pump(6000,[&] { return has({toggleExtension,0}); }),"Refresh store");
         click({toggleExtension,0});
         check(pump(6000,[&] { return shortcuts.empty() && !has({launchExtension,0}); }),"Disable store package");
+        if (product.install==installCookies) {
+            click({leaveHub});
+            visit(site.url(14));
+            wait(14);
+            pump(450);
+            check(!bannerHidden(),"Leave cookie notices visible after disabling the filter");
+        }
         std::printf("Catalog install, UI and disable passed for %s\n",product.folder);
     }
 

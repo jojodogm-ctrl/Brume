@@ -70,7 +70,10 @@ inline constexpr Product products[] = {
      L"Peut lire les pages, consulter les onglets et télécharger des fichiers pour enregistrer les contenus.", 0xff98e3be},
     {Action::installConsent, "Consent", L"Consent-O-Matic", L"Vie privée",
      L"Répond aux bandeaux de cookies", L"selon tes choix de consentement.",
-     L"Peut lire les pages et répondre automatiquement aux bandeaux compatibles. Vérifie tes choix dans ses options.", 0xffb3e4cb}
+     L"Peut lire les pages et répondre automatiquement aux bandeaux compatibles. Vérifie tes choix dans ses options.", 0xffb3e4cb},
+    {Action::installCookies, "CookieBanners", L"I still don't care about cookies", L"Vie privée",
+     L"Masque les bandeaux de cookies.", L"Gère les exceptions par site.",
+     L"Peut lire et modifier les pages et filtrer leurs requêtes. Masquer un bandeau ne garantit pas le refus des cookies.", 0xffffce9c}
 };
 
 }
