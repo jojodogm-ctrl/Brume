@@ -18,6 +18,12 @@ void check(bool good, const char* message) {
     if (!good) throw std::runtime_error(message);
 }
 
+const std::filesystem::path& testDirectory() {
+    static const auto folder = std::filesystem::canonical(".deps") /
+        (L"Brume-test-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    return folder;
+}
+
 class Harness : public Window {
 public:
     using Window::Window;
@@ -1267,7 +1273,7 @@ public:
     }
 
     std::filesystem::path extensionsDirectory() const override {
-        return std::filesystem::absolute("dist/Extensions").make_preferred();
+        return testDirectory() / "Extensions";
     }
 
     void checkConnections(TestSite& site) {
@@ -1694,7 +1700,7 @@ public:
 
     void checkToolbar(TestSite& site) {
         using enum Action;
-        auto folder = std::filesystem::absolute("dist/Extensions/uBOL");
+        auto folder = extensionsDirectory() / "uBOL";
         check(!extensionIcon(folder).empty(),"Read declared extension icon");
         click({addons,-2});
         check(pump(6000,[&] { return current().web && !current().creating; }),"Toolbar host");
@@ -1966,7 +1972,7 @@ public:
             click({addons,-2});
             check(pump(7000,[&] { return current().web && has({toggleExtension,0}); }),"Open extension manager");
             std::printf("Installing %s in the test profile\n",folder);
-            installModule(std::filesystem::absolute("dist/Extensions")/folder);
+            installModule(extensionsDirectory()/folder);
             check(pump(10000,[&] { return shortcuts.size()==1; }),"Extension installed");
             if (std::string_view(folder)=="uBO") pump(6500);
             if (std::string_view(folder)=="Bitwarden") pump(5500,[&] { return tabs.size()>1; });
@@ -2225,9 +2231,10 @@ public:
 
 int run() {
     TestSite site;
-    auto folder = std::filesystem::temp_directory_path() /
-        (L"Brume-test-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    const auto& folder = testDirectory();
     check(std::filesystem::create_directory(folder),"Test profile");
+    // WebView2 rewrites unpacked extension metadata when loading a profile.
+    std::filesystem::copy("dist/Extensions",folder/"Extensions",std::filesystem::copy_options::recursive);
     {
         auto profile = folder/"settings";
         check(std::filesystem::create_directory(profile),"Settings profile");
