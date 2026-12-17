@@ -11,6 +11,7 @@ inline constexpr int maxPages = 512;
 
 struct Page {
     std::wstring url, title;
+    bool operator==(const Page&) const = default;
 };
 
 enum class Backdrop { solid, frosted, clear };

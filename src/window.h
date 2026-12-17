@@ -34,7 +34,8 @@ enum class Action {
     manageExtension, extensionSettings, accounts, googleLogin, youtube, vault, importGuide,
     installDark, installVolume, installSponsor, installSpeed, installPrivacy, explore, installed, launchExtension,
     installCapture, installDeepL, installPip, installLanguage, installShazam, installDislike,
-    installKeepa, installSingle, installConsent, installCookies, settings, section, preference, chooseEngine, clearFilter, homePage, homeField
+    installKeepa, installSingle, installConsent, installCookies, settings, section, preference, chooseEngine, clearFilter, homePage, homeField,
+    detach
 };
 
 struct Target {
@@ -54,7 +55,8 @@ class Window : public Browser {
 public:
     using Browser::Browser;
     ~Window() override;
-    bool create(const std::wstring& url = {});
+    bool create(const std::wstring& url = {},Window* source = nullptr);
+    std::function<void(std::unique_ptr<Window>)> onNewWindow;
     HWND handle() const { return window; }
     bool translate(MSG& message);
     void startUpdates();
@@ -414,7 +416,7 @@ private:
     void refreshMemory(bool opening = false);
     bool menuEvent(UINT message, LPARAM param);
     UINT showMenu(HMENU list, POINT pt, Target target = {}, const Icon& icon = {});
-    void handlePageMenus(ICoreWebView2* web) override;
+    void handlePageMenus(Tab& tab) override;
     static LRESULT CALLBACK editProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
     void editMenu(POINT pt);
     void popup(Target target, POINT pt);
@@ -432,7 +434,8 @@ private:
     void stopTabMotion();
     Gdiplus::RectF tabBounds(const Control& control) const;
     void invalidateDrop(Target target);
-    void finishDrag(Target destination);
+    void finishDrag(Target destination,POINT point);
+    void detachTab(int index,POINT point);
     void cancelDrag();
     void drawDropTargets(Gdiplus::Graphics& g);
     void confirmDrop(Target target, LPCWSTR message);

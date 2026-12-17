@@ -32,21 +32,23 @@ Browser::~Browser() {
     shutdown();
 }
 
-void Browser::begin(HWND hwnd, const std::wstring& url) {
+void Browser::begin(HWND hwnd, const std::wstring& url,Browser* source) {
     window = hwnd;
     lifetime = std::make_shared<int>();
+    group = source ? source->group : std::make_shared<SessionGroup>();
+    group->windows.push_back(this);
     auto path = directory / "session.dat";
-    prefs = loadSession(path);
-    options = loadPreferences(directory / "preferences.dat");
-    if (options[pref::startup]) {
+    prefs = source ? source->prefs : loadSession(path);
+    options = source ? source->options : loadPreferences(directory / "preferences.dat");
+    if (source || options[pref::startup]) {
         prefs.tabs.clear();
         prefs.tabPins.clear();
         prefs.active = 0;
-        if (options[pref::startup]==2 && !options.homepage.empty() && url.empty())
+        if (!source && options[pref::startup]==2 && !options.homepage.empty() && url.empty())
             prefs.tabs.push_back({options.homepage,{}});
     }
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) {
+    if (!source && !std::filesystem::exists(path, ec)) {
         prefs.pins = {
             {L"https://www.youtube.com/", L"YouTube"},
             {L"https://fr.wikipedia.org/", L"Wikipédia"},
@@ -82,6 +84,7 @@ void Browser::shutdown() {
     if (!ready) return;
     save();
     ready = false;
+    std::erase(group->windows,this);
     outgoing = 0;
     if (closingController) closingController->Close();
     closingController.Reset();
@@ -96,19 +99,30 @@ void Browser::shutdown() {
     environment.Reset();
 }
 
+void Browser::saveForUpdate() {
+    save();
+    group->updating = true;
+}
+
 void Browser::save() {
     if (!ready) return;
     KillTimer(window, saveTimer);
     if (volumePending) flushOptions();
+    if (group->updating) return;
     Session state = prefs;
     auto* active = &current();
     while (auto* parent = find(active->opener)) active = parent;
     state.active = 0;
-    for (auto& tab : tabs) {
-        if (tab->opener || tab->page.url.starts_with(L"file:")) continue;
+    std::vector<bool> linked(prefs.pins.size());
+    for (auto* peer : group->windows) for (auto& tab : peer->tabs) {
+        if (tab->opener || tab->page.url.starts_with(L"file:") ||
+            (group->windows.size()>1 && tab->page.url.empty())) continue;
         if (tab.get()==active) state.active = int(state.tabs.size());
         state.tabs.push_back(tab->page);
-        state.tabPins.push_back(tab->pinUrl.empty() ? -1 : pinIndex(tab->pinUrl));
+        int pin = tab->pinUrl.empty() ? -1 : pinIndex(tab->pinUrl);
+        if (pin>=0 && linked[pin]) pin = -1;
+        if (pin>=0) linked[pin] = true;
+        state.tabPins.push_back(pin);
     }
     if (!saveSession(directory / "session.dat", state))
         notify(L"Impossible d’enregistrer la session");
@@ -122,6 +136,11 @@ void Browser::rememberVolume(int value) {
 
 void Browser::flushOptions() {
     volumePending = false;
+    for (auto* peer : group->windows) {
+        if (peer==this) continue;
+        peer->options = options;
+        peer->redraw(true);
+    }
     if (!savePreferences(directory / "preferences.dat",options))
         notify(L"Impossible d’enregistrer les paramètres");
 }
@@ -132,6 +151,13 @@ void Browser::saveOptions() {
 }
 
 void Browser::changed() {
+    for (auto* peer : group->windows) {
+        if (peer==this || peer->prefs.pins==prefs.pins) continue;
+        peer->prefs.pins = prefs.pins;
+        for (auto& t : peer->tabs)
+            if (!t->pinUrl.empty() && peer->pinIndex(t->pinUrl)<0) t->pinUrl.clear();
+        peer->redraw(true);
+    }
     SetTimer(window, saveTimer, 600, nullptr);
     redraw();
 }
@@ -236,6 +262,27 @@ void Browser::reopen() {
     if (!pin.empty() && (pinIndex(pin)<0 || pinnedTab(pin)>=0)) pin.clear();
     open(page,false,pin);
     closed.pop_front();
+}
+
+bool Browser::takeTab(Browser& source,int index) {
+    auto& t = *source.tabs[index];
+    if (t.controller && FAILED(t.controller->put_ParentWindow(content))) return false;
+    if (source.trimming==t.view) source.finishTrim();
+    for (auto& unsubscribe : t.subscriptions) unsubscribe();
+    t.subscriptions.clear();
+    environment = source.environment;
+    tabs.front() = std::exchange(source.tabs[index],std::make_unique<Tab>());
+    t.pinUrl.clear();
+    t.awaitingPaint = false;
+    t.frameUntil = 0;
+    if (t.controller) {
+        t.view = ++nextView;
+        attach(t,true);
+        t.controller->NotifyParentWindowPositionChanged();
+    }
+    source.close(index);
+    select(0);
+    return true;
 }
 
 void Browser::move(int from, int to) {
@@ -490,6 +537,7 @@ void Browser::discard(Tab& t) {
     t.nextTrim = 0;
     if (trimming && trimming==t.view) finishTrim();
     t.view = 0;
+    t.subscriptions.clear();
     closingView(t.web.Get());
     if (t.controller) t.controller->Close();
     t.controller.Reset();
@@ -504,6 +552,7 @@ void Browser::discard(Tab& t) {
 
 void Browser::closingView(ICoreWebView2* web) {
     if (!ready || !web) return;
+    for (auto* peer : group->windows) if (peer!=this && peer->environment) return;
     for (const auto& t : tabs) if (t->live() && t->web.Get()!=web) return;
     UINT32 pid = 0;
     if (FAILED(web->get_BrowserProcessId(&pid)) || !pid) return;
@@ -765,16 +814,16 @@ void Browser::reveal(Tab& t) {
     t.openingAt = 0;
 }
 
-void Browser::attach(Tab& tab) {
+void Browser::attach(Tab& tab,bool moved) {
     auto* web = tab.web.Get();
-    handlePageMenus(web);
+    handlePageMenus(tab);
     auto id = tab.view;
     auto activeView = [this, life = std::weak_ptr(lifetime), id]() -> Tab* {
         return life.expired() ? nullptr : find(id);
     };
-    EventRegistrationToken token{};
-    applyPreferences(tab,true);
-    web->add_PermissionRequested(HANDLER(ICoreWebView2PermissionRequestedEventHandler,
+    if (!moved) applyPreferences(tab,true);
+    tab.listen(web,&ICoreWebView2::add_PermissionRequested,&ICoreWebView2::remove_PermissionRequested,
+        HANDLER(ICoreWebView2PermissionRequestedEventHandler,
         [this,activeView](auto*,auto* args) {
             if (!activeView()) return;
             COREWEBVIEW2_PERMISSION_KIND kind{};
@@ -785,9 +834,10 @@ void Browser::attach(Tab& tab) {
                     request->put_SavesInProfile(FALSE);
                 args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
             }
-        }),&token);
+        }));
 
-    web->add_NavigationStarting(HANDLER(ICoreWebView2NavigationStartingEventHandler,
+    tab.listen(web,&ICoreWebView2::add_NavigationStarting,&ICoreWebView2::remove_NavigationStarting,
+        HANDLER(ICoreWebView2NavigationStartingEventHandler,
         [this, activeView](auto*, auto* args) {
             auto* t = activeView();
             LPWSTR raw = nullptr;
@@ -809,8 +859,9 @@ void Browser::attach(Tab& tab) {
             t->lastTrimY = 0;
             scheduleEco(*t);
             redraw();
-        }), &token);
-    web->add_SourceChanged(HANDLER(ICoreWebView2SourceChangedEventHandler,
+        }));
+    tab.listen(web,&ICoreWebView2::add_SourceChanged,&ICoreWebView2::remove_SourceChanged,
+        HANDLER(ICoreWebView2SourceChangedEventHandler,
         [this, activeView](auto* source, auto* args) {
             auto* t = activeView();
             if (!t) return;
@@ -833,8 +884,9 @@ void Browser::attach(Tab& tab) {
             }
             if (!t->pageReady && t==&current()) redraw(true);
             changed();
-        }), &token);
-    web->add_HistoryChanged(HANDLER(ICoreWebView2HistoryChangedEventHandler,
+        }));
+    tab.listen(web,&ICoreWebView2::add_HistoryChanged,&ICoreWebView2::remove_HistoryChanged,
+        HANDLER(ICoreWebView2HistoryChangedEventHandler,
         [this, activeView](auto* source, auto*) {
             if (auto* t = activeView()) {
                 BOOL back = false, forward = false;
@@ -844,7 +896,7 @@ void Browser::attach(Tab& tab) {
                 t->forward = forward;
                 redraw();
             }
-        }), &token);
+        }));
     auto showDocument = [this, activeView](auto* args) {
         auto* t = activeView();
         if (!t || (t->pageReady && !t->awaitingPaint) || t->page.url.empty()) return;
@@ -853,10 +905,12 @@ void Browser::attach(Tab& tab) {
         reveal(*t);
     };
     if (auto v2 = QUERY(web,ICoreWebView2_2)) {
-        v2->add_DOMContentLoaded(HANDLER(ICoreWebView2DOMContentLoadedEventHandler,
-            [showDocument](auto*,auto* args) { showDocument(args); }),&token);
+        tab.listen(v2.Get(),&ICoreWebView2_2::add_DOMContentLoaded,&ICoreWebView2_2::remove_DOMContentLoaded,
+            HANDLER(ICoreWebView2DOMContentLoadedEventHandler,
+            [showDocument](auto*,auto* args) { showDocument(args); }));
     }
-    web->add_NavigationCompleted(HANDLER(ICoreWebView2NavigationCompletedEventHandler,
+    tab.listen(web,&ICoreWebView2::add_NavigationCompleted,&ICoreWebView2::remove_NavigationCompleted,
+        HANDLER(ICoreWebView2NavigationCompletedEventHandler,
         [this, activeView, showDocument](auto*, auto* args) {
             showDocument(args);
             if (auto* t = activeView()) {
@@ -885,8 +939,9 @@ void Browser::attach(Tab& tab) {
                 t->restoreScroll = false;
                 changed();
             }
-        }), &token);
-    web->add_DocumentTitleChanged(HANDLER(ICoreWebView2DocumentTitleChangedEventHandler,
+        }));
+    tab.listen(web,&ICoreWebView2::add_DocumentTitleChanged,&ICoreWebView2::remove_DocumentTitleChanged,
+        HANDLER(ICoreWebView2DocumentTitleChangedEventHandler,
         [this, activeView](auto* source, auto*) {
             auto* t = activeView();
             if (!t) return;
@@ -897,8 +952,9 @@ void Browser::attach(Tab& tab) {
             if (!title.empty() && IS_HIGH_SURROGATE(title.back())) title.pop_back();
             if (!title.empty()) t->page.title = title;
             changed();
-        }), &token);
-    web->add_NewWindowRequested(HANDLER(ICoreWebView2NewWindowRequestedEventHandler,
+        }));
+    tab.listen(web,&ICoreWebView2::add_NewWindowRequested,&ICoreWebView2::remove_NewWindowRequested,
+        HANDLER(ICoreWebView2NewWindowRequestedEventHandler,
         [this, activeView](auto*, auto* args) {
             args->put_Handled(TRUE);
             BOOL user = false;
@@ -926,8 +982,9 @@ void Browser::attach(Tab& tab) {
                 if (!background && !child.failed) select(int(tabs.size())-1);
                 else changed();
             });
-        }), &token);
-    web->add_WindowCloseRequested(HANDLER(ICoreWebView2WindowCloseRequestedEventHandler,
+        }));
+    tab.listen(web,&ICoreWebView2::add_WindowCloseRequested,&ICoreWebView2::remove_WindowCloseRequested,
+        HANDLER(ICoreWebView2WindowCloseRequestedEventHandler,
         [this,activeView](auto*,auto*) {
             queue([this,activeView] {
                 auto* t = activeView();
@@ -935,12 +992,14 @@ void Browser::attach(Tab& tab) {
                 for (int i=0; i<int(tabs.size()); ++i)
                     if (tabs[i].get()==t) return close(i);
             });
-        }), &token);
+        }));
     if (auto v18 = QUERY(web, ICoreWebView2_18)) {
-        v18->add_LaunchingExternalUriScheme(HANDLER(ICoreWebView2LaunchingExternalUriSchemeEventHandler,
-            [](auto*, auto* args) { args->put_Cancel(TRUE); }), &token);
+        tab.listen(v18.Get(),&ICoreWebView2_18::add_LaunchingExternalUriScheme,&ICoreWebView2_18::remove_LaunchingExternalUriScheme,
+            HANDLER(ICoreWebView2LaunchingExternalUriSchemeEventHandler,
+            [](auto*, auto* args) { args->put_Cancel(TRUE); }));
     }
-    tab.controller->add_AcceleratorKeyPressed(HANDLER(ICoreWebView2AcceleratorKeyPressedEventHandler,
+    tab.listen(tab.controller.Get(),&ICoreWebView2Controller::add_AcceleratorKeyPressed,&ICoreWebView2Controller::remove_AcceleratorKeyPressed,
+        HANDLER(ICoreWebView2AcceleratorKeyPressedEventHandler,
         [this, activeView](auto*, auto* args) {
             if (!activeView()) return;
             COREWEBVIEW2_KEY_EVENT_KIND kind{};
@@ -950,8 +1009,9 @@ void Browser::attach(Tab& tab) {
             UINT key = 0;
             args->get_VirtualKey(&key);
             if (shortcut(key, true)) args->put_Handled(TRUE);
-        }), &token);
-    web->add_ContainsFullScreenElementChanged(HANDLER(ICoreWebView2ContainsFullScreenElementChangedEventHandler,
+        }));
+    tab.listen(web,&ICoreWebView2::add_ContainsFullScreenElementChanged,&ICoreWebView2::remove_ContainsFullScreenElementChanged,
+        HANDLER(ICoreWebView2ContainsFullScreenElementChangedEventHandler,
         [this, activeView](auto* source, auto*) {
             if (!activeView()) return;
             BOOL show = false;
@@ -959,8 +1019,9 @@ void Browser::attach(Tab& tab) {
             queue([this, activeView, show] {
                 if (activeView() == &current()) webFullscreen(show);
             });
-        }), &token);
-    web->add_ProcessFailed(HANDLER(ICoreWebView2ProcessFailedEventHandler,
+        }));
+    tab.listen(web,&ICoreWebView2::add_ProcessFailed,&ICoreWebView2::remove_ProcessFailed,
+        HANDLER(ICoreWebView2ProcessFailedEventHandler,
         [this, activeView](auto*, auto* args) {
             COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
             args->get_ProcessFailedKind(&kind);
@@ -971,7 +1032,7 @@ void Browser::attach(Tab& tab) {
                     if (auto* t = activeView()) recoverPage(*t,kind==COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED);
                 });
             }
-        }), &token);
+        }));
 
     auto navigate = [this, activeView](HRESULT, LPCWSTR) {
         if (auto* t = activeView()) {
@@ -1015,10 +1076,13 @@ void Browser::attach(Tab& tab) {
                 window.chrome.webview.postMessage('scroll:' + Math.round(window.scrollY));
             }, { passive: true });
         })())JS";
-    auto registration = web->AddScriptToExecuteOnDocumentCreated(init.c_str(),
-        HANDLER(ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,navigate));
-    if (FAILED(registration)) navigate(registration, nullptr);
-    web->add_WebMessageReceived(HANDLER(ICoreWebView2WebMessageReceivedEventHandler,
+    if (!moved) {
+        auto registration = web->AddScriptToExecuteOnDocumentCreated(init.c_str(),
+            HANDLER(ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,navigate));
+        if (FAILED(registration)) navigate(registration, nullptr);
+    }
+    tab.listen(web,&ICoreWebView2::add_WebMessageReceived,&ICoreWebView2::remove_WebMessageReceived,
+        HANDLER(ICoreWebView2WebMessageReceivedEventHandler,
         [this, activeView](auto*, auto* args) {
             if (auto* t = activeView()) {
                 LPWSTR raw = nullptr;
@@ -1045,9 +1109,10 @@ void Browser::attach(Tab& tab) {
                     scheduleEco(*t);
                 }
             }
-        }), &token);
+        }));
     if (auto v8 = QUERY(web, ICoreWebView2_8)) {
-        v8->add_IsDocumentPlayingAudioChanged(HANDLER(ICoreWebView2IsDocumentPlayingAudioChangedEventHandler,
+        tab.listen(v8.Get(),&ICoreWebView2_8::add_IsDocumentPlayingAudioChanged,&ICoreWebView2_8::remove_IsDocumentPlayingAudioChanged,
+            HANDLER(ICoreWebView2IsDocumentPlayingAudioChangedEventHandler,
             [this, activeView](auto*, auto*) {
                 auto* t = activeView();
                 if (!t) return;
@@ -1060,18 +1125,20 @@ void Browser::attach(Tab& tab) {
                     if (playing && t->sleeping) resume(*t);
                     redraw();
                 }
-            }), &token);
+            }));
     }
     if (auto v4 = QUERY(web, ICoreWebView2_4)) {
-        v4->add_DownloadStarting(HANDLER(ICoreWebView2DownloadStartingEventHandler,
+        tab.listen(v4.Get(),&ICoreWebView2_4::add_DownloadStarting,&ICoreWebView2_4::remove_DownloadStarting,
+            HANDLER(ICoreWebView2DownloadStartingEventHandler,
             [this, activeView](auto*, auto* args) {
                 auto* t = activeView();
                 if (!t) return;
                 startDownload(*t,args);
-            }), &token);
+            }));
     }
     if (auto v15 = QUERY(web, ICoreWebView2_15)) {
-        v15->add_FaviconChanged(HANDLER(ICoreWebView2FaviconChangedEventHandler,
+        tab.listen(v15.Get(),&ICoreWebView2_15::add_FaviconChanged,&ICoreWebView2_15::remove_FaviconChanged,
+            HANDLER(ICoreWebView2FaviconChangedEventHandler,
             [this, activeView](auto*, auto*) {
                 auto* t = activeView();
                 if (!t) return;
@@ -1089,7 +1156,7 @@ void Browser::attach(Tab& tab) {
                         if (pinIndex(url)>=0 || onBar(url)) rememberIcon(url,icon);
                         redraw();
                     }));
-            }), &token);
+            }));
     }
 }
 

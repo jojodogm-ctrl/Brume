@@ -115,7 +115,7 @@ LRESULT CALLBACK Window::contentProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UI
     return msg==WM_ERASEBKGND;
 }
 
-bool Window::create(const std::wstring& url) {
+bool Window::create(const std::wstring& url,Window* source) {
     INITCOMMONCONTROLSEX init{sizeof(init), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES};
     InitCommonControlsEx(&init);
     WNDCLASSEX wc{sizeof(wc), CS_DBLCLKS, proc, 0, 0, GetModuleHandle(nullptr),
@@ -152,7 +152,7 @@ bool Window::create(const std::wstring& url) {
     SendMessage(tips, TTM_ADDTOOL, 0, LPARAM(&tool));
     SendMessage(tips, TTM_SETMAXTIPWIDTH, 0, 410);
     SendMessage(tips, TTM_SETDELAYTIME, TTDT_INITIAL, 550);
-    begin(window, url);
+    begin(window,url,source);
     shortcuts = library.shortcuts();
     hiddenExtensions = library.hiddenExtensions();
     readBookmarks();
@@ -1424,6 +1424,10 @@ void Window::positionPill() {
     auto pt = pill.pointer;
     RECT bounds{};
     GetClientRect(window,&bounds);
+    if (drop.action==detach) {
+        ClientToScreen(window,&pt);
+        return pill.present({pt.x-pill.grip.x,pt.y+pill.grip.y},242);
+    }
     if (!PtInRect(&bounds,pt)) {
         if (IsWindowVisible(pill.hwnd)) ShowWindow(pill.hwnd,SW_HIDE);
         return;
@@ -1474,7 +1478,14 @@ float Window::dragOffset(int index) const {
 
 Target Window::dropTarget(POINT pt) const {
     float x = pt.x/scale, y = pt.y/scale;
-    if (full || x<0 || y<0 || x>=width || y>=height) return {};
+    if (full) return {};
+    if (x<0 || y<0 || x>=width || y>=height) {
+        if (!onNewWindow || pressed.index<0) return {};
+        int index = pressed.index;
+        if (pressed.action==pin && index<int(prefs.pins.size())) index = pinnedTab(prefs.pins[index].url);
+        if (index<0 || index>=int(tabs.size()) || (pressed.action==tab && tabs[index].get()!=dragSource)) return {};
+        return {detach,index};
+    }
     auto cell = hit(pt);
     if (pressed.action==tab && !tabOrder.empty() && x<sidebar && y>=tabsY && y<tabBottom-2) {
         int row = tabTop+int((y-tabsY)/tabHeight);
@@ -1525,11 +1536,41 @@ void Window::cancelDrag() {
     }
 }
 
-void Window::finishDrag(Target destination) {
+void Window::detachTab(int index,POINT point) {
+    if (!onNewWindow || index<0 || index>=int(tabs.size())) return;
+    auto& t = *tabs[index];
+    if (t.request || t.opener || t.children) return notify(L"Termine la connexion avant de détacher cet onglet.");
+    if (t.downloads) return notify(L"Attends la fin du téléchargement pour détacher cet onglet.");
+    if (t.creating) return notify(L"L’onglet démarre. Réessaie dans un instant.");
+    stopPageFade();
+    closeExtension();
+    ClientToScreen(window,&point);
+    auto other = std::make_unique<Window>(profileDirectory());
+    other->onNewWindow = onNewWindow;
+    if (!other->create({},this) || !other->takeTab(*this,index)) {
+        if (other->window) DestroyWindow(other->window);
+        return notify(L"Impossible de détacher l’onglet. Il reste dans cette fenêtre.");
+    }
+    MONITORINFO screen{sizeof(screen),{},{},0};
+    if (GetMonitorInfo(MonitorFromPoint(point,MONITOR_DEFAULTTONEAREST),&screen)) {
+        auto work = screen.rcWork;
+        RECT r{};
+        GetWindowRect(other->window,&r);
+        LONG w = std::min(r.right-r.left,work.right-work.left);
+        LONG h = std::min(r.bottom-r.top,work.bottom-work.top);
+        LONG x = std::clamp(point.x-w/2,work.left,work.right-w);
+        LONG y = std::clamp(point.y-18,work.top,work.bottom-h);
+        SetWindowPos(other->window,nullptr,x,y,w,h,SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    onNewWindow(std::move(other));
+}
+
+void Window::finishDrag(Target destination,POINT point) {
     Target origin = pressed;
     auto* source = dragSource;
     cancelDrag();
     if (destination.action==none || origin.index<0) return;
+    if (destination.action==detach) return detachTab(destination.index,point);
     Page page;
     Icon icon;
     if (origin.action==tab) {
@@ -2365,7 +2406,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (dragging) {
-            finishDrag(dropTarget(pt));
+            finishDrag(dropTarget(pt),pt);
             return 0;
         }
         auto dest = hit(pt);
@@ -2553,6 +2594,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case deferredMessage: drain(); return 0;
     case commandMessage: if (ready) command({Action(w),int(l)}); return 0;
     case WM_CLOSE:
+        if (!installOnExit.file.empty()) saveForUpdate();
         cancelDrag();
         closePlayer();
         closeSuggestions();
@@ -2572,7 +2614,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         shutdown();
         if (editFont) DeleteObject(editFont);
         if (editBrush) DeleteObject(editBrush);
-        PostQuitMessage(0);
+        if (!onNewWindow) PostQuitMessage(0);
         return 0;
     }
     return DefWindowProc(window, msg, w, l);

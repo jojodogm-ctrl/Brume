@@ -508,11 +508,11 @@ struct PendingMenu {
 };
 }
 
-void Window::handlePageMenus(ICoreWebView2* web) {
-    auto view = QUERY(web,ICoreWebView2_11);
+void Window::handlePageMenus(Tab& tab) {
+    auto view = QUERY(tab.web.Get(),ICoreWebView2_11);
     if (!view) return;
-    EventRegistrationToken token{};
-    view->add_ContextMenuRequested(HANDLER(ICoreWebView2ContextMenuRequestedEventHandler,
+    tab.listen(view.Get(),&ICoreWebView2_11::add_ContextMenuRequested,&ICoreWebView2_11::remove_ContextMenuRequested,
+        HANDLER(ICoreWebView2ContextMenuRequestedEventHandler,
         [this,life=std::weak_ptr(lifetime)](ICoreWebView2* sender,ICoreWebView2ContextMenuRequestedEventArgs* args) {
             if (life.expired() || sender!=current().web.Get() || useSystemPopups()) return;
             auto context = std::make_shared<PendingMenu>();
@@ -538,6 +538,6 @@ void Window::handlePageMenus(ICoreWebView2* web) {
                     pick-firstWebCommand<commands.size())
                     context->args->put_SelectedCommandId(commands[pick-firstWebCommand]);
             });
-        }),&token);
+        }));
 }
 }

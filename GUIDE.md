@@ -16,6 +16,8 @@ MP4 backgrounds loop silently while the new tab is visible. Brume pauses them wh
 
 ## Tabs and bookmarks
 
+Drag a tab or an open shortcut tile outside the window and release to move the live page to a new window on that screen. Press Escape to cancel. Brume keeps the original shortcut. Wait for a pending sign-in, download or tab startup to finish before moving it. Windows share your profile. When an update restarts Brume, the open pages return together in one window.
+
 Pages fade in as their first content becomes available. When switching or closing tabs, Brume blends the previous view into the next page. The outgoing frame is held in memory only for the transition. Extension cards and import previews have their own loading placeholders. Turn off animations in Brume or Windows for instant transitions.
 
 Drag the divider at the right edge of the sidebar. The page resizes as you drag. Drag the divider to the left to fold the sidebar, or double-click it to restore automatic sizing. Brume remembers the preferred width and limits it when the window is narrow.

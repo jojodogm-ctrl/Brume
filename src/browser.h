@@ -76,6 +76,14 @@ struct Tab {
     bool restoreScroll = false;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
+    std::vector<std::function<void()>> subscriptions;
+
+    template<class T,class Add,class Remove,class Handler>
+    void listen(T* api,Add add,Remove remove,Handler* handler) {
+        EventRegistrationToken token{};
+        if (SUCCEEDED((api->*add)(handler,&token)))
+            subscriptions.emplace_back([owner=ComPtr<T>(api),remove,token] { (owner.Get()->*remove)(token); });
+    }
 
     bool protectedPage() const { return audio || edited || keep || downloads > 0 || opener || children || media.visible(); }
     bool live() const { return creating || controller; }
@@ -88,7 +96,7 @@ class Browser {
 public:
     explicit Browser(std::filesystem::path directory);
     virtual ~Browser();
-    void begin(HWND hwnd, const std::wstring& url = {});
+    void begin(HWND hwnd, const std::wstring& url = {},Browser* source = nullptr);
     void shutdown();
     void save();
     void drain();
@@ -112,6 +120,8 @@ public:
     void changed();
 
 protected:
+    bool takeTab(Browser& source,int index);
+    void saveForUpdate();
     Library library;
     const std::filesystem::path& profileDirectory() const { return directory; }
     std::shared_ptr<int> lifetime;
@@ -158,11 +168,16 @@ protected:
     virtual void selected() = 0;
     virtual void checkExtensions(ICoreWebView2* web) = 0;
     virtual void restoreVolume(const Tab& tab) = 0;
-    virtual void handlePageMenus(ICoreWebView2* web) = 0;
+    virtual void handlePageMenus(Tab& tab) = 0;
     void queue(std::function<void()> task);
     virtual bool onBar(const std::wstring& url) const = 0;
 
 private:
+    struct SessionGroup {
+        std::vector<Browser*> windows;
+        bool updating = false;
+    };
+    std::shared_ptr<SessionGroup> group;
     std::filesystem::path directory;
     bool volumePending = false;
     ComPtr<ICoreWebView2Controller> closingController;
@@ -181,7 +196,7 @@ private:
     void load(Tab& tab);
     void create(Tab& tab);
     void reveal(Tab& tab);
-    void attach(Tab& tab);
+    void attach(Tab& tab,bool moved = false);
     void finishDownload(Download& item, unsigned long long view);
     void discard(Tab& tab);
     void unlinkPopup(Tab& tab);

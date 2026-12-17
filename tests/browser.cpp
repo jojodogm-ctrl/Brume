@@ -2283,6 +2283,76 @@ public:
         std::puts("Tooltips: sizing, position, DPI, drag, dismissal and 40 releases passed");
     }
 
+    void checkDetach(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        std::unique_ptr<Window> detached;
+        onNewWindow = [&](std::unique_ptr<Window> next) {
+            detached = std::move(next);
+            SetWindowPos(detached->handle(),HWND_BOTTOM,-22000,-22000,1080,740,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        };
+        auto outside = MAKELPARAM(-28,105);
+        auto start = [&](Target source) {
+            SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,center(source));
+            SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,outside);
+            check(IsWindowVisible(pill.hwnd),"Preview a separate window");
+        };
+        visit(site.url(31));
+        wait(31);
+        open({site.url(32),{}});
+        wait(32);
+        pump(360);
+        auto* web = current().web.Get();
+        auto* controller = current().controller.Get();
+        scriptResult(web,LR"JS(
+            document.getElementById('field').value='unfinished';
+            const clip = document.body.appendChild(document.createElement('video'));
+            const canvas = document.createElement('canvas');
+            const context = canvas.getContext('2d');
+            setInterval(()=>context.fillRect(0,0,50,50),100);
+            clip.muted = true;
+            clip.srcObject = canvas.captureStream(10);
+            clip.play();
+        )JS");
+        check(pump(4000,[&] { return scriptResult(web,L"clip.currentTime>0")==L"true"; }),"Play before transfer");
+        scriptResult(web,L"const position = clip.currentTime");
+        start({tab,1});
+        dispatchShortcut(VK_ESCAPE,false,false,false,false);
+        check(!detached && !pill.hwnd && tabs.size()==2,"Cancel an outside drop");
+        start({tab,1});
+        SendMessage(window,WM_LBUTTONUP,0,outside);
+        check(detached && tabs.size()==1 && current().page.url==site.url(31) && GetCapture()!=window &&
+              detached->current().web.Get()==web && detached->current().controller.Get()==controller,
+              "Transfer the live tab and restore its predecessor");
+        HWND owner = nullptr;
+        check(SUCCEEDED(controller->get_ParentWindow(&owner)) && IsChild(detached->handle(),owner) &&
+              scriptResult(web,L"document.getElementById('field').value==='unfinished'")==L"true",
+              "Reparent the same document without losing edits");
+        check(pump(4000,[&] { return scriptResult(web,L"!clip.paused && clip.currentTime>position")==L"true"; }),
+              "Video keeps advancing in the new window");
+        auto file = profileDirectory() / "session.dat";
+        detached->save();
+        auto session = loadSession(file);
+        check(session.tabs.size()==2 && session.active==1 && session.tabs[1].url==site.url(32),
+              "Save both windows in the profile");
+        SendMessage(detached->handle(),WM_CLOSE,0,0);
+        detached.reset();
+        visit(site.url(33));
+        wait(33);
+        pump(310);
+        start({tab,0});
+        SendMessage(window,WM_LBUTTONUP,0,outside);
+        check(detached && tabs.size()==1 && current().page.url.empty(),"Detach the last tab");
+        SendMessage(window,WM_CLOSE,0,0);
+        detached->visit(site.url(34));
+        check(pump(8000,[&] { return detached->current().page.title==L"Page 34" && !detached->current().loading; }),
+              "Keep navigation events when the first window closes");
+        SendMessage(detached->handle(),WM_CLOSE,0,0);
+        detached.reset();
+        session = loadSession(file);
+        check(session.tabs.size()==1 && session.tabs[0].url==site.url(34),"Restore the surviving window");
+    }
+
     void checkDrop(TestSite& site) {
         using enum Action;
         auto bar = [&]{ return MAKELPARAM(std::lround((sidebar+86)*scale),std::lround(53*scale)); };
@@ -3688,6 +3758,13 @@ int run() {
         Harness app(icons);
         check(app.create(),"Create extension list window");
         app.checkExtensionList();
+    }
+    {
+        auto detached = folder / "detached";
+        check(std::filesystem::create_directory(detached),"Detached profile");
+        Harness app(detached);
+        check(app.create(),"Create detachable window");
+        app.checkDetach(site);
     }
     {
         auto sidebar = folder / "sidebar";

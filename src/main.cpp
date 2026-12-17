@@ -1,6 +1,8 @@
 #include "window.h"
 #include "defaults.h"
 #include <shlobj.h>
+#include <algorithm>
+#include <list>
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command, int show) {
     std::wstring argument(command);
@@ -27,7 +29,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command, int show) {
     int status = 0;
     brume::updates::Package update;
     {
-        brume::Window browser(directory);
+        std::list<std::unique_ptr<brume::Window>> windows;
+        auto& browser = *windows.emplace_back(std::make_unique<brume::Window>(directory));
+        browser.onNewWindow = [&](std::unique_ptr<brume::Window> next) {
+            HWND hwnd = windows.emplace_back(std::move(next))->handle();
+            SetPropW(hwnd,L"Brume.Ready",HANDLE(1));
+            ShowWindow(hwnd,SW_SHOW);
+            UpdateWindow(hwnd);
+            SetForegroundWindow(hwnd);
+        };
         if (ec || !browser.create(url)) {
             MessageBoxW(nullptr, L"Impossible de créer la fenêtre ou le profil local.", L"Brume", MB_ICONERROR);
             status = 1;
@@ -37,12 +47,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR command, int show) {
             UpdateWindow(browser.handle());
             browser.startUpdates();
             MSG msg{};
-            while (GetMessage(&msg, nullptr, 0, 0) > 0) {
-                if (browser.translate(msg)) continue;
-                TranslateMessage(&msg);
-                DispatchMessage(&msg);
+            while (!windows.empty() && GetMessage(&msg, nullptr, 0, 0) > 0) {
+                if (std::none_of(windows.begin(),windows.end(),[&](auto& w){return w->translate(msg);})) {
+                    TranslateMessage(&msg);
+                    DispatchMessage(&msg);
+                }
+                for (auto it=windows.begin();it!=windows.end();) {
+                    if (IsWindow((*it)->handle())) {
+                        ++it;
+                        continue;
+                    }
+                    bool primary = it==windows.begin();
+                    if (!(*it)->installOnExit.file.empty()) {
+                        update = std::move((*it)->installOnExit);
+                        for (auto& w : windows) if (w!=*it) PostMessage(w->handle(),WM_CLOSE,0,0);
+                    }
+                    it = windows.erase(it);
+                    if (primary && !windows.empty() && update.file.empty()) windows.front()->startUpdates();
+                }
             }
-            update = std::move(browser.installOnExit);
         }
     }
     Gdiplus::GdiplusShutdown(token);
