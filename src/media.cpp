@@ -19,7 +19,7 @@ int number(yyjson_val* state,const char* key,int limit) {
     return yyjson_is_int(value) && n>=0 && n<=limit ? int(n) : -1;
 }
 
-Icon frame(std::wstring_view data) {
+Icon artwork(std::wstring_view data) {
     bool album = data.starts_with(L"album:");
     if (album) data.remove_prefix(6);
     int width = album ? 96 : 128, height = album ? 96 : 72;
@@ -71,14 +71,12 @@ int Browser::playingTab() const {
 
 void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     auto& media = tab.media;
-    if (data.starts_with(L"frame:")) {
-        if (media.watching && media.visible()) {
-            if (auto picture = frame(data.substr(6))) {
-                media.preview = std::move(picture);
-                mediaChanged(tab,false);
-            }
-        }
-        return;
+    if (data.starts_with(L"artwork:")) {
+        if (!media.visible()) return;
+        if (data==L"artwork:clear") media.preview.reset();
+        else if (auto picture = artwork(data.substr(8))) media.preview = std::move(picture);
+        else return;
+        return mediaChanged(tab,false);
     }
     if (data==L"media:blocked") return notify(L"Reprends la lecture depuis la page");
     if (data==L"media:end") {
@@ -105,7 +103,6 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
         changed = true;
     }
     if (changed) {
-        media.preview.reset();
         media.queueTop = 0;
         media.rampSteps = 0;
         media.pendingUntil = 0;

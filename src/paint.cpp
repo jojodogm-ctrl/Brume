@@ -651,7 +651,8 @@ void Window::drawPlayer(Graphics& g) {
 
     bool grip = over(mediaGrip) || pressed.action==mediaGrip;
     box(g,{center-15,r.Y+5,30,3},1.5f,grip ? light : Color(0x50ffffff));
-    bool music = !m.queue.empty() || hostName(t.page.url)==L"music.youtube.com";
+    bool music = m.preview ? m.preview->GetWidth()==m.preview->GetHeight() :
+        !m.queue.empty() || hostName(t.page.url)==L"music.youtube.com";
     float thumb = small ? 33 : music ? 38 : 57;
     RectF preview{r.X+9,r.Y+(small ? 16 : 14),thumb,small ? 33.f : 38.f};
     box(g,preview,7,Color(0xff202123));

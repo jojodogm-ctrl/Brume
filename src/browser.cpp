@@ -986,7 +986,7 @@ void Browser::attach(Tab& tab) {
                 raw = nullptr;
                 args->get_Source(&raw);
                 if (take(raw) != t->page.url) return;
-                if (data.starts_with(L"media:") || data.starts_with(L"frame:")) {
+                if (data.starts_with(L"media:") || data.starts_with(L"artwork:")) {
                     mediaMessage(*t,data);
                 } else if (data == L"paint" && t->navigation && t->loading) {
                     reveal(*t);

@@ -26,7 +26,7 @@ Click the preview to return to its tab, drag the volume bar or use the mouse whe
 
 Brume saves the last volume set in the mini player, including zero, and applies it to new playback sessions after a restart. Adjustments to an individual site's own controls leave the saved level unchanged.
 
-The newest playing tab takes priority. Paused sessions stay accessible for up to ten minutes. Closing the card leaves playback running. When video frames are unavailable, the player can use cover art or the site icon. Protected content still requires support from the provider and WebView2.
+The newest playing tab takes priority. Paused sessions stay accessible for up to ten minutes. Closing the card leaves playback running. The picture stays fixed for each YouTube video or song. Brume uses the video thumbnail or album art when available and falls back to the site icon. Protected content still requires support from the provider and WebView2.
 
 On YouTube, hovering over a thumbnail does not open the player. On YouTube Music, **À suivre** shows up to six rows at a time. Scroll over the list to browse the available queue and click a song to play it in the background. Scroll above the list to adjust the volume. The player displays the current cover when available and shrinks when tabs need more room. Drag its top handle to choose a size, or double-click to return to automatic sizing.
 

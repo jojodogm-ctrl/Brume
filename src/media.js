@@ -10,9 +10,9 @@
         /(^|\.)(deezer\.com|soundcloud\.com|bandcamp\.com|tidal\.com|qobuz\.com|music\.apple\.com)$/.test(location.hostname) ||
         /^music\.amazon\.(com|ca|fr|de|es|it|co\.uk|co\.jp|com\.au|com\.br|in)$/.test(location.hostname);
     const actions = new Map();
-    let player, nativeAudio = false, watching = false, timer, last = '', previousImage = '';
+    let player, nativeAudio = false, watching = false, timer, last = '';
     let audibleSince = 0, remote = false;
-    let cover, canvas, lastFrame = 0;
+    let cover, artworkKey = '', requested = '', hasArtwork = false;
     let revision = 0, pendingLevel, levelUntil = 0;
     let tracks = [], queueVersion = 0, sentQueue = -1, songId = '', songCover;
 
@@ -158,43 +158,50 @@
         }, 350);
     }
 
-    function draw(source, width, height) {
+    function sendArtwork(image) {
+        const width = image.naturalWidth, height = image.naturalHeight;
         if (!width || !height) return false;
-        canvas ??= document.createElement('canvas');
-        canvas.width = music ? 96 : 128;
-        canvas.height = music ? 96 : 72;
-        const ctx = canvas.getContext('2d', {willReadFrequently:true});
-        const scale = Math.max(canvas.width / width, canvas.height / height);
-        const w = canvas.width / scale, h = canvas.height / scale;
         try {
-            ctx.drawImage(source, (width-w)/2, (height-h)/2, w, h, 0, 0, canvas.width, canvas.height);
+            const canvas = new OffscreenCanvas(videoSite ? 128 : 96, videoSite ? 72 : 96);
+            const ctx = canvas.getContext('2d', {willReadFrequently:true});
+            const scale = Math.max(canvas.width / width, canvas.height / height);
+            const w = canvas.width / scale, h = canvas.height / scale;
+            ctx.drawImage(image, (width-w)/2, (height-h)/2, w, h, 0, 0, canvas.width, canvas.height);
             const pixels = new Uint8Array(ctx.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
             const data = pixels.toBase64 ? pixels.toBase64() : btoa(String.fromCharCode(...pixels));
-            bridge.postMessage((music ? 'frame:album:' : 'frame:') + data);
+            bridge.postMessage((videoSite ? 'artwork:' : 'artwork:album:') + data);
             return true;
         } catch {
             return false;
         }
     }
 
-    function preview(meta) {
-        if (!watching || performance.now() - lastFrame < 950) return;
-        lastFrame = performance.now();
-        if (!spotify && !music && player?.videoWidth && !player.mediaKeys &&
-            draw(player, player.videoWidth, player.videoHeight)) return;
+    function updateArtwork(meta) {
+        if (!watching) return;
+        const video = youtube && (songId || new URLSearchParams(location.search).get('v') ||
+            location.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/)?.[1]);
+        const key = videoSite && video ? video :
+            [songId,meta?.title || document.title,meta?.artist,meta?.album].join('\n');
+        if (key !== artworkKey) {
+            if (hasArtwork) bridge.postMessage('artwork:clear');
+            artworkKey = key;
+            requested = '';
+            hasArtwork = false;
+            cover = null;
+        }
+        if (hasArtwork || cover) return;
         const bar = music && document.querySelector(
             'ytmusic-player-bar img.image, ytmusic-player-bar .image img, ytmusic-player-bar .thumbnail img');
         const art = meta?.artwork?.find(a => parseInt(a.sizes) >= 128) || meta?.artwork?.[0];
-        const urls = [songCover, bar?.currentSrc || bar?.src, art?.src, player?.poster];
-        if (youtube) {
-            const video = songId || new URL(location.href).searchParams.get('v');
-            if (/^[\w-]{11}$/.test(video || '')) urls.push('https://i.ytimg.com/vi/' + video + '/mqdefault.jpg');
-        }
-        const candidates = [...new Set(urls.filter(url =>
-            /^https:\/\/(?:i\d?\.ytimg\.com|lh\d+\.googleusercontent\.com|i\.scdn\.co|image-cdn-ak\.spotifycdn\.com)\//.test(url)))];
-        const key = [meta?.title,meta?.artist,...candidates].join('\n');
-        if (key === previousImage) return;
-        previousImage = key;
+        const thumbnail = /^[\w-]{11}$/.test(video || '') && 'https://i.ytimg.com/vi/' + video + '/mqdefault.jpg';
+        const urls = videoSite ? [thumbnail,art?.src,player?.poster] :
+            [songCover,bar?.currentSrc || bar?.src,art?.src,thumbnail];
+        const allowed = /^https:\/\/(?:i\d?\.ytimg\.com|lh\d+\.googleusercontent\.com|i\.scdn\.co|image-cdn-ak\.spotifycdn\.com|[\w.-]+\.(?:dzcdn\.net|sndcdn\.com|mzstatic\.com|bcbits\.com|tidal\.com|qobuz\.com)|m\.media-amazon\.com)\//;
+        const candidates = [...new Set(urls.filter(url => url &&
+            (allowed.test(url) || url.startsWith(location.origin + '/'))))];
+        const sources = candidates.join('\n');
+        if (sources === requested) return;
+        requested = sources;
         const load = () => {
             cover = null;
             if (!candidates.length) return;
@@ -203,7 +210,10 @@
             image.crossOrigin = 'anonymous';
             image.referrerPolicy = 'no-referrer';
             image.onload = () => {
-                if (image === cover && watching && !draw(image, image.naturalWidth, image.naturalHeight)) load();
+                if (image !== cover || !watching) return;
+                cover = null;
+                hasArtwork = sendArtwork(image);
+                if (!hasArtwork) load();
             };
             image.onerror = () => { if (image === cover && watching) load(); };
             image.src = candidates.shift();
@@ -245,7 +255,8 @@
         }
         if (!player && !remote) {
             if (last) bridge.postMessage('media:end');
-            last = previousImage = '';
+            last = requested = artworkKey = '';
+            hasArtwork = false;
             cover = null;
             tracks = [];
             pendingLevel = undefined;
@@ -276,7 +287,7 @@
             if (queue) sentQueue = queueVersion;
         }
         last = state;
-        preview(meta);
+        updateArtwork(meta);
         if (pendingLevel !== undefined) timer = setTimeout(refresh, 100);
         else if (!paused || remote || (music && watching)) timer = setTimeout(refresh, 1000);
     }
@@ -286,10 +297,11 @@
         const command = event.data.slice(12);
         if (command === 'watch' || command === 'hide') {
             watching = command === 'watch';
-            previousImage = '';
-            cover = null;
+            if (cover) {
+                cover = null;
+                requested = '';
+            }
             sentQueue = -1;
-            lastFrame = -1000;
             if (watching) refresh();
             else tracks = [];
             return;

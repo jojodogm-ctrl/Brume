@@ -938,7 +938,25 @@ public:
         wait(85);
         auto play = [&](Tab& source) {
             auto start = LR"JS((() => {
-                const location = new URL('https://www.youtube.com/watch?v=fixture');
+                const location = new URL('https://www.youtube.com/watch?v=firstSong01');
+                window.thumbnails = [];
+                function Image() {
+                    const image = new window.Image();
+                    Object.defineProperty(image,'src',{set(url) {
+                        thumbnails.push(url);
+                        const canvas = document.createElement('canvas');
+                        const ctx = canvas.getContext('2d');
+                        ctx.fillStyle = url.includes('firstSong01') ? '#ff1144' : '#2244ff';
+                        ctx.fillRect(0,0,canvas.width,canvas.height);
+                        image.setAttribute('src',canvas.toDataURL());
+                    }});
+                    return image;
+                }
+                window.changeVideo = () => {
+                    location.href = 'https://www.youtube.com/shorts/nextVideo02';
+                    document.querySelector('#movie_player').id = 'shorts-player';
+                    document.dispatchEvent(new Event('yt-navigate-finish'));
+                };
             )JS"+mediaScript()+LR"JS(
                 const canvas = document.createElement('canvas');
                 canvas.width = 320;
@@ -968,11 +986,16 @@ public:
             })())JS";
             scriptResult(source.web.Get(),start.c_str());
             check(pump(7000,[&] { return source.media.title==L"Afterglow" && source.media.preview &&
-                                         has({mediaToggle,int(source.view)}); }),"Show the live preview and title");
+                                         has({mediaToggle,int(source.view)}); }),"Show the video thumbnail and title");
         };
         auto& original = current();
         int id = int(original.view);
         play(original);
+        auto thumbnail = original.media.preview;
+        Gdiplus::Color color;
+        check(thumbnail->GetPixel(64,36,&color)==Gdiplus::Ok && color.GetR()==255 &&
+              pageValue(L"thumbnails[0]")==LR"("https://i.ytimg.com/vi/firstSong01/mqdefault.jpg")",
+              "Use the video thumbnail instead of the current frame");
         open({site.url(86),{}});
         wait(86);
         check(loaded()==2 && playingTab()==0,"Keep background media alive");
@@ -1052,6 +1075,13 @@ public:
         check(pump(3000,[&]{return !original.media.pausedAt;}),"Resume in the background");
         click({mediaNext,id});
         check(pump(4000,[&]{return original.media.title==L"Second track";}),"Dispatch the next media session action");
+        check(original.media.preview==thumbnail && scriptResult(original.web.Get(),L"thumbnails.length")==L"1",
+              "Keep the same thumbnail during playback, pause, volume and metadata changes");
+        scriptResult(original.web.Get(),L"changeVideo()");
+        check(pump(3000,[&]{
+            auto image = original.media.preview;
+            return image && image!=thumbnail && image->GetPixel(64,36,&color)==Gdiplus::Ok && color.GetB()==255;
+        }) && scriptResult(original.web.Get(),L"thumbnails.length")==L"2","Refresh once on a new Shorts ID");
         play(current());
         check(playingTab()==1,"Prefer the newest playing session");
         close(prefs.active);
@@ -1225,6 +1255,7 @@ public:
         };
         check(pump(4000,[&]{return music.media.queue.size()==8 && has({mediaQueue,id,0}) && cover(true);}),
               "Read music queue and square player bar artwork");
+        auto firstCover = music.media.preview;
         check(music.media.queue.front().title==L"Golden Hour" && music.media.queue.back().title==L"Another Day",
               "List only upcoming tracks");
         screenshot(1280,820,1,L".deps/music.png");
@@ -1234,7 +1265,8 @@ public:
         scriptResult(music.web.Get(),L"document.querySelector('ytmusic-player-queue-item[selected]').nextElementSibling.remove()");
         music.web->PostWebMessageAsString(stale.c_str());
         check(pump(4000,[&]{return !music.media.queue.empty() && music.media.queue.front().title==L"Waterline";}) &&
-              music.media.title==L"Afterglow","Ignore clicks on a removed queue item");
+              music.media.title==L"Afterglow" && music.media.preview==firstCover,
+              "Ignore clicks on a removed queue item and keep the current album cover");
         click({mediaQueue,id,0});
         check(pump(4000,[&]{return music.media.title==L"Waterline" && music.media.queue.size()==6 && cover(false);}) &&
               current().page.url==site.url(90),"Play a queued track without switching tabs");
