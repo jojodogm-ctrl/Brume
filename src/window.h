@@ -12,6 +12,7 @@ RECT pixels(Gdiplus::RectF box, float scale);
 bool useSystemPopups();
 inline constexpr UINT hubTimer = 4;
 inline constexpr UINT settingsTimer = 14;
+inline constexpr UINT pageTimer = 16;
 inline constexpr float tabHeight = 34, pinsY = 40, pageRadius = 6;
 inline constexpr float densityScale[] = {.9f,1.f,1.15f,1.3f};
 inline constexpr wchar_t windowClass[] = L"Brume.MainWindow";
@@ -91,6 +92,11 @@ protected:
         POINT grip{}, pointer{};
     } pill;
     Overlay tooltip;
+    struct PageFade {
+        HWND layer = nullptr;
+        ULONGLONG start = 0;
+        int from = 0, to = 0, opacity = 0, duration = 0;
+    } pageFade;
     void showTooltip();
     Action editing = Action::none;
     struct Suggestions {
@@ -135,6 +141,12 @@ protected:
     void drawDownloads(Gdiplus::Graphics& g);
 
 private:
+    bool fadeOutPage(bool switching) override;
+    void fadeInPage(bool entering);
+    void positionPageFade();
+    void advancePageFade();
+    void stopPageFade();
+    bool animatePage(int from, int to, int duration);
     ULONGLONG nextUpdate = 0;
     std::future<updates::Package> checking;
     updates::Package available;

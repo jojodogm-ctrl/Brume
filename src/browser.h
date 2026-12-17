@@ -56,7 +56,7 @@ struct Tab {
     unsigned long long view = 0, hiddenAt = 0, navigation = 0, lastActive = 0, nextTrim = 0;
     ULONGLONG openingAt = 0;
     bool creating = false, loading = false, failed = false, pageReady = false;
-    bool slow = false;
+    bool slow = false, awaitingPaint = false;
     bool back = false, forward = false, audio = false, edited = false;
     bool sleeping = false, suspending = false, keep = false;
     int downloads = 0;
@@ -111,6 +111,9 @@ protected:
     std::shared_ptr<int> lifetime;
     void extensionHost(bool required);
     void coverPage(bool value);
+    unsigned long long outgoing = 0;
+    void finishPageSwitch();
+    virtual bool fadeOutPage(bool switching) = 0;
     void closingView(ICoreWebView2* web);
     void startEngine(std::function<void(HRESULT,ICoreWebView2Environment*)> done);
     void recoverPage(Tab& source, bool browserExited);

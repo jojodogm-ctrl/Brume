@@ -136,6 +136,7 @@ void Window::updateBackdrop(bool force) {
     SendMessage(tips,TTM_ACTIVATE,nativeTips && !dragging,0);
     SystemParametersInfo(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
     if (!options[pref::motion]) animations = FALSE;
+    if (!animations) stopPageFade();
     BOOL instant = !animations;
     DwmSetWindowAttribute(window,DWMWA_TRANSITIONS_FORCEDISABLED,&instant,sizeof(instant));
     if (!force && backdrop==prefs.backdrop) return;
@@ -490,6 +491,7 @@ void Window::placeContent(bool sliding) {
     int radius = std::lround(scale*2*pageRadius);
     HRGN clip = full ? nullptr : CreateRoundRectRgn(inset,0,inset+w+1,h+1,radius,radius);
     if (!SetWindowRgn(content,clip,!sliding) && clip) DeleteObject(clip);
+    if (pageFade.layer) positionPageFade();
     if (flyout && !flyout->settings) positionExtension();
     positionField();
 }
@@ -551,6 +553,86 @@ void Window::invalidate(RectF box) {
     InvalidateRect(window, &rect, FALSE);
 }
 
+void Window::positionPageFade() {
+    auto area = pixels(page,scale);
+    int w = area.right-area.left, h = area.bottom-area.top;
+    int radius = std::lround(2*pageRadius*scale);
+    auto clip = CreateRoundRectRgn(0,0,w+1,h+1,radius,radius);
+    if (clip && !SetWindowRgn(pageFade.layer,clip,FALSE)) DeleteObject(clip);
+    SetWindowPos(pageFade.layer,HWND_TOP,area.left,area.top,w,h,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+bool Window::animatePage(int from, int to, int duration) {
+    if (!animations || full || panel!=none || minimized || !IsWindowVisible(window)) return false;
+    auto& fade = pageFade;
+    if (!fade.layer) {
+        fade.layer = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE,L"STATIC",L"",
+            WS_CHILD | SS_NOTIFY,0,0,0,0,window,nullptr,GetModuleHandle(nullptr),nullptr);
+        if (!fade.layer) return false;
+        if (!SetWindowSubclass(fade.layer,contentProc,1,0)) {
+            stopPageFade();
+            return false;
+        }
+    }
+    auto style = WS_EX_LAYERED | WS_EX_NOACTIVATE;
+    if (to!=255) style |= WS_EX_TRANSPARENT;
+    SetWindowLongPtr(fade.layer,GWL_EXSTYLE,style);
+    fade.from = fade.opacity = from;
+    fade.to = to;
+    fade.duration = duration;
+    fade.start = GetTickCount64();
+    if (!SetLayeredWindowAttributes(fade.layer,0,BYTE(from),LWA_ALPHA) || !SetTimer(window,pageTimer,15,nullptr)) {
+        stopPageFade();
+        return false;
+    }
+    positionPageFade();
+    UpdateWindow(fade.layer);
+    return true;
+}
+
+bool Window::fadeOutPage(bool switching) {
+    return animatePage(pageFade.opacity,switching ? 255 : 160,switching ? 80 : 135);
+}
+
+void Window::fadeInPage(bool entering) {
+    if (outgoing || current().awaitingPaint || (!entering && !pageFade.to)) return;
+    if (!current().pageReady && !current().page.url.empty()) return stopPageFade();
+    auto start = current().openingAt ? current().openingAt : pageFade.start;
+    auto delay = start ? GetTickCount64()-start : 0;
+    int duration = 140+int(std::min<ULONGLONG>(90,delay/10));
+    int opacity = entering ? 255 : pageFade.opacity;
+    if (!opacity || !animatePage(opacity,0,duration)) stopPageFade();
+}
+
+void Window::advancePageFade() {
+    auto& fade = pageFade;
+    if (!fade.layer) return;
+    auto elapsed = GetTickCount64()-fade.start;
+    float t = std::min(1.f,float(elapsed)/fade.duration);
+    float eased = t*t*(3-2*t);
+    int alpha = std::lround(std::lerp(float(fade.from),float(fade.to),eased));
+    if (alpha!=fade.opacity) {
+        if (!SetLayeredWindowAttributes(fade.layer,0,BYTE(alpha),LWA_ALPHA)) return stopPageFade();
+        fade.opacity = alpha;
+    }
+    if (t<1) return;
+    if (outgoing) return finishPageSwitch();
+    if (!fade.to) return stopPageFade();
+    if (elapsed<900 && current().awaitingPaint && SetTimer(window,pageTimer,UINT(900-elapsed),nullptr)) return;
+    current().awaitingPaint = false;
+    fadeInPage(false);
+}
+
+void Window::stopPageFade() {
+    if (pageFade.layer) {
+        if (ready) current().awaitingPaint = false;
+        KillTimer(window,pageTimer);
+        DestroyWindow(pageFade.layer);
+        pageFade = {};
+    }
+    finishPageSwitch();
+}
+
 void Window::redraw(bool pageChanged) {
     if (!ready) return;
     auto old = urlBox;
@@ -560,8 +642,10 @@ void Window::redraw(bool pageChanged) {
         if (!hovered || hovered->tip!=tip) hideTooltip();
     }
     if (editing==location && !urlBox.Equals(old)) positionField();
-    bool visible = panel == none && current().pageReady;
+    if (panel!=none || full || minimized) stopPageFade();
+    bool visible = panel == none && (current().pageReady || outgoing);
     bool switching = visible != bool(GetWindowLongPtr(content, GWL_STYLE) & WS_VISIBLE);
+    if (panel==none) fadeInPage(switching && visible);
     if (switching)
         ShowWindow(content, visible ? SW_SHOWNA : SW_HIDE);
     if (pageChanged || switching || panel!=none) InvalidateRect(window, nullptr, FALSE);
@@ -810,6 +894,7 @@ void Window::setFull(bool show) {
     if (show == full) return;
     hideField();
     full = show;
+    stopPageFade();
     if (show) {
         GetWindowPlacement(window, &placement);
         MONITORINFO info{};
@@ -1598,6 +1683,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             if (w==SIZE_MINIMIZED) closeExtension();
             if (w==SIZE_MINIMIZED && editing==location) hideField();
             visibility(w == SIZE_MINIMIZED);
+            if (minimized) stopPageFade();
             if (w != SIZE_MINIMIZED) {
                 layout();
                 UpdateWindow(window);
@@ -1875,6 +1961,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return TRUE;
     case WM_TIMER:
         if (!ready) return 0;
+        if (w==pageTimer) {
+            advancePageFade();
+            return 0;
+        }
         if (w==volumeTimer) {
             bool pending = false;
             for (auto& tab : tabs) if (tab->web && tab->media.rampSteps) {
@@ -1985,6 +2075,7 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_ENDSESSION: if (w) save(); break;
     case WM_DESTROY:
+        stopPageFade();
         hideTooltip();
         cancelDrag();
         closeExtension();

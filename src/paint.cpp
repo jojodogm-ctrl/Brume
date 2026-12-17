@@ -735,12 +735,12 @@ void Window::draw(Graphics& g) {
             else box(g,page,pageRadius,Color(0x1bffffff));
         } else {
             box(g,page,pageRadius,Color(0xff2c2c2c),edge);
-            float x = page.X + page.Width/2, y = page.Y + page.Height/2;
-            mark(g,x-20,y-73,40,peach);
-            auto caption = active.failed ? L"Impossible d’ouvrir cette page" :
-                           active.slow ? L"Cette page met du temps à répondre" : L"Ouverture de " + hostName(active.page.url);
-            text(g,caption,{page.X,y-20,page.Width,32},16,light,bold,StringAlignmentCenter);
             if (active.failed || active.slow) {
+                float x = page.X + page.Width/2, y = page.Y + page.Height/2;
+                mark(g,x-20,y-73,40,peach);
+                auto caption = active.failed ? L"Impossible d’ouvrir cette page" :
+                                               L"Cette page met du temps à répondre";
+                text(g,caption,{page.X,y-20,page.Width,32},16,light,bold,StringAlignmentCenter);
                 box(g,{x-70,y+30,140,38},11,peach);
                 text(g,L"Réessayer",{x-70,y+30,140,38},14,focusColor,bold,StringAlignmentCenter);
             }

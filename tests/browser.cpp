@@ -1475,16 +1475,64 @@ public:
             return DefSubclassProc(hwnd,msg,w,l);
         };
         check(SetWindowSubclass(content,observe,2,DWORD_PTR(&changes)),"Observe page host visibility");
+        auto checkVisible = [&] {
+            auto visible = outgoing ? outgoing : current().view;
+            int shown = 0;
+            for (auto& t : tabs) if (t->controller) {
+                BOOL active = FALSE;
+                check(SUCCEEDED(t->controller->get_IsVisible(&active)) && bool(active)==(t->view==visible),
+                      "Keep only the outgoing page visible until the switch");
+                if (active) ++shown;
+            }
+            check(shown==1,"Exactly one live page is visible");
+        };
+        auto oldView = current().view;
+        click({pin,0});
+        checkVisible();
+        BOOL motion = FALSE;
+        SystemParametersInfo(SPI_GETCLIENTAREAANIMATION,0,&motion,0);
+        if (motion && options[pref::motion]) {
+            check(outgoing==oldView && pageFade.layer && pageFade.to==255,"Fade the previous view before hiding it");
+            auto layer = pageFade.layer;
+            SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1090,710,SWP_NOACTIVATE);
+            RECT area{};
+            GetWindowRect(layer,&area);
+            MapWindowPoints(HWND_DESKTOP,window,reinterpret_cast<POINT*>(&area),2);
+            auto wanted = pixels(page,scale);
+            check(EqualRect(&area,&wanted) && GetParent(layer)==window,"Limit the resized fade to the page");
+            pageFade.start -= pageFade.duration;
+            SendMessage(window,WM_TIMER,pageTimer,0);
+            check(!outgoing && pageFade.layer==layer && pageFade.from==255 && !pageFade.to,
+                  "Switch views behind a fully opaque layer");
+            checkVisible();
+            pageFade.start = GetTickCount64()-pageFade.duration/2;
+            SendMessage(window,WM_TIMER,pageTimer,0);
+            BYTE alpha = 255;
+            check(GetLayeredWindowAttributes(layer,nullptr,&alpha,nullptr) && alpha>0 && alpha<255,
+                  "Apply intermediate opacity to the native layer");
+            check(pump(1500,[&]{return !pageFade.layer;}) && !IsWindow(layer),"Release the layer after the fade");
+            click({pin,1});
+            pageFade.start -= pageFade.duration/2;
+            SendMessage(window,WM_TIMER,pageTimer,0);
+            int opacity = pageFade.opacity;
+            click({pin,0});
+            check(!outgoing && !pageFade.to && pageFade.from==opacity,"Reverse a switch without a flash");
+            checkVisible();
+        }
+        options[pref::motion] = 0;
+        updateBackdrop(false);
+        click({pin,1});
+        check(!outgoing && !pageFade.layer,"Respect reduced motion for tab switches");
+        checkVisible();
+        options[pref::motion] = 1;
+        updateBackdrop(false);
         for (int i=0;i<20;++i) {
             click({pin,i%2});
-            BOOL shown = FALSE, hidden = TRUE;
-            auto& other = *tabs[i%2 ? 0 : 2];
-            check(current().controller && other.controller &&
-                  SUCCEEDED(current().controller->get_IsVisible(&shown)) && shown &&
-                  SUCCEEDED(other.controller->get_IsVisible(&hidden)) && !hidden,
-                  "Only the selected live page is visible");
+            checkVisible();
             pump(12);
         }
+        check(pump(1500,[&]{return !outgoing && !pageFade.layer;}),"Settle on the last selected tab");
+        checkVisible();
         RemoveWindowSubclass(content,observe,2);
         check(!changes && tabs.size()==4 && tabs[0]->view==firstView,"Keep the host visible across warm switches");
         auto mode = backdrop;

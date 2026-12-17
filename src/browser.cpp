@@ -82,6 +82,7 @@ void Browser::shutdown() {
     if (!ready) return;
     save();
     ready = false;
+    outgoing = 0;
     lifetime.reset();
     transfers.clear();
     pending.clear();
@@ -156,9 +157,12 @@ void Browser::select(int index) {
     if (index != prefs.active) {
         webFullscreen(false);
         previous = &current();
+        previous->awaitingPaint = false;
+        if (!outgoing && previous->pageReady && fadeOutPage(true)) outgoing = previous->view;
         prefs.active = index;
     }
     auto& t = current();
+    if (outgoing==t.view) outgoing = 0;
     t.lastActive = ++selection;
     if (!t.page.url.empty() && !t.live()) load(t);
     if (!minimized) display(t, true);
@@ -166,7 +170,7 @@ void Browser::select(int index) {
     selected();
     maintain();
     changed();
-    if (!t.pageReady) redraw(true);
+    if (!t.pageReady && !outgoing) redraw(true);
 }
 
 void Browser::openLaunch(const std::wstring& url) {
@@ -273,7 +277,7 @@ void Browser::retryPage() {
 
 void Browser::focusPage() {
     auto& t = current();
-    if (t.controller && !minimized && !covered)
+    if (t.controller && !minimized && !covered && !outgoing)
         t.controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     else SetFocus(window);
 }
@@ -420,6 +424,18 @@ void Browser::coverPage(bool value) {
     display(current(),!minimized);
 }
 
+void Browser::finishPageSwitch() {
+    if (!outgoing) return;
+    auto previous = find(outgoing);
+    outgoing = 0;
+    if (!ready) return;
+    display(current(),!minimized);
+    if (previous && previous!=&current()) display(*previous,false);
+    if (GetFocus()==window && current().pageReady) focusPage();
+    maintain();
+    redraw(true);
+}
+
 void Browser::display(Tab& t, bool show) {
     show = show && !covered;
     if (trimming && trimming==t.view) finishTrim();
@@ -428,7 +444,7 @@ void Browser::display(Tab& t, bool show) {
     if (!t.controller) return;
     if (show) t.controller->put_Bounds(bounds);
     if ((show || (&t==&current() && covered && !minimized)) && (t.sleeping || t.suspending)) resume(t);
-    t.controller->put_IsVisible(show);
+    t.controller->put_IsVisible(outgoing && !covered && !minimized ? t.view==outgoing : show);
     scheduleEco(t);
 }
 
@@ -462,7 +478,7 @@ void Browser::discard(Tab& t) {
     t.controller.Reset();
     t.web.Reset();
     t.loading = t.creating = t.sleeping = t.suspending = t.pageReady = false;
-    t.slow = false;
+    t.slow = t.awaitingPaint = false;
     t.openingAt = 0;
     t.audio = t.back = t.forward = t.edited = false;
     t.downloads = 0;
@@ -532,6 +548,7 @@ void Browser::suspend(Tab& t) {
 }
 
 void Browser::maintain(bool release) {
+    if (release && outgoing) finishPageSwitch();
     ULONGLONG now = GetTickCount64();
     auto& active = current();
     if (active.openingAt && !active.slow && !active.pageReady && !active.failed &&
@@ -548,7 +565,7 @@ void Browser::maintain(bool release) {
             redraw();
         }
         ++count;
-        if (!t->hiddenAt) continue;
+        if (!t->hiddenAt || (outgoing && t->view==outgoing)) continue;
         if (t->protectedPage()) {
             if (t->sleeping) resume(*t);
             continue;
@@ -715,15 +732,20 @@ void Browser::clearWebData(COREWEBVIEW2_BROWSING_DATA_KINDS kinds) {
 }
 
 void Browser::reveal(Tab& t) {
-    if (t.pageReady || t.page.url.empty()) return;
+    if (t.page.url.empty()) return;
+    if (t.pageReady) {
+        t.awaitingPaint = false;
+        if (&t==&current()) redraw();
+        return;
+    }
     t.pageReady = true;
-    t.openingAt = 0;
     t.slow = false;
     if (t.volume!=100) restoreVolume(t);
     if (&t==&current()) {
         redraw(true);
         if (GetFocus()==window) focusPage();
     }
+    t.openingAt = 0;
 }
 
 void Browser::attach(Tab& tab) {
@@ -763,6 +785,8 @@ void Browser::attach(Tab& tab) {
             if (trimming && trimming==t->view) finishTrim();
             args->get_NavigationId(&t->navigation);
             if (!t->pageReady && !t->openingAt) t->openingAt = GetTickCount64();
+            if (t->pageReady && !t->awaitingPaint && t==&current() && !outgoing)
+                t->awaitingPaint = fadeOutPage(false);
             t->loading = true;
             t->nextTrim = 0;
             t->lastTrimY = 0;
@@ -806,7 +830,7 @@ void Browser::attach(Tab& tab) {
         }), &token);
     auto showDocument = [this, activeView](auto* args) {
         auto* t = activeView();
-        if (!t || t->pageReady || t->page.url.empty()) return;
+        if (!t || (t->pageReady && !t->awaitingPaint) || t->page.url.empty()) return;
         UINT64 navigation = 0;
         if (FAILED(args->get_NavigationId(&navigation)) || !navigation || navigation!=t->navigation) return;
         reveal(*t);
@@ -988,7 +1012,7 @@ void Browser::attach(Tab& tab) {
                 if (take(raw) != t->page.url) return;
                 if (data.starts_with(L"media:") || data.starts_with(L"artwork:")) {
                     mediaMessage(*t,data);
-                } else if (data == L"paint" && t->navigation && t->loading) {
+                } else if (data==L"paint" && t->navigation && t->loading && (!t->pageReady || t->awaitingPaint)) {
                     reveal(*t);
                 } else if (data == L"activity") {
                     if (prefs.eco) scheduleEco(*t);
