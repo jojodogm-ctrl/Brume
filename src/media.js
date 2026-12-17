@@ -10,7 +10,7 @@
     let player, nativeAudio = false, watching = false, timer, last = '', previousImage = '';
     let cover, canvas, lastFrame = 0;
     let revision = 0, pendingLevel, levelUntil = 0;
-    let tracks = [], queueVersion = 0;
+    let tracks = [], queueVersion = 0, sentQueue = -1, songId = '', songCover;
 
     if (session) {
         const register = session.setActionHandler.bind(session);
@@ -76,49 +76,97 @@
         }
     }
 
-    function upcoming() {
-        const queue = document.querySelector('ytmusic-player-queue');
-        if (!queue) return [];
-        const rows = [...queue.querySelectorAll('ytmusic-player-queue-item')];
-        let current = rows.findIndex(row => row.hasAttribute('selected') ||
-            row.getAttribute('play-button-state') === 'playing' || row.getAttribute('aria-current') === 'true');
-        if (current < 0) {
-            const id = new URL(location.href).searchParams.get('v');
-            if (id) current = rows.findIndex(row => row.data?.videoId === id);
-        }
-        if (current < 0) return [];
-        const result = [];
-        for (let i=current+1; i<rows.length && result.length<6; ++i) {
-            const row = rows[i];
-            const title = row.querySelector('.song-title, #song-title')?.textContent.trim();
-            if (!title || row.hasAttribute('disabled')) continue;
-            const artist = row.querySelector('.byline, #byline')?.textContent.trim() || '';
-            result.push({row, title:title.slice(0,100), artist:artist.slice(0,60)});
-        }
-        return result;
+    function songText(text) {
+        return text?.simpleText || text?.runs?.map(run => run.text).join('') || '';
     }
 
     function readQueue() {
-        const next = upcoming();
-        if (next.length !== tracks.length || next.some((item,i) => item.row !== tracks[i].row ||
-                item.title !== tracks[i].title || item.artist !== tracks[i].artist)) ++queueVersion;
+        const queue = document.querySelector('ytmusic-player-queue#queue') ||
+            document.querySelector('ytmusic-player-queue');
+        const id = new URL(location.href).searchParams.get('v');
+        let items;
+        try {
+            items = queue?.queue?.getItems()?.map(item =>
+                (item?.playlistPanelVideoWrapperRenderer?.primaryRenderer || item)?.playlistPanelVideoRenderer);
+        } catch {}
+        let current = items?.findIndex(item => item?.selected) ?? -1;
+        if (current < 0 && id && items) current = items.findIndex(item => item?.videoId === id);
+        let rows;
+        if (current < 0 && queue) {
+            rows = [...queue.querySelectorAll('ytmusic-player-queue-item')];
+            current = rows.findIndex(row => row.hasAttribute('selected') ||
+                ['playing','paused'].includes(row.getAttribute('play-button-state')) ||
+                row.getAttribute('aria-current') === 'true');
+            if (current < 0 && id) current = rows.findIndex(row => row.data?.videoId === id);
+        }
+        const selected = rows ? rows[current]?.data : items?.[current];
+        const next = [];
+        if (current >= 0) {
+            const count = (rows || items).length;
+            for (let index=current+1; index<count; ++index) {
+                const row = rows?.[index];
+                const item = rows ? row.data : items[index];
+                if (row?.hasAttribute('disabled') || item?.isPlayable === false) continue;
+                const title = songText(item?.title) || row?.querySelector('.song-title, #song-title')?.textContent.trim();
+                if (!title) continue;
+                const artist = songText(item?.shortBylineText) || row?.querySelector('.byline, #byline')?.textContent.trim() || '';
+                next.push({index, id:item?.videoId, row, title:title.slice(0,100), artist:artist.slice(0,60)});
+            }
+        }
+        const key = selected?.videoId || id || '';
+        if (key !== songId || next.length !== tracks.length || next.some((item,i) => {
+            const old = tracks[i];
+            return item.index !== old.index || item.id !== old.id || item.title !== old.title || item.artist !== old.artist;
+        })) ++queueVersion;
+        songId = key;
+        songCover = selected?.thumbnail?.thumbnails?.at(-1)?.url;
         tracks = next;
-        return tracks.map(({title,artist}) => ({title,artist}));
+        return queue;
+    }
+
+    function playQueued(version, index) {
+        const queue = readQueue();
+        const track = tracks[index];
+        if (!queue || version !== queueVersion || !track) return;
+        const click = () => {
+            const row = track.row || queue.querySelectorAll('ytmusic-player-queue-item')[track.index];
+            if (!row?.isConnected || (track.id && row.data?.videoId && track.id !== row.data.videoId)) return;
+            const play = row.querySelector('#play-button, ytmusic-play-button-renderer, .play-button') ||
+                row.querySelector('.song-title, #song-title');
+            (play || row).click();
+        };
+        let dispatched = false;
+        if (!track.row && typeof queue.dispatch === 'function') {
+            try {
+                queue.dispatch({type:'SET_INDEX',payload:track.index});
+                dispatched = true;
+            } catch {}
+        }
+        if (!dispatched) click();
+        setTimeout(() => {
+            readQueue();
+            if (dispatched && version === queueVersion) click();
+            if (track.id && songId === track.id) {
+                if (player?.paused) player.play().catch(() => bridge.postMessage('media:blocked'));
+                else if (!player && session?.playbackState === 'paused') button('toggle')?.click();
+            }
+            refresh();
+        }, 350);
     }
 
     function draw(source, width, height) {
         if (!width || !height) return false;
         canvas ??= document.createElement('canvas');
-        canvas.width = 128;
-        canvas.height = 72;
+        canvas.width = music ? 96 : 128;
+        canvas.height = music ? 96 : 72;
         const ctx = canvas.getContext('2d', {willReadFrequently:true});
-        const scale = Math.max(128 / width, 72 / height);
-        const w = 128 / scale, h = 72 / scale;
+        const scale = Math.max(canvas.width / width, canvas.height / height);
+        const w = canvas.width / scale, h = canvas.height / scale;
         try {
-            ctx.drawImage(source, (width-w)/2, (height-h)/2, w, h, 0, 0, 128, 72);
-            const pixels = new Uint8Array(ctx.getImageData(0, 0, 128, 72).data.buffer);
+            ctx.drawImage(source, (width-w)/2, (height-h)/2, w, h, 0, 0, canvas.width, canvas.height);
+            const pixels = new Uint8Array(ctx.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
             const data = pixels.toBase64 ? pixels.toBase64() : btoa(String.fromCharCode(...pixels));
-            bridge.postMessage('frame:' + data);
+            bridge.postMessage((music ? 'frame:album:' : 'frame:') + data);
             return true;
         } catch {
             return false;
@@ -130,23 +178,33 @@
         lastFrame = performance.now();
         if (!spotify && !music && player?.videoWidth && !player.mediaKeys &&
             draw(player, player.videoWidth, player.videoHeight)) return;
+        const bar = music && document.querySelector(
+            'ytmusic-player-bar img.image, ytmusic-player-bar .image img, ytmusic-player-bar .thumbnail img');
         const art = meta?.artwork?.find(a => parseInt(a.sizes) >= 128) || meta?.artwork?.[0];
-        let url = art?.src || player?.poster || '';
-        if (!url && youtube) {
-            const video = new URL(location.href).searchParams.get('v');
-            if (/^[\w-]{11}$/.test(video || '')) url = 'https://i.ytimg.com/vi/' + video + '/mqdefault.jpg';
+        const urls = [songCover, bar?.currentSrc || bar?.src, art?.src, player?.poster];
+        if (youtube) {
+            const video = songId || new URL(location.href).searchParams.get('v');
+            if (/^[\w-]{11}$/.test(video || '')) urls.push('https://i.ytimg.com/vi/' + video + '/mqdefault.jpg');
         }
-        if (!url || url === previousImage) return;
-        previousImage = url;
-        if (!/^https:\/\/(?:i\d?\.ytimg\.com|lh\d+\.googleusercontent\.com|i\.scdn\.co|image-cdn-ak\.spotifycdn\.com)\//.test(url)) return;
-        const image = new Image();
-        cover = image;
-        image.crossOrigin = 'anonymous';
-        image.referrerPolicy = 'no-referrer';
-        image.onload = () => {
-            if (image === cover && watching) draw(image, image.naturalWidth, image.naturalHeight);
+        const candidates = [...new Set(urls.filter(url =>
+            /^https:\/\/(?:i\d?\.ytimg\.com|lh\d+\.googleusercontent\.com|i\.scdn\.co|image-cdn-ak\.spotifycdn\.com)\//.test(url)))];
+        const key = [meta?.title,meta?.artist,...candidates].join('\n');
+        if (key === previousImage) return;
+        previousImage = key;
+        const load = () => {
+            cover = null;
+            if (!candidates.length) return;
+            const image = new Image();
+            cover = image;
+            image.crossOrigin = 'anonymous';
+            image.referrerPolicy = 'no-referrer';
+            image.onload = () => {
+                if (image === cover && watching && !draw(image, image.naturalWidth, image.naturalHeight)) load();
+            };
+            image.onerror = () => { if (image === cover && watching) load(); };
+            image.src = candidates.shift();
         };
-        image.src = url;
+        load();
     }
 
     function refresh() {
@@ -180,7 +238,9 @@
         const current = player?.currentTime || 0, length = player?.duration || 0;
         const level = Math.round(volume * 100);
         if (level === pendingLevel || performance.now() >= levelUntil) pendingLevel = undefined;
-        const queue = music && watching ? readQueue() : undefined;
+        if (music && watching) readQueue();
+        const queue = music && watching && sentQueue !== queueVersion ?
+            tracks.map(({title,artist}) => ({title,artist})) : undefined;
         const state = JSON.stringify({
             title: (meta?.title || document.title).slice(0,160),
             artist: (meta?.artist || location.hostname).slice(0,100),
@@ -189,7 +249,10 @@
             next: !!button('nexttrack') || actions.has('nexttrack'),
             progress: length > 0 && isFinite(length) ? Math.round(1000 * current / length) : -1
         });
-        if (state !== last) bridge.postMessage('media:' + state);
+        if (state !== last) {
+            bridge.postMessage('media:' + state);
+            if (queue) sentQueue = queueVersion;
+        }
         last = state;
         preview(meta);
         if (pendingLevel !== undefined) timer = setTimeout(refresh, 100);
@@ -202,6 +265,8 @@
         if (command === 'watch' || command === 'hide') {
             watching = command === 'watch';
             previousImage = '';
+            cover = null;
+            sentQueue = -1;
             lastFrame = -1000;
             if (watching) refresh();
             else tracks = [];
@@ -214,8 +279,7 @@
         }
         if (command.startsWith('queue:') && music && watching) {
             const [,version,index] = command.split(':').map(Number);
-            readQueue();
-            if (version === queueVersion && tracks[index]) tracks[index].row.click();
+            playQueued(version, index);
         } else if (command.startsWith('volume:')) {
             const [,level,serial] = command.split(':').map(Number);
             if (!Number.isInteger(level) || level < 0 || level > 100 || !Number.isInteger(serial)) return;

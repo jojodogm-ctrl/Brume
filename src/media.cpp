@@ -20,8 +20,10 @@ int number(yyjson_val* state,const char* key,int limit) {
 }
 
 Icon frame(std::wstring_view data) {
-    constexpr int width = 128, height = 72;
-    BYTE pixels[width*height*4];
+    bool album = data.starts_with(L"album:");
+    if (album) data.remove_prefix(6);
+    int width = album ? 96 : 128, height = album ? 96 : 72;
+    BYTE pixels[128*72*4];
     DWORD length = sizeof(pixels);
     if (data.size()!=sizeof(pixels)*4/3 ||
         !CryptStringToBinaryW(data.data(),DWORD(data.size()),CRYPT_STRING_BASE64,pixels,&length,nullptr,nullptr) ||
@@ -84,12 +86,12 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
         scheduleEco(tab);
         return mediaChanged(tab,true);
     }
-    if (data.size()>8192) return;
+    if (data.size()>2*1024*1024) return;
     data.remove_prefix(6);
-    char json[32768];
-    int n = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,data.data(),int(data.size()),json,sizeof(json),nullptr,nullptr);
+    std::string json(data.size()*3,'\0');
+    int n = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,data.data(),int(data.size()),json.data(),int(json.size()),nullptr,nullptr);
     if (!n) return;
-    std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(yyjson_read(json,n,0),yyjson_doc_free);
+    std::unique_ptr<yyjson_doc,decltype(&yyjson_doc_free)> doc(yyjson_read(json.data(),n,0),yyjson_doc_free);
     if (!doc) return;
     auto state = yyjson_doc_get_root(doc.get());
     auto paused = yyjson_obj_get(state,"paused");
@@ -102,7 +104,10 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
         media.dismissed = false;
         changed = true;
     }
-    if (changed) media.preview.reset();
+    if (changed) {
+        media.preview.reset();
+        media.queueTop = 0;
+    }
     if (transition) media.pausedAt = yyjson_is_true(paused) ? GetTickCount64() : 0;
     media.title = std::move(title);
     media.artist = std::move(artist);
@@ -110,19 +115,19 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     if (GetTickCount64()<media.pendingUntil && number(state,"revision",INT_MAX)!=media.revision)
         volume = media.volume;
     else media.pendingUntil = 0;
-    std::vector<MediaSession::Track> queue;
     auto tracks = yyjson_obj_get(state,"queue");
-    size_t i,count;
-    yyjson_val* item;
-    yyjson_arr_foreach(tracks,i,count,item) {
-        if (i>=6) break;
-        auto name = label(item,"title");
-        if (name.empty()) break;
-        queue.push_back({std::move(name),label(item,"artist")});
+    bool queueChanged = yyjson_is_arr(tracks);
+    if (queueChanged) {
+        media.queue.clear();
+        size_t i,count;
+        yyjson_val* item;
+        yyjson_arr_foreach(tracks,i,count,item) {
+            auto name = label(item,"title");
+            if (name.empty()) break;
+            media.queue.push_back({std::move(name),label(item,"artist")});
+        }
+        media.queueVersion = number(state,"queueVersion",INT_MAX);
     }
-    bool queueChanged = media.queue!=queue;
-    media.queue = std::move(queue);
-    media.queueVersion = number(state,"queueVersion",INT_MAX);
     bool previous = yyjson_is_true(yyjson_obj_get(state,"previous"));
     bool next = yyjson_is_true(yyjson_obj_get(state,"next"));
     bool controls = previous!=media.previous || next!=media.next || (media.volume<0)!=(volume<0);

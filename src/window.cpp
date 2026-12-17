@@ -203,7 +203,8 @@ void Window::layoutPlayer() {
     if (!small && !compact && !media.queue.empty()) {
         float allowance = desired-base-queueHeader;
         if (options.playerHeight) allowance = std::min(allowance+playerRow/2,limit-base-queueHeader);
-        queueRows = std::clamp(int(allowance/playerRow),0,int(media.queue.size()));
+        queueRows = std::clamp(int(allowance/playerRow),0,std::min(6,int(media.queue.size())));
+        media.queueTop = std::clamp(media.queueTop,0,int(media.queue.size())-queueRows);
         if (queueRows) h += queueHeader+playerRow*queueRows;
     }
     mediaPanel = {8,height-44-h,sidebar-16,h};
@@ -231,9 +232,10 @@ void Window::layoutPlayer() {
         button(mediaVolume,32,101,w-74,22,L"Volume · Glisser ou utiliser la molette");
     }
     for (int i=0;i<queueRows;++i) {
-        auto& track = media.queue[i];
+        int index = media.queueTop+i;
+        auto& track = media.queue[index];
         button(mediaQueue,5,base+queueHeader+i*playerRow,w-10,playerRow,
-               track.title+L"\n"+track.artist,i);
+               track.title+L"\n"+track.artist,index);
     }
 }
 
@@ -271,7 +273,7 @@ void Window::mediaAction(Target target) {
     case mediaPrevious: t.web->PostWebMessageAsString(L"brume:media:previoustrack"); break;
     case mediaNext: t.web->PostWebMessageAsString(L"brume:media:nexttrack"); break;
     case mediaQueue:
-        if (target.row>=0 && target.row<queueRows && target.row<int(media.queue.size()))
+        if (target.row>=media.queueTop && target.row<media.queueTop+queueRows && target.row<int(media.queue.size()))
             t.web->PostWebMessageAsString((L"brume:media:queue:"+std::to_wstring(media.queueVersion)+
                                            L":"+std::to_wstring(target.row)).c_str());
         break;
@@ -1799,6 +1801,20 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         ScreenToClient(window, &pt);
         if (player>=0 && mediaPanel.Contains(pt.x/scale,pt.y/scale)) {
             auto& t = *tabs[player];
+            if (queueRows && pt.y/scale>=mediaPanel.GetBottom()-queueRows*playerRow-queueHeader) {
+                auto& media = t.media;
+                int delta = GET_WHEEL_DELTA_WPARAM(w);
+                int step = delta/WHEEL_DELTA;
+                if (!step) step = (delta>0)-(delta<0);
+                int top = std::clamp(media.queueTop-step,0,std::max(0,int(media.queue.size())-queueRows));
+                if (top!=media.queueTop) {
+                    media.queueTop = top;
+                    recalculate();
+                    invalidate(mediaPanel);
+                }
+                setHot(hit(pt));
+                return 0;
+            }
             if (t.web && t.media.volume>=0) {
                 int step = GET_WHEEL_DELTA_WPARAM(w)>0 ? 5 : -5;
                 setVolume(t,std::clamp(t.media.volume+step,0,100));

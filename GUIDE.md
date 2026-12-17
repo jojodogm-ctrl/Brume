@@ -22,7 +22,7 @@ The mini player appears above the sidebar footer when a page plays media. Click 
 
 The newest playing tab takes priority. Paused sessions stay accessible for up to ten minutes. Closing the card leaves playback running. When video frames are unavailable, the player can use cover art or the site icon. Protected content still requires support from the provider and WebView2.
 
-On YouTube Music, **À suivre** shows up to six upcoming tracks when the site exposes its queue. Click a title to play it in the background. The list shrinks when tabs need more room. Drag the top handle of the player to choose its size, or double-click to return to automatic sizing.
+On YouTube, hovering over a thumbnail does not open the player. On YouTube Music, **À suivre** shows up to six rows at a time. Scroll over the list to browse the available queue and click a song to play it in the background. Scroll above the list to adjust the volume. The player displays the current cover when available and shrinks when tabs need more room. Drag its top handle to choose a size, or double-click to return to automatic sizing.
 
 ## Signing in with another site
 

@@ -969,26 +969,65 @@ public:
             const location = new URL('https://music.youtube.com/watch?v=fixture');
             const navigator = {mediaSession:{metadata:{title:'Afterglow', artist:'North Coast'},
                 playbackState:'playing',setActionHandler(){}}};
+            const session = navigator.mediaSession;
+            function Image() {
+                const image = new window.Image();
+                Object.defineProperty(image,'src',{set(url) {
+                    const canvas = document.createElement('canvas');
+                    const ctx = canvas.getContext('2d');
+                    ctx.fillStyle = url.endsWith('Afterglow') ? '#ff5533' : '#3377ff';
+                    ctx.fillRect(0,0,canvas.width,canvas.height);
+                    image.setAttribute('src',canvas.toDataURL());
+                }});
+                return image;
+            }
             const queue = document.body.appendChild(document.createElement('ytmusic-player-queue'));
             queue.innerHTML = '<div id="contents"></div>';
-            ['Before','Afterglow','Golden Hour','Waterline','City Lights','Daybreak','At Sea','The Shore','Home']
+            ['Before','Afterglow','Golden Hour','Waterline','City Lights','Daybreak','At Sea','The Shore','Home','Another Day']
                 .forEach((title,i) => {
                     const row = queue.firstChild.appendChild(document.createElement('ytmusic-player-queue-item'));
-                    row.innerHTML = '<span class="song-title">'+title+'</span><span class="byline">North Coast</span>';
+                    row.innerHTML = '<button class="play-button"></button><span class="song-title">'+title+
+                        '</span><span class="byline">North Coast</span>';
                     if (i===1) row.setAttribute('selected','');
-                    row.onclick = () => {
+                    row.querySelector('button').onclick = () => {
                         queue.querySelector('[selected]').removeAttribute('selected');
                         row.setAttribute('selected','');
-                        navigator.mediaSession.metadata.title=title;
+                        session.metadata.title=title;
+                        session.playbackState='playing';
                     };
                 });
             const bar = document.body.appendChild(document.createElement('ytmusic-player-bar'));
-            bar.innerHTML='<button class="next-button"></button><button class="previous-button"></button>';
+            bar.innerHTML='<img class="image"><button id="play-pause-button"></button>'+
+                '<button class="next-button"></button><button class="previous-button"></button>';
+            bar.querySelector('button').onclick = () => {
+                session.playbackState = session.playbackState==='playing' ? 'paused' : 'playing';
+            };
+            Object.defineProperty(bar.querySelector('img'),'src',{get:()=>'https://lh3.googleusercontent.com/'+session.metadata.title});
+            window.useLongQueue = () => {
+                const list = Array.from({length:201},(_,i)=>({playlistPanelVideoRenderer:{
+                    videoId:'track-'+i,title:{runs:[{text:'Song '+i}]},shortBylineText:{simpleText:'North Coast'},
+                    selected:i===0
+                }}));
+                queue.queue = {getItems:()=>list};
+                queue.dispatch = ({type,payload}) => {
+                    if (type !== 'SET_INDEX') return;
+                    for (const item of list) item.playlistPanelVideoRenderer.selected=false;
+                    list[payload].playlistPanelVideoRenderer.selected=true;
+                    session.metadata.title='Song '+payload;
+                };
+            };
         )JS"+mediaScript()+L"})()";
         scriptResult(music.web.Get(),script.c_str());
         music.web->PostWebMessageAsString(L"brume:media:audible");
-        check(pump(4000,[&]{return music.media.queue.size()==6 && has({mediaQueue,id,0});}),"Read music queue");
-        check(music.media.queue.front().title==L"Golden Hour" && music.media.queue.back().title==L"The Shore",
+        auto cover = [&](bool first) {
+            auto image = music.media.preview;
+            Gdiplus::Color pixel;
+            return image && image->GetWidth()==96 && image->GetHeight()==96 &&
+                   image->GetPixel(48,48,&pixel)==Gdiplus::Ok && (first ? pixel.GetR()==255 : pixel.GetB()==255);
+        };
+        check(pump(4000,[&]{return music.media.queue.size()==8 && has({mediaQueue,id,0}) && cover(true);}),
+              "Read music queue and square player bar artwork");
+        check(music.media.queue.front().title==L"Golden Hour" && music.media.queue.back().title==L"Another Day",
               "List only upcoming tracks");
         screenshot(1280,820,1,L".deps/music.png");
         open({site.url(90),{}});
@@ -999,8 +1038,29 @@ public:
         check(pump(4000,[&]{return !music.media.queue.empty() && music.media.queue.front().title==L"Waterline";}) &&
               music.media.title==L"Afterglow","Ignore clicks on a removed queue item");
         click({mediaQueue,id,0});
-        check(pump(4000,[&]{return music.media.title==L"Waterline" && music.media.queue.size()==5;}) &&
+        check(pump(4000,[&]{return music.media.title==L"Waterline" && music.media.queue.size()==6 && cover(false);}) &&
               current().page.url==site.url(90),"Play a queued track without switching tabs");
+        scriptResult(music.web.Get(),L"useLongQueue()");
+        click({mediaToggle,id});
+        check(pump(4000,[&]{return music.media.pausedAt && music.media.queue.size()==200;}),
+              "Read a long queue while paused");
+        auto grip = center({mediaGrip,id});
+        auto wheel = [&](int steps) {
+            auto point = center({mediaQueue,id,music.media.queueTop});
+            POINT screen{LOWORD(point),HIWORD(point)};
+            ClientToScreen(window,&screen);
+            SendMessage(window,WM_MOUSEWHEEL,MAKEWPARAM(0,steps*WHEEL_DELTA),MAKELPARAM(screen.x,screen.y));
+        };
+        wheel(-220);
+        check(has({mediaQueue,id,199}) && !has({mediaQueue,id,0}) && center({mediaGrip,id})==grip,
+              "Scroll to the last track without resizing the player");
+        wheel(20);
+        int index = music.media.queueTop+2;
+        check(index==176 && has({mediaQueue,id,index}),"Scroll back through the queue");
+        click({mediaQueue,id,index});
+        check(pump(4000,[&]{return music.media.title==L"Song 177" && !music.media.pausedAt &&
+                                  !music.media.queueTop && music.media.queue.size()==23;}) &&
+              current().page.url==site.url(90),"Play the scrolled track in the background and reset the list");
         for (int i=0;i<24;++i) open({site.url(91+i),{}},true);
         check(!has({mediaQueue,id,0}) && has({mediaToggle,id}),"Compact the player when tabs need space");
         screenshot(1280,820,1,L".deps/music-folded.png");

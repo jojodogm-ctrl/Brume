@@ -653,7 +653,7 @@ void Window::drawPlayer(Graphics& g) {
         rounded(clip,preview,7);
         auto state = g.Save();
         g.SetClip(&clip,CombineModeIntersect);
-        float w = preview.Height*16/9;
+        float w = preview.Height*m.preview->GetWidth()/m.preview->GetHeight();
         g.DrawImage(m.preview.get(),RectF{preview.X+(thumb-w)/2,preview.Y,w,preview.Height});
         g.Restore(state);
     } else siteIcon(g,t.page,t.icon,preview.X+thumb/2,preview.Y+preview.Height/2,20);
@@ -690,13 +690,21 @@ void Window::drawPlayer(Graphics& g) {
     line(g,edge,r.X+12,start-queueHeader,r.GetRight()-12,start-queueHeader,1);
     text(g,L"À suivre",{r.X+12,start-queueHeader,70,queueHeader},11.5f,muted,bold);
     text(g,L"YouTube Music",{r.X+79,start-queueHeader,r.Width-91,queueHeader},10.5f,faint,body,StringAlignmentFar);
-    for (int i=0;i<queueRows && i<int(m.queue.size());++i) {
-        auto& track = m.queue[i];
+    int count = int(m.queue.size());
+    if (count>queueRows) {
+        float span = queueRows*playerRow-12;
+        float grip = std::max(12.f,span*queueRows/count);
+        float y = start+3+(span-grip)*m.queueTop/(count-queueRows);
+        box(g,{r.GetRight()-6,y,2,grip},1,Color(0x66ffffff));
+    }
+    for (int i=0;i<queueRows && i+m.queueTop<count;++i) {
+        int index = m.queueTop+i;
+        auto& track = m.queue[index];
         float top = start+i*playerRow;
-        if (hot==Target{mediaQueue,int(t.view),i}) {
+        if (hot==Target{mediaQueue,int(t.view),index}) {
             box(g,{r.X+5,top,r.Width-10,playerRow-3},7,highlight);
             triangle(r.X+19,top+15,1,light);
-        } else text(g,std::to_wstring(i+1),{r.X+7,top,22,30},11,faint,body,StringAlignmentCenter);
+        } else text(g,std::to_wstring(index+1),{r.X+4,top,28,30},index>=999 ? 9 : 11,faint,body,StringAlignmentCenter);
         text(g,track.title,{r.X+33,top+(track.artist.empty() ? 6 : 0),r.Width-45,16},11.8f,light,bold);
         text(g,track.artist,{r.X+33,top+15,r.Width-45,14},10.4f,faint);
     }
