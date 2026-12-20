@@ -1378,7 +1378,7 @@ public:
             window.seeks=[];
             Object.defineProperties(video,{
                 duration:{value:200},seekable:{value:{length:1}},
-                currentTime:{get:()=>seeks.at(-1) || 0,set:t=>seeks.push(t)}
+                currentTime:{get:()=>window.oldTime ?? seeks.at(-1) ?? 0,set:t=>seeks.push(t)}
             });
         })())JS");
         original.web->PostWebMessageAsString(L"brume:media:watch");
@@ -1409,6 +1409,18 @@ public:
         }
         click({mediaToggle,id});
         check(pump(3000,[&]{return original.media.pausedAt!=0;}),"Pause in the background");
+        scriptResult(original.web.Get(),LR"JS(window.oldTime=140;
+            document.querySelector('#movie_player video').dispatchEvent(new Event('seeked')))JS");
+        check(pump(2000,[&]{return original.media.progress==700;}),"Follow a seek made on the paused page");
+        auto restart = center({mediaSeek,id});
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,restart);
+        SendMessage(window,WM_LBUTTONUP,0,MAKELPARAM(0,HIWORD(restart)));
+        check(pump(2000,[&]{return !original.media.seekUntil;}) && original.media.progress==0,
+              "Keep zero while the media element still reports its old time");
+        scriptResult(original.web.Get(),LR"JS(delete window.oldTime;
+            document.querySelector('#movie_player video').dispatchEvent(new Event('seeked')))JS");
+        check(scriptResult(original.web.Get(),L"seeks.at(-1)")==L"0" && original.media.progress==0,
+              "Confirm the start of the paused track");
         maintain(true);
         check(original.live() && has({mediaToggle,id}) && current().page.url==site.url(86),"Keep paused controls and focus");
         click({mediaToggle,id});
@@ -1626,14 +1638,15 @@ public:
     void checkMusic(TestSite& site) {
         using enum Action;
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        visit(site.url(89));
+        prefs.pins[0] = {site.url(89),L"Music"};
+        openPin(0);
         wait(89);
         auto& music = current();
         int id = int(music.view);
         auto script = LR"JS((() => {
             const location = new URL('https://music.youtube.com/watch?v=fixture');
             const navigator = {mediaSession:{metadata:{title:'Afterglow', artist:'North Coast'},
-                playbackState:'playing',setActionHandler(){}}};
+                playbackState:'playing',setActionHandler(){},setPositionState(){}}};
             const session = navigator.mediaSession;
             function Image() {
                 const image = new window.Image();
@@ -1651,6 +1664,7 @@ public:
             ['Before','Afterglow','Golden Hour','Waterline','City Lights','Daybreak','At Sea','The Shore','Home','Another Day']
                 .forEach((title,i) => {
                     const row = queue.firstChild.appendChild(document.createElement('ytmusic-player-queue-item'));
+                    row.data = {videoId:'dom-'+i};
                     row.innerHTML = '<button class="play-button"></button><span class="song-title">'+title+
                         '</span><span class="byline">North Coast</span>';
                     if (i===1) row.setAttribute('selected','');
@@ -1661,6 +1675,11 @@ public:
                         session.playbackState='playing';
                     };
                 });
+            const first = queue.firstChild.firstChild;
+            queue.firstChild.appendChild(first.cloneNode(true)).data = first.data;
+            const mix = queue.appendChild(document.createElement('div'));
+            mix.id = 'automix-contents';
+            mix.innerHTML = '<ytmusic-player-queue-item><span class="song-title">Recommendation</span></ytmusic-player-queue-item>';
             const bar = document.body.appendChild(document.createElement('ytmusic-player-bar'));
             bar.innerHTML='<img class="image"><button id="play-pause-button"></button>'+
                 '<button class="next-button"></button><button class="previous-button"></button>';
@@ -1668,6 +1687,22 @@ public:
                 session.playbackState = session.playbackState==='playing' ? 'paused' : 'playing';
             };
             Object.defineProperty(bar.querySelector('img'),'src',{get:()=>'https://lh3.googleusercontent.com/'+session.metadata.title});
+            window.useShortQueue = () => {
+                const player = document.body.appendChild(document.createElement('ytmusic-player'));
+                player.innerHTML = '<div class="html5-video-player"></div>';
+                player.firstChild.getVideoData = () => ({video_id:'two'});
+                const item = (videoId,title,selected=false,playlistSetVideoId,playlistId='source') =>
+                    ({playlistPanelVideoRenderer:{videoId,title,selected,playlistSetVideoId,
+                        navigationEndpoint:{watchEndpoint:{playlistId}}}});
+                const song = item('one','First');
+                const list = [song,song,item('two','Same title'),{playlistPanelVideoWrapperRenderer:{
+                    primaryRenderer:item('three','Same title',false,'slot-a')}},
+                    item('three','Same title',false,'slot-b'),item('four','Last'),
+                    item('other','Outside',false,null,'radio'),
+                    {automixPreviewVideoRenderer:{}},item('mix','Recommended')];
+                queue.queue = {getItems:()=>list};
+                queue.dispatch = ({payload}) => { window.chosenIndex=payload; };
+            };
             window.useLongQueue = () => {
                 const list = Array.from({length:201},(_,i)=>({playlistPanelVideoRenderer:{
                     videoId:'track-'+i,title:{runs:[{text:'Song '+i}]},shortBylineText:{simpleText:'North Coast'},
@@ -1688,7 +1723,15 @@ public:
                     else session.metadata=null;
                 };
             };
-        )JS"+mediaScript()+L"})()";
+        )JS"+mediaScript()+LR"JS(
+            window.reportTime = (position,title) => {
+                if (title) session.metadata.title = title;
+                session.setPositionState({duration:200,position});
+            };
+            reportTime(140);
+            window.seeks = [];
+            session.setActionHandler('seekto', e => seeks.push(e.seekTime));
+        })())JS";
         scriptResult(music.web.Get(),script.c_str());
         music.web->PostWebMessageAsString(L"brume:media:audible");
         auto cover = [&](bool first) {
@@ -1698,7 +1741,9 @@ public:
                    image->GetPixel(48,48,&pixel)==Gdiplus::Ok && (first ? pixel.GetR()==255 : pixel.GetB()==255);
         };
         check(pump(4000,[&]{return music.media.queue.size()==10 && has({mediaQueue,id,2}) && cover(true);}),
-              "Read music queue and square player bar artwork");
+              "Read only the main music queue and square player bar artwork");
+        check(music.pinUrl==site.url(89) && has({pin,0}) && !has({tab,0}) && playingTab()==0,
+              "Control music from a pinned page");
         auto firstCover = music.media.preview;
         check(music.media.queueTop==2 && music.media.queue[2].title==L"Golden Hour" &&
               music.media.queue.front().title==L"Before" && music.media.playlist==L"Soirée 🎶",
@@ -1715,12 +1760,38 @@ public:
               "Keep the playlist position when docking from the window close button");
         open({site.url(90),{}});
         wait(90);
+        check(has({mediaSeek,id}) && music.media.progress>=700 && playingTab()==pinnedTab(site.url(89)),
+              "Keep the pinned timeline while browsing a regular tab");
+        auto point = center({mediaSeek,id});
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        SendMessage(window,WM_LBUTTONUP,0,MAKELPARAM(0,HIWORD(point)));
+        check(music.media.progress==0 && pump(3000,[&] {return !music.media.seekUntil;}) &&
+              scriptResult(music.web.Get(),L"seeks[0]")==L"0","Seek the background pin to zero");
+        scriptResult(music.web.Get(),L"reportTime(140)");
+        music.web->PostWebMessageAsString(L"brume:media:watch");
+        pump(400,[&] {
+            check(music.media.progress>=0 && music.media.progress<20,"Ignore a delayed position from before the restart");
+            return false;
+        });
+        scriptResult(music.web.Get(),L"reportTime(8)");
+        music.web->PostWebMessageAsString(L"brume:media:watch");
+        check(pump(2500,[&]{return music.media.progress>=40 && music.media.progress<60;}),
+              "Follow playback from the new position");
         auto stale = L"brume:media:queue:"+std::to_wstring(music.media.queueVersion)+L":2";
         scriptResult(music.web.Get(),L"document.querySelector('ytmusic-player-queue-item[selected]').nextElementSibling.remove()");
         music.web->PostWebMessageAsString(stale.c_str());
         check(pump(4000,[&]{return music.media.queue.size()==9 && music.media.queue[2].title==L"Waterline";}) &&
               music.media.title==L"Afterglow" && music.media.preview==firstCover,
               "Ignore clicks on a removed queue item and keep the current album cover");
+        click({mediaSeek,id});
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        SendMessage(window,WM_LBUTTONUP,0,MAKELPARAM(0,HIWORD(point)));
+        check(pump(2000,[&]{return !music.media.seekUntil;}) && music.media.progress<20 &&
+              scriptResult(music.web.Get(),L"seeks.length===3 && seeks[2]===0")==L"true","Keep the latest of two rapid seeks");
+        scriptResult(music.web.Get(),L"reportTime(100,'Other song')");
+        music.web->PostWebMessageAsString(L"brume:media:watch");
+        check(pump(2000,[&]{return music.media.title==L"Other song" && music.media.progress>=500;}),
+              "Accept a new track at the previous position with the same duration");
         auto originalGrip = center({mediaGrip,id});
         click({mediaQueue,id,2});
         check(pump(4000,[&]{return music.media.title==L"Waterline";}),"Start changing the queued track");
@@ -1737,9 +1808,16 @@ public:
         music.web->PostWebMessageAsString(L"brume:media:watch");
         check(pump(4000,[&]{return music.media.title==L"Waterline" && music.media.queueTop==3 && cover(false);}) &&
               current().page.url==site.url(90),"Play a queued track without switching tabs");
+        scriptResult(music.web.Get(),L"useShortQueue()");
+        music.web->PostWebMessageAsString(L"brume:media:watch");
+        check(pump(3000,[&]{return music.media.queue.size()==5 && music.media.playingIndex==1 && has({mediaQueue,id,3});}) &&
+              music.media.queue.back().title==L"Last","Prefer the playlist over a longer page and retain distinct entries");
+        click({mediaQueue,id,3});
+        check(pump(3000,[&]{return scriptResult(music.web.Get(),L"window.chosenIndex")==L"4";}),
+              "Dispatch the original queue index after removing a duplicate");
         scriptResult(music.web.Get(),L"useLongQueue()");
         click({mediaToggle,id});
-        check(pump(4000,[&]{return music.media.pausedAt && music.media.queue.size()==51;}),
+        check(pump(4000,[&]{return music.media.pausedAt && music.media.queue.size()==51 && center({mediaGrip,id})==originalGrip;}),
               "Read the first queue page while paused");
         auto grip = center({mediaGrip,id});
         auto wheel = [&](int steps) {
@@ -1835,7 +1913,8 @@ public:
               has({mediaToggle,id}) && has({mediaQueue,id,179}),
               "Retain the music controls and protect both sessions under memory pressure");
         screenshot(1280,820,1,L".deps/music-video.png");
-        select(0);
+        click({mediaOpen,id});
+        check(&current()==&music && tabs.size()==2 && current().pinUrl==site.url(89),"Return to the same pinned music page");
         click({mediaPreview,id,second});
         check(&current()==&video && scriptResult(video.web.Get(),L"!document.querySelector('video').paused")==L"true",
               "Open the companion without interrupting playback");

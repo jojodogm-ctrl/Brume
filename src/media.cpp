@@ -183,12 +183,15 @@ void Browser::mediaMessage(Tab& tab,std::wstring_view data) {
     bool seekable = timeline>=0 && media.duration>0 && yyjson_is_true(yyjson_obj_get(state,"seekable"));
     bool controls = previous!=media.previous || next!=media.next || (media.volume<0)!=(volume<0) ||
                     seekable!=media.seekable || timeline!=media.timeline;
+    if (timeline!=media.timeline || now>=media.seekUntil || number(state,"seekRevision",INT_MAX)==media.seekRevision) {
+        media.progress = number(state,"progress",1000);
+        media.seekUntil = 0;
+    }
     media.timeline = timeline;
     media.seekable = seekable;
     media.volume = volume;
     media.previous = previous;
     media.next = next;
-    media.progress = number(state,"progress",1000);
     if (transition || changed) scheduleEco(tab);
     mediaChanged(tab,transition || controls || changed || queueChanged);
 }

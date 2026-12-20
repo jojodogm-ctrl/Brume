@@ -56,6 +56,8 @@ Music keeps the controls when a video starts in another tab. Click the second pr
 
 On YouTube, hovering over a thumbnail does not open the player. On YouTube Music, Spotify and Deezer, the playlist opens on upcoming songs. Scroll up to replay an earlier track or down to request more tracks. Click a song to play it in the background. The header shows the playlist name when available. Some services only expose tracks while their queue or playlist is open. Use **Afficher la playlist** when offered, or open the queue on the site.
 
+You can keep YouTube Music in a pinned site and use the same controls while browsing another tab. The mini player skips the recommendations below the queue and filters duplicate rows. This only affects the preview. Your saved playlist stays unchanged.
+
 The player holds its size while the queue refreshes. Scroll above the list to adjust the volume. Drag the top handle to reveal or hide controls and tracks gradually. Brume remembers the height when you release the handle. Double-click it to let the player shrink automatically when tabs need more room.
 
 Drag the cover or title outside Brume to place the player on another screen. You can also pull the top handle sideways. In icon mode, drag the play button. The floating player keeps its size and stays above other windows even when Brume is minimized. Move it by its top handle, cover or title. Drop it back inside Brume or close the floating window to return it to the sidebar without interrupting playback. This also restores a hidden sidebar.

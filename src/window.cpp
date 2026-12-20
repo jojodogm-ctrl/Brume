@@ -539,8 +539,14 @@ void Window::seekAt(int x, bool commit) {
     if (!t.web || !m.seekable || seekTimeline!=m.timeline || pressed.index!=int(t.view)) return;
     seekValue = std::clamp(int(std::lround((x/playerScale()-track->box.X)*1000/track->box.Width)),0,1000);
     if (commit) {
-        auto command = L"brume:media:seek:"+std::to_wstring(seekTimeline)+L":"+std::to_wstring(seekValue);
-        if (SUCCEEDED(t.web->PostWebMessageAsString(command.c_str()))) m.progress = seekValue;
+        int serial = m.seekRevision==INT_MAX ? 1 : m.seekRevision+1;
+        auto command = L"brume:media:seek:"+std::to_wstring(seekTimeline)+L":"+std::to_wstring(seekValue)+
+                       L":"+std::to_wstring(serial);
+        if (SUCCEEDED(t.web->PostWebMessageAsString(command.c_str()))) {
+            m.progress = seekValue;
+            m.seekRevision = serial;
+            m.seekUntil = GetTickCount64()+2000;
+        }
     }
     invalidatePlayer();
 }

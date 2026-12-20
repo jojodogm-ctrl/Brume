@@ -42,7 +42,8 @@ struct MediaSession {
     ULONGLONG order = 0, pausedAt = 0, pendingUntil = 0;
     ULONGLONG queueUntil = 0, artworkUntil = 0, moreUntil = 0, headerUntil = 0;
     int revision = 0, queueVersion = -1, queueTop = 0, playingIndex = -1;
-    int timeline = -1, duration = 0;
+    ULONGLONG seekUntil = 0;
+    int timeline = -1, duration = 0, seekRevision = 0;
     bool seekable = false;
     int progress = -1, volume = -1, restoreVolume = 75;
     int rampLevel = 0, rampSteps = 0;
