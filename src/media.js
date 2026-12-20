@@ -27,7 +27,7 @@
 
     function stalePosition(time, length) {
         return pendingSeek && performance.now()<pendingSeek.until && length===pendingSeek.length &&
-            Math.abs(time-pendingSeek.from)<3 && Math.abs(time-pendingSeek.time)>2;
+            (time===pendingSeek.reported || Math.abs(time-pendingSeek.from)<3) && Math.abs(time-pendingSeek.time)>2;
     }
 
     if (session) {
@@ -424,9 +424,9 @@
                 seekable:!!player.seekable.length || actions.has('seekto')};
         }
         if (position && Number.isFinite(position.duration) && actions.has('seekto')) {
+            const reported = position.position ?? 0;
             const elapsed = session.playbackState==='playing' ? (performance.now()-position.at)/1000 : 0;
-            return {length:position.duration,current:(position.position || 0)+elapsed*(position.playbackRate || 1),
-                seekable:true};
+            return {length:position.duration,reported,current:reported+elapsed*(position.playbackRate || 1),seekable:true};
         }
         return {length:0,current:0,seekable:false};
     }
@@ -441,7 +441,7 @@
             if (player?.seekable.length) player.currentTime = seekTime;
             else actions.get('seekto')({action:'seekto',seekTime,fastSeek:false});
             const now = performance.now();
-            pendingSeek = {time:seekTime, from:state.current, length:state.length, until:now+1500};
+            pendingSeek = {time:seekTime, from:state.current, reported:state.reported, length:state.length, until:now+1500};
             if (position || !player?.seekable.length)
                 position = {...position,duration:state.length,position:seekTime,at:now};
         } catch { pendingSeek = null; }

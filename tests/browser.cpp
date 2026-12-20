@@ -1645,6 +1645,8 @@ public:
         int id = int(music.view);
         auto script = LR"JS((() => {
             const location = new URL('https://music.youtube.com/watch?v=fixture');
+            let elapsed = 0;
+            const performance = {now:()=>window.performance.now()+elapsed};
             const navigator = {mediaSession:{metadata:{title:'Afterglow', artist:'North Coast'},
                 playbackState:'playing',setActionHandler(){},setPositionState(){}}};
             const session = navigator.mediaSession;
@@ -1729,6 +1731,7 @@ public:
                 session.setPositionState({duration:200,position});
             };
             reportTime(140);
+            elapsed += 5000;
             window.seeks = [];
             session.setActionHandler('seekto', e => seeks.push(e.seekTime));
         })())JS";
@@ -1760,7 +1763,7 @@ public:
               "Keep the playlist position when docking from the window close button");
         open({site.url(90),{}});
         wait(90);
-        check(has({mediaSeek,id}) && music.media.progress>=700 && playingTab()==pinnedTab(site.url(89)),
+        check(has({mediaSeek,id}) && music.media.progress>=725 && playingTab()==pinnedTab(site.url(89)),
               "Keep the pinned timeline while browsing a regular tab");
         auto point = center({mediaSeek,id});
         SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,point);
