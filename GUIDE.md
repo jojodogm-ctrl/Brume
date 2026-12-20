@@ -64,6 +64,8 @@ Drag the cover or title outside Brume to place the player on another screen. You
 
 Allow user-initiated windows in the permissions settings. Brume keeps the originating tab alive while the sign-in tab is connected. The provider can return the result and close its window. Restrictions set by the provider, including opener isolation, still apply.
 
+To finish signing in to a Windows app, keep the return page in the active tab. When prompted, check the app name and choose **Open** to continue or **Cancel** to stay in Brume. If the app does not open, check its link association in Windows settings and try the site's return link again.
+
 ## Extensions and memory
 
 The puzzle button lists all active extensions, including icons that no longer fit in the toolbar. Click a name to open the extension or its pin to change visibility. The header hides or restores all icons without disabling anything. The footer opens the store. With no active extensions the puzzle opens the store directly.

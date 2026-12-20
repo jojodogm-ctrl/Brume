@@ -1849,6 +1849,62 @@ public:
         std::puts("Music queue, background selection, automatic and manual player sizing passed");
     }
 
+    void checkAppLinks(TestSite& site) {
+        auto scheme = L"brume-test-"+std::to_wstring(GetCurrentProcessId());
+        auto path = L"Software\\Classes\\"+scheme;
+        HKEY key = nullptr;
+        DWORD disposition = 0;
+        check(RegCreateKeyExW(HKEY_CURRENT_USER,path.c_str(),0,nullptr,0,KEY_WRITE,nullptr,&key,&disposition)==ERROR_SUCCESS &&
+              disposition==REG_CREATED_NEW_KEY,"Create a temporary app protocol");
+        auto cleanup = [&](HKEY handle) {
+            RegCloseKey(handle);
+            RegDeleteTreeW(HKEY_CURRENT_USER,path.c_str());
+        };
+        std::unique_ptr<HKEY__,decltype(cleanup)> registration(key,cleanup);
+        auto write = [&](LPCWSTR subkey,LPCWSTR name,const std::wstring& value) {
+            check(RegSetKeyValueW(key,subkey,name,REG_SZ,value.c_str(),DWORD((value.size()+1)*sizeof(wchar_t)))==ERROR_SUCCESS,
+                  "Register the test app");
+        };
+        write(nullptr,nullptr,L"URL:Brume test");
+        write(nullptr,L"URL Protocol",L"");
+        write(L"shell\\open\\command",nullptr,L"\""+(testDirectory()/"test-app.exe").wstring()+L"\" \"%1\"");
+        auto url = scheme+L"://login/callback?code=one%2Btwo&state=state#return";
+        check(isAppLink(url) && !isWebUrl(url) && launchTarget(url).empty() && address(url).empty(),
+              "Accept app links only from web pages");
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        visit(site.url(85));
+        wait(85);
+        auto& tab = current();
+        auto api = QUERY(tab.web.Get(),ICoreWebView2_18);
+        check(api.Get(),"External app prompt support");
+        auto requests = std::make_shared<std::vector<std::wstring>>();
+        tab.listen(api.Get(),&ICoreWebView2_18::add_LaunchingExternalUriScheme,&ICoreWebView2_18::remove_LaunchingExternalUriScheme,
+            HANDLER(ICoreWebView2LaunchingExternalUriSchemeEventHandler,
+            [requests](auto*,auto* args) {
+                BOOL blocked = true;
+                args->get_Cancel(&blocked);
+                args->put_Cancel(TRUE);
+                LPWSTR raw = nullptr;
+                if (!blocked && SUCCEEDED(args->get_Uri(&raw)) && raw) requests->emplace_back(raw);
+                CoTaskMemFree(raw);
+            }));
+        pageValue((L"location.replace('"+url+L"')").c_str());
+        check(pump(4000,[&]{return requests->size()==1;}) && requests->front()==url,"Pass the full sign-in return to WebView2");
+        pageValue((L"const link=document.getElementById('popup');link.href='"+url+
+                   L"';link.style='position:fixed;left:0;top:0;width:90px;height:60px'").c_str());
+        pump(350);
+        tab.web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",
+            LR"({"type":"mousePressed","x":10,"y":10,"button":"left","buttons":1,"clickCount":1})",nullptr);
+        tab.web->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",
+            LR"({"type":"mouseReleased","x":10,"y":10,"button":"left","buttons":0,"clickCount":1})",nullptr);
+        check(pump(4000,[&]{return requests->size()==2;}) && requests->back()==url,"Prompt for an app link targeting a new tab");
+        save();
+        auto state = loadSession(profileDirectory()/"session.dat");
+        check(tabs.size()==1 && !tab.loading && tab.page.url==site.url(85) && state.tabs.size()==1 &&
+              state.tabs.front().url==site.url(85),"Keep the web page after declining app links");
+        std::puts("External app callbacks, popup links and cancellation passed");
+    }
+
     void checkSignIn(TestSite& site) {
         TestSite provider;
         prefs.limit = 1;
@@ -4075,6 +4131,7 @@ int run() {
         check(std::filesystem::create_directory(signin),"Sign-in profile");
         Harness app(signin);
         check(app.create(),"Create popup window");
+        app.checkAppLinks(site);
         app.checkSignIn(site);
     }
     {

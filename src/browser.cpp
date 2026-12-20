@@ -968,15 +968,36 @@ void Browser::attach(Tab& tab,bool moved) {
             if (activeView()) filterPermission(args);
         }));
 
+    auto v18 = QUERY(web,ICoreWebView2_18);
+    auto appLinkSource = [this,activeView,supported=bool(v18)](const std::wstring& url) -> Tab* {
+        auto* t = activeView();
+        if (!supported || !t || t!=&current() || minimized || covered || !isWebUrl(t->page.url)) return nullptr;
+        return isAppLink(url) ? t : nullptr;
+    };
+    if (v18) {
+        tab.listen(v18.Get(),&ICoreWebView2_18::add_LaunchingExternalUriScheme,&ICoreWebView2_18::remove_LaunchingExternalUriScheme,
+            HANDLER(ICoreWebView2LaunchingExternalUriSchemeEventHandler,
+            [appLinkSource](auto*,auto* args) {
+                LPWSTR raw = nullptr, source = nullptr;
+                args->get_Uri(&raw);
+                auto url = take(raw);
+                auto hr = args->get_InitiatingOrigin(&source);
+                auto origin = take(source);
+                if (!appLinkSource(url) || FAILED(hr) || (!origin.empty() && !isWebUrl(origin)))
+                    args->put_Cancel(TRUE);
+            }));
+    }
     tab.listen(web,&ICoreWebView2::add_NavigationStarting,&ICoreWebView2::remove_NavigationStarting,
         HANDLER(ICoreWebView2NavigationStartingEventHandler,
-        [this, activeView](auto*, auto* args) {
+        [this,activeView,appLinkSource](auto*, auto* args) {
             auto* t = activeView();
             LPWSTR raw = nullptr;
             args->get_Uri(&raw);
             auto url = take(raw);
             bool local = t && url.starts_with(L"file:///") && url==t->page.url;
             if (!t || (!local && !isWebUrl(url) && !(t->popup && url==L"about:blank"))) {
+                // WebView2 prompts after NavigationStarting without replacing the document.
+                if (appLinkSource(url)) return;
                 args->put_Cancel(TRUE);
                 if (t) notify(L"Adresse non prise en charge");
                 return;
@@ -1087,7 +1108,7 @@ void Browser::attach(Tab& tab,bool moved) {
         }));
     tab.listen(web,&ICoreWebView2::add_NewWindowRequested,&ICoreWebView2::remove_NewWindowRequested,
         HANDLER(ICoreWebView2NewWindowRequestedEventHandler,
-        [this, activeView](auto*, auto* args) {
+        [this,activeView,appLinkSource](auto*, auto* args) {
             args->put_Handled(TRUE);
             BOOL user = false;
             args->get_IsUserInitiated(&user);
@@ -1095,7 +1116,16 @@ void Browser::attach(Tab& tab,bool moved) {
             LPWSTR raw = nullptr;
             args->get_Uri(&raw);
             auto url = take(raw);
-            if (!isWebUrl(url) && !url.empty() && url!=L"about:blank") return;
+            if (!isWebUrl(url) && !url.empty() && url!=L"about:blank") {
+                auto* source = appLinkSource(url);
+                if (!source) return;
+                queue([this,appLinkSource,url,navigation=source->navigation] {
+                    auto* t = appLinkSource(url);
+                    if (!t || t->navigation!=navigation) return;
+                    if (FAILED(t->web->Navigate(url.c_str()))) notify(L"Adresse non prise en charge");
+                });
+                return;
+            }
             bool background = options[pref::popup]==1 || GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MBUTTON) < 0;
             auto request = std::make_shared<WindowRequest>();
             request->args = args;
@@ -1127,11 +1157,6 @@ void Browser::attach(Tab& tab,bool moved) {
                     if (tabs[i].get()==t) return close(i);
             });
         }));
-    if (auto v18 = QUERY(web, ICoreWebView2_18)) {
-        tab.listen(v18.Get(),&ICoreWebView2_18::add_LaunchingExternalUriScheme,&ICoreWebView2_18::remove_LaunchingExternalUriScheme,
-            HANDLER(ICoreWebView2LaunchingExternalUriSchemeEventHandler,
-            [](auto*, auto* args) { args->put_Cancel(TRUE); }));
-    }
     tab.listen(tab.controller.Get(),&ICoreWebView2Controller::add_AcceleratorKeyPressed,&ICoreWebView2Controller::remove_AcceleratorKeyPressed,
         HANDLER(ICoreWebView2AcceleratorKeyPressedEventHandler,
         [this, activeView](auto*, auto* args) {

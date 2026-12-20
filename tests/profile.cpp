@@ -73,6 +73,11 @@ void addresses() {
     assert(address(wstring(1, wchar_t(0xd800))).empty());
     assert(address(wstring(17000, L'x')).empty());
     assert(address(wstring(6000, L'?')).empty());
+    for (auto url : {L"HTTPS:bad",L"http://example.org",L"FiLe:///C:/test",L"C:\\test",L"data:text/html,test",
+                     L"javascript:alert(1)",L"blob:https://example.org/id",L"about:blank",L"chrome://settings",
+                     L"shell:AppsFolder",L"search-ms:query=test",L"ms-settings:privacy",L"mailto:bad\naddress",
+                     L"mailto:\"test\"",L"mailto:\\test",L"not a scheme:open",L"brume-unregistered://login"})
+        assert(!isAppLink(url));
 }
 
 void sensitiveUrls() {

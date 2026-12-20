@@ -214,6 +214,23 @@ bool isWebUrl(const wstring& url) {
     return !hostName(url).empty();
 }
 
+bool isAppLink(wstring_view url) {
+    auto colon = url.find(L':');
+    if (colon<2 || colon>255 || url.size()>maxUrl || url.find_first_of(L" \\<>\"")!=url.npos ||
+        std::any_of(url.begin(),url.end(),control)) return false;
+    auto scheme = url.substr(0,colon);
+    if (!iswalpha(scheme.front()) ||
+        scheme.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")!=scheme.npos)
+        return false;
+    for (auto prefix : {L"http:",L"https:",L"ftp:",L"file:",L"filesystem:",L"blob:",L"data:",L"about:",
+                        L"javascript:",L"vbscript:",L"view-source:",L"chrome:",L"chrome-extension:",L"edge:",
+                        L"devtools:",L"shell:",L"search:",L"search-ms:",L"ms-settings:",L"ms-appinstaller:",
+                        L"ms-msdt:",L"ms-officecmd:",L"microsoft-edge:"})
+        if (startsWith(url,prefix)) return false;
+    return RegGetValueW(HKEY_CLASSES_ROOT,wstring(scheme).c_str(),L"URL Protocol",RRF_RT_REG_SZ,
+                        nullptr,nullptr,nullptr)==ERROR_SUCCESS;
+}
+
 bool isSensitiveUrl(wstring_view url) {
     auto prefix = protocol(url);
     if (!prefix) return false;
