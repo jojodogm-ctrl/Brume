@@ -26,7 +26,8 @@ enum class Action {
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
     sidebarGrip, mediaGrip, mediaOpen, mediaPreview, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaSeek, mediaPlaylist, mediaQueue,
     previous, first, last, zoomIn, zoomOut, zoomReset, fold, closeTree, unloadTree, makeRoot, openChild,
-    bookmarks, barEntry, extensionButton, toggleShortcut, density, eco, showMemory, addBookmark, openPdf,
+    bookmarks, barEntry, barFolder, barMore, newFolder, renameFolder, removeFolder, folderField,
+    extensionButton, toggleShortcut, density, eco, showMemory, addBookmark, openPdf,
     favorites, history, importer, addons, leaveHub, filter, openEntry, saveEntry,
     eraseEntry, clearHistory, pageUp, pageDown, pickSource, pickFolder, pickFile,
     category, commitImport, cancelImport, importWarnings, installLite, installClassic, installLocal, toggleExtension,
@@ -283,6 +284,12 @@ private:
         float width;
     };
     std::vector<BarLink> links;
+    struct BarFolder {
+        std::wstring name;
+        float width;
+    };
+    std::vector<BarFolder> folders;
+    std::wstring editingFolder;
     bool onBar(const std::wstring& url) const override;
     void updateShortcuts(const std::vector<Extension>& items);
     std::wstring volumeId() const;
@@ -430,8 +437,11 @@ private:
     static LRESULT CALLBACK editProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
     void editMenu(POINT pt);
     void popup(Target target, POINT pt);
+    void folderMenu(Target target, POINT pt);
+    void refreshBookmarks();
+    void openFavorite(const Page& page);
     void editFavorite(Action action, const Page& page);
-    void addFavorite(const Page& page, const Icon& icon);
+    void addFavorite(const Page& page, const Icon& icon, int folder = -1);
     void togglePin(const Page& page, const Icon& icon = {});
     void putPin(Page page, const Icon& icon, int position);
     Target dropTarget(POINT pt) const;

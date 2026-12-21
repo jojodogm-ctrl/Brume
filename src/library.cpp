@@ -22,7 +22,15 @@ struct Database {
              "title TEXT,visited INTEGER,PRIMARY KEY(kind,url));"
              "CREATE INDEX IF NOT EXISTS recent ON pages(kind,visited DESC);"
              "CREATE TABLE IF NOT EXISTS hidden_bookmarks (url TEXT PRIMARY KEY);"
+             "CREATE TABLE IF NOT EXISTS folders (name TEXT PRIMARY KEY NOT NULL);"
              "CREATE TABLE IF NOT EXISTS bookmark_folders (url TEXT PRIMARY KEY,folder TEXT NOT NULL);"
+             "CREATE INDEX IF NOT EXISTS by_folder ON bookmark_folders(folder);"
+             "CREATE TRIGGER IF NOT EXISTS register_folder AFTER INSERT ON bookmark_folders "
+             "BEGIN INSERT OR IGNORE INTO folders(name) VALUES(NEW.folder); END;"
+             "CREATE TRIGGER IF NOT EXISTS rename_folder AFTER UPDATE OF name ON folders "
+             "BEGIN UPDATE bookmark_folders SET folder=NEW.name WHERE folder=OLD.name; END;"
+             "CREATE TRIGGER IF NOT EXISTS unlink_folder AFTER DELETE ON folders "
+             "BEGIN DELETE FROM bookmark_folders WHERE folder=OLD.name; END;"
              "CREATE TRIGGER IF NOT EXISTS remove_bookmark_folder AFTER DELETE ON pages WHEN OLD.kind=1 "
              "BEGIN DELETE FROM bookmark_folders WHERE url=OLD.url; END;"
              "CREATE TRIGGER IF NOT EXISTS remove_hidden_bookmark AFTER DELETE ON pages WHEN OLD.kind=1 "
@@ -60,7 +68,20 @@ struct Database {
         auto p = static_cast<const wchar_t*>(sqlite3_column_text16(statement,col));
         return p ? p : L"";
     }
+    bool assignFolder(const std::wstring& url, const std::wstring& name) {
+        if (!prepare(name.empty() ? "DELETE FROM bookmark_folders WHERE url=?1" :
+            "INSERT INTO bookmark_folders(url,folder) SELECT url,?2 FROM pages WHERE kind=1 AND url=?1 "
+            "AND EXISTS(SELECT 1 FROM folders WHERE name=?2) "
+            "ON CONFLICT(url) DO UPDATE SET folder=excluded.folder")) return false;
+        bind(1,url);
+        if (!name.empty()) bind(2,name);
+        return sqlite3_step(statement)==SQLITE_DONE && (name.empty() || sqlite3_changes(db)==1);
+    }
 };
+}
+
+Library::Library(std::filesystem::path file) : path(std::move(file)) {
+    Database(path).exec("INSERT OR IGNORE INTO folders(name) SELECT DISTINCT folder FROM bookmark_folders WHERE folder<>''");
 }
 
 std::vector<DownloadRecord> Library::recentDownloads() const {
@@ -150,7 +171,36 @@ void Library::separatePins(const std::vector<Page>& pins) const {
     connection.exec("PRAGMA user_version=1; COMMIT");
 }
 
-bool Library::addToBar(const Page& page) const {
+std::vector<std::wstring> Library::folders() const {
+    Database db(path);
+    std::vector<std::wstring> names;
+    if (db.prepare("SELECT name FROM folders ORDER BY rowid DESC"))
+        while (sqlite3_step(db.statement)==SQLITE_ROW) names.push_back(db.string(0));
+    return names;
+}
+
+bool Library::saveFolder(const std::wstring& name, const std::wstring& previous) const {
+    if (name.empty() || name.size()>512 || name.find_first_not_of(L" \t\r\n")==std::wstring::npos) return false;
+    Database connection(path);
+    if (!connection.prepare(previous.empty() ? "INSERT INTO folders(name) VALUES(?)" :
+                                             "UPDATE folders SET name=? WHERE name=?")) return false;
+    connection.bind(1,name);
+    if (!previous.empty()) connection.bind(2,previous);
+    return sqlite3_step(connection.statement)==SQLITE_DONE && sqlite3_changes(connection.db)==1;
+}
+
+bool Library::removeFolder(const std::wstring& name) const {
+    Database connection(path);
+    if (!connection.prepare("DELETE FROM folders WHERE name=?")) return false;
+    connection.bind(1,name);
+    return sqlite3_step(connection.statement)==SQLITE_DONE && sqlite3_changes(connection.db)==1;
+}
+
+bool Library::moveBookmark(const std::wstring& url, const std::wstring& folder) const {
+    return isWebUrl(url) && !isSensitiveUrl(url) && Database(path).assignFolder(url,folder);
+}
+
+bool Library::addToBar(const Page& page, const std::wstring& folder) const {
     if (!isWebUrl(page.url) || isSensitiveUrl(page.url)) return false;
     Database connection(path);
     if (!connection.exec("BEGIN IMMEDIATE") || !connection.prepare(
@@ -163,11 +213,12 @@ bool Library::addToBar(const Page& page) const {
     if (sqlite3_step(connection.statement)!=SQLITE_DONE ||
         !connection.prepare("DELETE FROM hidden_bookmarks WHERE url=?")) return false;
     connection.bind(1,page.url);
-    return sqlite3_step(connection.statement)==SQLITE_DONE && connection.exec("COMMIT");
+    return sqlite3_step(connection.statement)==SQLITE_DONE && connection.assignFolder(page.url,folder) &&
+           connection.exec("COMMIT");
 }
 
 std::vector<Visit> Library::search(bool bookmarks, const std::wstring& query, int offset, int rows,
-                                   bool barOnly) const {
+                                   bool barOnly, const std::wstring* folder) const {
     std::vector<Visit> result;
     Database connection(path);
     if (!connection.filterUrls() || !connection.prepare(
@@ -175,6 +226,7 @@ std::vector<Visit> Library::search(bool bookmarks, const std::wstring& query, in
         "ON pages.kind=1 AND f.url=pages.url WHERE kind=?1 AND NOT sensitive_url(pages.url) AND "
         "(?2='' OR instr(lower(pages.url),lower(?2)) OR instr(lower(title),lower(?2)) OR instr(lower(folder),lower(?2))) "
         "AND (?5=0 OR NOT EXISTS(SELECT 1 FROM hidden_bookmarks h WHERE h.url=pages.url)) "
+        "AND (?6 IS NULL OR COALESCE(folder,'')=?6) "
         "ORDER BY visited DESC,pages.rowid DESC LIMIT ?3 OFFSET ?4")) return result;
     auto stmt = connection.statement;
     sqlite3_bind_int(stmt,1,bookmarks);
@@ -182,6 +234,7 @@ std::vector<Visit> Library::search(bool bookmarks, const std::wstring& query, in
     sqlite3_bind_int(stmt,3,rows);
     sqlite3_bind_int(stmt,4,offset);
     sqlite3_bind_int(stmt,5,barOnly);
+    if (folder) connection.bind(6,*folder);
     while (sqlite3_step(stmt)==SQLITE_ROW) {
         Page page{connection.string(0),connection.string(1)};
         if (isWebUrl(page.url)) result.push_back({std::move(page),sqlite3_column_int64(stmt,2),connection.string(3)});

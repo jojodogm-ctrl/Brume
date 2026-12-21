@@ -98,19 +98,29 @@ bool Window::onBar(const std::wstring& url) const {
 
 void Window::readBookmarks() {
     links.clear();
+    folders.clear();
     if (!prefs.bookmarkBar) return;
-    auto items = library.search(true,L"",0,32,true);
-    if (items.empty()) return;
+    const std::wstring root;
+    auto items = library.search(true,L"",0,32,true,&root);
+    auto names = library.folders();
+    if (items.empty() && names.empty()) return;
     HDC dc = GetDC(window);
     auto font = CreateFont(-12,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,0,0,L"Segoe UI");
     auto old = SelectObject(dc,font);
+    auto measure = [dc](const std::wstring& label) {
+        SIZE size{};
+        GetTextExtentPoint32(dc,label.data(),int(label.size()),&size);
+        return std::clamp(float(size.cx)+34,52.f,158.f);
+    };
+    for (auto& name : names) {
+        float width = measure(name)+13;
+        folders.push_back({std::move(name),width});
+    }
     for (auto& entry : items) {
         auto& page = entry.page;
         auto label = page.title.empty() ? hostName(page.url) : page.title;
-        SIZE size{};
-        GetTextExtentPoint32(dc,label.data(),int(label.size()),&size);
-        links.push_back({std::move(page),std::move(label),std::clamp(float(size.cx)+34,52.f,158.f)});
-        if (links.size()==32) break;
+        float width = measure(label);
+        links.push_back({std::move(page),std::move(label),width});
     }
     SelectObject(dc,old);
     DeleteObject(font);
@@ -481,6 +491,10 @@ void Window::editFavorite(Action action, const Page& page) {
         if (!library.setBarHidden(page.url,hidden)) return notify(L"Modification impossible");
         notify(hidden ? L"Retiré de la barre · Conservé dans les favoris" : L"Favori réaffiché dans la barre");
     }
+    refreshBookmarks();
+}
+
+void Window::refreshBookmarks() {
     setHot({});
     readBookmarks();
     if (panel==favorites) fetchEntries();

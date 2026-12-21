@@ -238,6 +238,8 @@ public:
             return 0;
         }
         for (int i=0; i<GetMenuItemCount(list); ++i) {
+            if (auto submenu=GetSubMenu(list,i))
+                if (auto choice=trackMenu(submenu,{})) return choice;
             if (GetMenuItemID(list,i)!=UINT(menuPick)) continue;
             picked = true;
             return UINT(menuPick);
@@ -2833,6 +2835,14 @@ public:
         drag({tab,0},bar());
         drag({tab,0},bar());
         check(has({barEntry,0}) && !has({barEntry,1}) && pinIndex(url)==0,"Drop tab to bar without duplicates");
+        rightClick({barEntry,0},newFolder);
+        type(L"Projects");
+        drag({tab,0},center({barFolder,0}));
+        auto filed = library.search(true,url,0,1);
+        check(!has({barEntry,0}) && filed.size()==1 && filed.front().folder==L"Projects" && pinIndex(url)==0,
+              "Drop tab into a folder without duplicating a bookmark or changing pins");
+        rightClick({barFolder,0},removeFolder);
+        check(has({barEntry,0}) && !has({barFolder,0}),"Keep bookmarks when removing a folder");
         auto firstX = LOWORD(center({barEntry,0}));
         rightClick({importer,-2},hideImport);
         check(!has({importer,-2}) && has({barEntry,0}) &&
@@ -2931,6 +2941,56 @@ public:
         pump(480);
         screenshot(1280,820,1,L".deps/tiles.png");
         screenshot(1540,920,1.5f,L".deps/tiles-150.png");
+    }
+
+    void checkBookmarkFolders(TestSite& site) {
+        using enum Action;
+        POINT at{std::lround((width-60)*scale),std::lround(53*scale)};
+        ClientToScreen(window,&at);
+        menuPick = newFolder;
+        SendMessage(window,WM_NCRBUTTONUP,HTCAPTION,MAKELPARAM(at.x,at.y));
+        menuPick = none;
+        check(editing==folderField,"Create a folder on an empty bookmarks bar");
+        type(L"  ");
+        check(editing==folderField && library.folders().empty(),"Reject a blank folder name");
+        type(L"  Travel  ");
+        check(has({barFolder,0}) && library.folders().at(0)==L"Travel","Save a trimmed folder name");
+        rightClick({barFolder,0},newFolder);
+        type(L"Travel");
+        check(editing==folderField && library.folders().size()==1,"Reject duplicate folders");
+        type(L"Empty");
+        rightClick({barFolder,0},renameFolder);
+        check(dispatchShortcut(VK_ESCAPE,false,false,false,false) && editing==none &&
+              library.folders().at(0)==L"Empty","Escape cancels a rename");
+        ImportData data;
+        data.bookmarks = {{{site.url(19),L"Guide"},L"Reading"},{{site.url(20),L"Hidden"},L"Reading"},
+                          {site.url(21),L"Map"}};
+        check(library.merge(data,true,false).bookmarks==3 && library.setBarHidden(site.url(20),true),
+              "Import grouped bookmarks");
+        readBookmarks();
+        recalculate();
+        check(has({barFolder,2}) && has({barEntry,0}) && !has({barEntry,1}),"Keep folders and loose links distinct");
+        rightClick({barEntry,0},Action(1001));
+        rightClick({barFolder,0},renameFolder);
+        type(L"Travel");
+        check(editing==folderField && library.search(true,L"Reading",0,10).size()==3,"Rename collision keeps contents");
+        type(L"Café & guides");
+        check(!has({barEntry,0}) && library.search(true,L"guides",0,10).size()==3,"Rename all members together");
+        screenshot(1280,780,1,L".deps/bookmark-folders.png");
+    }
+
+    void checkBookmarkFolderRestore(TestSite& site) {
+        using enum Action;
+        check(has({barFolder,2}) && library.folders().at(0)==L"Café & guides","Restore named and empty folders");
+        menuPick = Action(1000);
+        click({barFolder,0});
+        menuPick = none;
+        wait(19);
+        check(tabs.size()==1,"Folder bookmark reuses an empty tab");
+        rightClick({barFolder,0},removeFolder);
+        check(has({barEntry,1}) && !has({barEntry,2}) && library.hiddenFromBar(site.url(20)) &&
+              library.search(true,L"",0,10).size()==3,"Deleting a folder preserves hidden and visible links");
+        std::puts("Bookmark folder menus, moves, rename and restart passed");
     }
 
     void checkDropRestore() {
@@ -4133,6 +4193,18 @@ int run() {
     }
     // WebView2 rewrites unpacked extension metadata when loading a profile.
     std::filesystem::copy("dist/Extensions",folder/"Extensions",std::filesystem::copy_options::recursive);
+    {
+        auto profile = folder/"bookmark-folders";
+        check(std::filesystem::create_directory(profile),"Bookmark folder profile");
+        {
+            Harness app(profile);
+            check(app.create(),"Create bookmarks window");
+            app.checkBookmarkFolders(site);
+        }
+        Harness restored(profile);
+        check(restored.create(),"Reopen bookmarks window");
+        restored.checkBookmarkFolderRestore(site);
+    }
     {
         auto profile = folder/"settings";
         check(std::filesystem::create_directory(profile),"Settings profile");

@@ -29,13 +29,17 @@ struct DownloadRecord {
 class Library {
     std::filesystem::path path;
 public:
-    explicit Library(std::filesystem::path file) : path(std::move(file)) {}
+    explicit Library(std::filesystem::path file);
     Added merge(const ImportData& data, bool bookmarks, bool history) const;
     void remember(const Page& page, bool bookmark) const;
     void separatePins(const std::vector<Page>& pins) const;
-    bool addToBar(const Page& page) const;
+    std::vector<std::wstring> folders() const;
+    bool saveFolder(const std::wstring& name, const std::wstring& previous = {}) const;
+    bool removeFolder(const std::wstring& name) const;
+    bool moveBookmark(const std::wstring& url, const std::wstring& folder) const;
+    bool addToBar(const Page& page, const std::wstring& folder = {}) const;
     std::vector<Visit> search(bool bookmarks, const std::wstring& query, int offset, int rows,
-                              bool barOnly = false) const;
+                              bool barOnly = false, const std::wstring* folder = nullptr) const;
     bool hiddenFromBar(const std::wstring& url) const;
     bool setBarHidden(const std::wstring& url, bool hidden) const;
     bool erase(bool bookmarks, const std::wstring& url) const;

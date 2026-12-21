@@ -641,8 +641,10 @@ void Window::drawDropTargets(Graphics& g) {
             box(g,urlBox,7,Color(0x0dffffff),cue);
             return;
         }
-        auto* entry = control({importer,-2});
-        float x = entry ? entry->box.GetRight()+5 : sidebar+5;
+        float x = sidebar+5;
+        for (auto& c : controls)
+            if (c.target==Target{importer,-2} || c.target.action==barFolder) x = c.box.GetRight()+5;
+        if (x+38>width-10) return;
         float y = 53;
         marker(x,y-9,y+10,true);
         RectF slot{x+6,y-11,28*std::lerp(.8f,1.f,dropProgress),22};
@@ -1022,6 +1024,22 @@ void Window::draw(Graphics& g) {
         if (a==customize) {
             circle(g,x,y,18,Color(BYTE(110+68*amount),32,32,34));
             text(g,L"\ue70f",r,15,light,L"Segoe MDL2 Assets",StringAlignmentCenter);
+        } else if (a==barFolder || a==folderField) {
+            bool field = a==folderField;
+            bool dropping = dragging && drop==c.target;
+            if (field || dropping) box(g,r,6,focusColor,emphasis);
+            else if (amount) box(g,r,5,hoverFill);
+            text(g,L"\ue8b7",{r.X+4,r.Y,19,r.Height},15,peach,L"Segoe Fluent Icons",StringAlignmentCenter);
+            if (field) {
+                text(g,L"Entrée pour valider · Échap pour annuler",
+                     {r.GetRight()+10,r.Y,width-r.GetRight()-20,r.Height},12,muted);
+            } else {
+                text(g,folders[i].name,{r.X+26,r.Y,r.Width-46,r.Height},12,light);
+                text(g,L"\ue70d",{r.GetRight()-18,r.Y,14,r.Height},10,muted,L"Segoe Fluent Icons",StringAlignmentCenter);
+            }
+        } else if (a==barMore) {
+            if (amount) box(g,r,5,hoverFill);
+            text(g,L"\ue96f",r,14,muted,L"Segoe Fluent Icons",StringAlignmentCenter);
         } else if (a==importer || a==barEntry) {
             if (amount || a==panel) box(g,r,5,a==panel ? highlight : hoverFill);
             if (a==importer) glyph(g,a,r.X+13,y,light);

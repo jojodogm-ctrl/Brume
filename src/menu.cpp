@@ -47,6 +47,9 @@ wchar_t iconForCommand(UINT id, Target context, std::wstring_view label) {
     case duplicate: return context.action==tab || context.action==closeTab ? 0xe8c8 : 0xe8a7;
     case saveEntry: case bookmark: return label.starts_with(L"Détacher") || label.starts_with(L"Retirer") ? 0xe77a : 0xe718;
     case addBookmark: return 0xe734;
+    case newFolder: return 0xe8f4;
+    case renameFolder: return 0xe8ac;
+    case removeFolder: return 0xe74d;
     case removePin: return 0xe77a;
     case hideBookmark: return 0xed1a;
     case showBookmark: return 0xe7b3;
@@ -224,7 +227,8 @@ struct Window::PopupStyle {
                     row.label.resize(tab);
                 }
                 row.header = item.wID==0 && !row.submenu;
-                row.danger = item.wID==UINT(Action::eraseEntry) || item.wID==UINT(Action::exit);
+                row.danger = item.wID==UINT(Action::eraseEntry) || item.wID==UINT(Action::removeFolder) ||
+                             item.wID==UINT(Action::exit);
                 row.icon = item.wID>=firstWebCommand || row.submenu ? wchar_t(item.dwItemData)
                           : iconForCommand(item.wID,context,row.label);
                 if (row.header && row.top && (context.action==Action::tab || context.action==Action::closeTab ||
@@ -388,7 +392,8 @@ UINT Window::showMenu(HMENU list, POINT pt, Target target, const Icon& icon) {
     shownMenu = previous;
     DestroyMenu(list);
     if (!pick && (target.action==Action::menu || target.action==Action::glass || target.action==Action::memory ||
-                  target.action==Action::customize || target.action==Action::preference)) {
+                  target.action==Action::customize || target.action==Action::preference ||
+                  target.action==Action::barFolder || target.action==Action::barMore)) {
         // TrackPopupMenu can leave the dismissing click in the owner's queue.
         MSG next{};
         if (PeekMessage(&next,window,WM_MOUSEFIRST,WM_MOUSELAST,PM_NOREMOVE) && next.hwnd==window &&

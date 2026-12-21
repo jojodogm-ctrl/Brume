@@ -19,6 +19,14 @@ constexpr UINT commandMessage = WM_APP + 2;
 constexpr UINT volumeTimer = 15, gripTimer = 17, mediaWaitTimer = 18, effectsTimer = 19;
 constexpr UINT housekeeping = 2, dismiss = 3, hoverTimer = 5, slideTimer = 9, landingTimer = 10, dragTimer = 11, rowsTimer = 12;
 constexpr COLORREF fieldColor = RGB(48, 48, 48);
+constexpr UINT firstBookmarkItem = 1000;
+
+void appendBookmarkItem(HMENU menu, UINT id, std::wstring name) {
+    for (auto& ch : name) if (ch<32) ch=L' ';
+    if (useSystemPopups())
+        for (auto i=name.find(L'&'); i!=name.npos; i=name.find(L'&',i+2)) name.insert(i,1,L'&');
+    AppendMenu(menu,MF_STRING,id,name.c_str());
+}
 
 void eraseWord(HWND edit,bool forward) {
     DWORD first = 0, last = 0;
@@ -656,13 +664,25 @@ void Window::recalculate() {
             addControl(bookmark,{urlBox.GetRight()-30,5,28,28},
                        pinIndex(current().page.url)<0 ? L"Épingler à gauche   Ctrl+D" : L"Retirer des raccourcis   Ctrl+D");
 
-        if (prefs.bookmarkBar) {
+        if (prefs.bookmarkBar && editing==folderField) {
+            addControl(folderField,{sidebar+5,40,std::min(330.f,width-sidebar-12),26});
+        } else if (prefs.bookmarkBar) {
             float x = sidebar+5;
             if (options[pref::showImport]) {
                 addControl(importer,{x,40,151,26},L"Importer depuis un autre navigateur   Ctrl+Maj+I",-2);
                 x += 153;
             }
-            for (int i=0; i<int(links.size()); ++i) {
+            int visible = 0;
+            while (visible<int(folders.size())) {
+                auto& folder = folders[visible];
+                float margin = visible+1<int(folders.size()) ? 40 : 12;
+                if (x + folder.width > width-margin) break;
+                addControl(barFolder,{x,40,folder.width,26},folder.name,visible++);
+                x += folder.width+2;
+            }
+            if (visible<int(folders.size()))
+                addControl(barMore,{x,40,26,26},L"Autres dossiers",visible);
+            else for (int i=0; i<int(links.size()); ++i) {
                 auto& link = links[i];
                 if (x + link.width > width-12) break;
                 addControl(barEntry,{x,40,link.width,26},link.label+L"\n"+link.page.url,i);
@@ -1063,7 +1083,7 @@ void Window::redraw(bool pageChanged) {
         auto* hovered = control(hot);
         if (!hovered || hovered->tip!=tip) hideTooltip();
     }
-    if (editing==location && !urlBox.Equals(old)) positionField();
+    if (editing==folderField || (editing==location && !urlBox.Equals(old))) positionField();
     if (panel!=none || full || minimized) stopPageFade();
     bool coveredPage = waitingForPage() && pageFade.frame && pageFade.opacity==255 && current().controller;
     bool visible = panel == none && (current().pageReady || outgoing || coveredPage);
@@ -1121,8 +1141,16 @@ void Window::positionField() {
         if (!row || row->box.Y<pane.list.Y || row->box.GetBottom()>pane.list.GetBottom()) return hideField();
         b = row->box;
     }
-    b.X += editing == search ? 48 : editing == filter ? 36 : 32;
-    b.Width -= editing == search ? 103 : editing == filter ? 48 : current().page.url.empty() ? 42 : 65;
+    if (editing==folderField) {
+        auto* field = control({folderField});
+        if (!field) return hideField();
+        b = field->box;
+        b.X += 28;
+        b.Width -= 36;
+    } else {
+        b.X += editing == search ? 48 : editing == filter ? 36 : 32;
+        b.Width -= editing == search ? 103 : editing == filter ? 48 : current().page.url.empty() ? 42 : 65;
+    }
     b.Y += (b.Height-19) / 2;
     b.Height = 19;
     RECT r = pixels(b, scale);
@@ -1137,16 +1165,19 @@ void Window::focusField(Action field) {
     if (editing != field) {
         closeSuggestions();
         editing = field;
+        if (field==folderField) recalculate();
         positionField();
         if (editing==none) return;
-        SetWindowText(edit, field == homeField ? options.homepage.c_str() :
+        SendMessage(edit,EM_SETLIMITTEXT,field==folderField ? 512 : 16384,0);
+        SetWindowText(edit, field==folderField ? (editingFolder.empty() ? L"Nouveau dossier" : editingFolder.c_str()) :
+                      field == homeField ? options.homepage.c_str() :
                       field == filter ? hub.query.c_str() : field == search ? L"" : current().page.url.c_str());
         ShowWindow(edit, SW_SHOWNA);
     }
     SetFocus(edit);
     SendMessage(edit, EM_SETSEL, 0, -1);
     if (field==location) suggest(true);
-    if (field==homeField) redraw(true);
+    if (field==homeField || field==folderField) redraw(true);
     else invalidate(field == filter ? hub.search : field == search ? searchBox : urlBox);
 }
 
@@ -1157,7 +1188,8 @@ void Window::hideField() {
     closeSuggestions();
     if (GetFocus()==edit) SetFocus(window);
     ShowWindow(edit, SW_HIDE);
-    if (old==homeField) invalidate(pane.view);
+    if (old==folderField) redraw();
+    else if (old==homeField) invalidate(pane.view);
     else invalidate(old == filter ? hub.search : old == search ? searchBox : urlBox);
 }
 
@@ -1173,6 +1205,17 @@ void Window::submit() {
     }
     std::wstring input(GetWindowTextLength(edit)+1, L'\0');
     input.resize(GetWindowText(edit, input.data(), int(input.size())));
+    if (editing==folderField) {
+        auto start = input.find_first_not_of(L" \t\r\n");
+        if (start==input.npos) return notify(L"Choisis un nom de dossier");
+        input = input.substr(start,input.find_last_not_of(L" \t\r\n")-start+1);
+        if (!library.saveFolder(input,editingFolder)) {
+            SendMessage(edit,EM_SETSEL,0,-1);
+            return notify(L"Impossible d’enregistrer ce dossier · Essaie un autre nom");
+        }
+        hideField();
+        return refreshBookmarks();
+    }
     if (editing==homeField) {
         if (!isWebUrl(input) && !input.empty() && isWebUrl(L"https://"+input)) input = L"https://"+input;
         if (!input.empty() && !isWebUrl(input)) return notify(L"Saisis une adresse HTTP ou HTTPS valide");
@@ -1301,6 +1344,7 @@ void Window::setHot(Target target) {
     hideTooltip();
     auto animate = [](Target t) {
         return t.action==pin || t.action==tab || t.action==fold || t.action==add || t.action==barEntry ||
+               t.action==barFolder || t.action==barMore ||
                t.action==extensionButton || t.index==-2 || t.action==collapse || t.action==togglePane || t.action==menu ||
                t.action==glass || t.action==memory || t.action==customize || t.action==back || t.action==forward ||
                t.action==reload || t.action==bookmark || t.action==downloads || t.action==installUpdate ||
@@ -1385,14 +1429,14 @@ void Window::confirmDrop(Target target, LPCWSTR text) {
     landedAt = GetTickCount64();
 }
 
-void Window::addFavorite(const Page& page, const Icon& icon) {
+void Window::addFavorite(const Page& page, const Icon& icon, int folder) {
     if (isSensitiveUrl(page.url)) return notify(L"Ce lien temporaire ne peut pas être enregistré");
-    if (!library.addToBar(page)) return notify(L"Impossible d’enregistrer le favori");
+    if (folder>=int(folders.size())) return;
+    if (!library.addToBar(page,folder<0 ? L"" : folders[folder].name)) return notify(L"Impossible d’enregistrer le favori");
     if (icon) rememberIcon(page.url,icon);
-    readBookmarks();
-    if (panel==favorites) fetchEntries();
-    redraw(panel==favorites);
-    confirmDrop({barEntry,0},L"Ajouté aux favoris");
+    refreshBookmarks();
+    if (folder<0) confirmDrop({barEntry,0},L"Ajouté aux favoris");
+    else confirmDrop({barFolder,folder},L"Ajouté au dossier");
 }
 
 void Window::putPin(Page page, const Icon& icon, int position) {
@@ -1528,6 +1572,7 @@ void Window::positionPill() {
 }
 
 void Window::invalidateDrop(Target target) {
+    if (target.action==barFolder) invalidateTarget(target);
     if (target.action==addBookmark) invalidate(prefs.bookmarkBar ? RectF{sidebar,38,page.Width,30} : urlBox);
     if (target.action==pin) invalidate({0,pinsY-6,sidebar,tabsY-pinsY+6});
     if (target.action==tab) invalidate({0,tabsY-8,sidebar,height-tabsY+8});
@@ -1584,6 +1629,7 @@ Target Window::dropTarget(POINT pt) const {
     }
     if (pressed.action==tab && (pressed.index<0 || pressed.index>=int(tabs.size()) ||
         tabs[pressed.index].get()!=dragSource || dragSource->page.url.empty())) return {};
+    if (cell.action==barFolder) return cell;
     if (prefs.bookmarkBar ? (x>=sidebar && x<page.GetRight() && y>=38 && y<page.Y) : urlBox.Contains(x,y))
         return {addBookmark};
     if (x<sidebar && y>=pinsY-2 && (y<tabsY-tabHeight || cell.action==add)) {
@@ -1692,14 +1738,56 @@ void Window::finishDrag(Target destination,POINT point) {
     } else return;
     if (!isWebUrl(page.url)) return;
     if (destination.action==pin) putPin(std::move(page),icon,destination.index);
+    if (destination.action==barFolder) addFavorite(page,icon,destination.index);
     if (destination.action==addBookmark) {
         if (!prefs.bookmarkBar) command({bookmarks});
         addFavorite(page,icon);
     }
 }
 
+void Window::openFavorite(const Page& page) {
+    if (panel!=none) showHub(none);
+    if (current().page.url.empty()) visit(page.url);
+    else open(page);
+}
+
+void Window::folderMenu(Target target, POINT pt) {
+    int index = target.index;
+    if (index<0 || index>=int(folders.size())) return;
+    if (target.action==barMore) {
+        HMENU more = CreatePopupMenu();
+        for (int i=index; i<int(folders.size()); ++i)
+            appendBookmarkItem(more,firstBookmarkItem+i,folders[i].name);
+        UINT pick = showMenu(more,pt,target);
+        if (!ready || pick<firstBookmarkItem || pick-firstBookmarkItem>=folders.size()) return;
+        index = int(pick-firstBookmarkItem);
+    }
+    auto entries = library.search(true,L"",0,-1,true,&folders[index].name);
+    HMENU list = CreatePopupMenu();
+    if (entries.empty()) AppendMenu(list,MF_STRING|MF_DISABLED,0,L"Dossier vide");
+    for (UINT i=0; i<entries.size(); ++i) {
+        auto& page = entries[i].page;
+        appendBookmarkItem(list,firstBookmarkItem+i,page.title.empty() ? hostName(page.url) : page.title);
+    }
+    AppendMenu(list,MF_SEPARATOR,0,nullptr);
+    if (isWebUrl(current().page.url))
+        AppendMenu(list,MF_STRING,UINT(addBookmark),L"Ajouter la page actuelle");
+    AppendMenu(list,MF_STRING,UINT(favorites),L"Gérer les favoris");
+    if (target.action==barMore) {
+        AppendMenu(list,MF_STRING,UINT(renameFolder),L"Renommer le dossier…");
+        AppendMenu(list,MF_STRING,UINT(removeFolder),L"Supprimer le dossier et garder les favoris");
+    }
+    UINT pick = showMenu(list,pt,target);
+    if (!pick || !ready) return;
+    if (pick>=firstBookmarkItem && pick-firstBookmarkItem<entries.size())
+        return openFavorite(entries[pick-firstBookmarkItem].page);
+    if (pick==UINT(addBookmark)) return addFavorite(current().page,current().icon,index);
+    command({Action(pick),index});
+}
+
 void Window::popup(Target t, POINT pt) {
     Page favorite;
+    std::vector<std::wstring> destinations;
     if (t.action==barEntry && t.index>=0 && t.index<int(links.size())) favorite = links[t.index].page;
     if (t.action==openEntry && panel==favorites && t.index>=0 && t.index<int(hub.entries.size()))
         favorite = hub.entries[t.index].page;
@@ -1731,7 +1819,17 @@ void Window::popup(Target t, POINT pt) {
         AppendMenu(list,MF_STRING | MF_DISABLED,0,label.c_str());
         line();
     }
-    if (t==Target{importer,-2}) {
+    if (t.action==bookmarks || t.action==barMore || t.action==barFolder) {
+        if (t.action==barFolder) {
+            if (isWebUrl(current().page.url)) item(addBookmark,L"Ajouter la page actuelle au dossier");
+            item(renameFolder,L"Renommer le dossier…");
+            item(removeFolder,L"Supprimer le dossier et garder les favoris");
+            line();
+        }
+        item(newFolder,L"Nouveau dossier…");
+        item(favorites,L"Gérer les favoris");
+    } else if (t==Target{importer,-2}) {
+        item(newFolder,L"Nouveau dossier…");
         item(hideImport,L"Retirer de la barre de favoris");
     } else if (t.action==extensionButton && t.index>=0 && t.index<int(shortcuts.size())) {
         item(extensionButton,L"Ouvrir le panneau");
@@ -1744,6 +1842,16 @@ void Window::popup(Target t, POINT pt) {
         bool pinned = pinIndex(favorite.url)>=0;
         item(duplicate,L"Ouvrir dans un nouvel onglet");
         item(saveEntry,pinned ? L"Retirer des raccourcis" : L"Épingler dans les raccourcis");
+        destinations = library.folders();
+        if (!destinations.empty()) {
+            HMENU move = CreatePopupMenu();
+            if (t.action==openEntry && !hub.entries[t.index].folder.empty())
+                AppendMenu(move,MF_STRING,firstBookmarkItem,L"Sans dossier");
+            for (UINT i=0; i<destinations.size(); ++i)
+                appendBookmarkItem(move,firstBookmarkItem+1+i,destinations[i]);
+            AppendMenu(list,MF_POPUP,UINT_PTR(move),L"Déplacer vers");
+        }
+        if (t.action==barEntry) item(newFolder,L"Nouveau dossier…");
         if (t.action==openEntry && library.hiddenFromBar(favorite.url)) item(showBookmark,L"Remettre dans la barre de favoris");
         else item(hideBookmark,L"Retirer de la barre de favoris");
         line();
@@ -1818,7 +1926,15 @@ void Window::popup(Target t, POINT pt) {
     }
     UINT pick = showMenu(list,pt,t,icon);
     if (!pick || !ready) return;
+    if (pick==UINT(newFolder)) return command({newFolder});
+    if (t.action==barFolder && pick==UINT(addBookmark)) return addFavorite(current().page,current().icon,t.index);
     if (!favorite.url.empty()) {
+        if (pick>=firstBookmarkItem && pick-firstBookmarkItem<=destinations.size()) {
+            auto folder = pick==firstBookmarkItem ? L"" : destinations[pick-firstBookmarkItem-1];
+            if (!library.moveBookmark(favorite.url,folder)) return notify(L"Déplacement impossible");
+            refreshBookmarks();
+            return notify(folder.empty() ? L"Favori sorti du dossier" : L"Favori déplacé dans "+folder);
+        }
         if (Action(pick)==duplicate) return open(favorite);
         return editFavorite(Action(pick),favorite);
     }
@@ -1936,13 +2052,27 @@ void Window::command(Target t) {
         return;
     }
     if (t.action==extensionButton) return openExtension(t.index,false);
+    if (t.action==newFolder || t.action==renameFolder || t.action==removeFolder) {
+        if (t.action!=newFolder && (t.index<0 || t.index>=int(folders.size()))) return;
+        if (t.action==removeFolder) {
+            if (!library.removeFolder(folders[t.index].name)) return notify(L"Suppression impossible");
+            refreshBookmarks();
+            return notify(L"Dossier supprimé · Favoris conservés");
+        }
+        editingFolder = t.action==newFolder ? L"" : folders[t.index].name;
+        return focusField(folderField);
+    }
+    if (t.action==barFolder || t.action==barMore) {
+        if (auto* c = control(t)) {
+            POINT p{std::lround(c->box.X*scale),std::lround(c->box.GetBottom()*scale)};
+            ClientToScreen(window,&p);
+            folderMenu(t,p);
+        }
+        return;
+    }
     if (t.action == barEntry) {
         if (t.index<0 || t.index>=int(links.size())) return;
-        auto link = links[t.index].page;
-        if (panel!=none) showHub(none);
-        if (current().page.url.empty()) visit(link.url);
-        else open(link);
-        return;
+        return openFavorite(links[t.index].page);
     }
     if (panel!=none && (t.action==pin || t.action==fullscreen || t.action==downloads ||
                        t.action==reload || t.action==back || t.action==forward)) showHub(none);
@@ -1967,6 +2097,7 @@ void Window::command(Target t) {
     case customize: return chooseWallpaper(t);
     case hideImport: setPreference(pref::showImport,0); break;
     case bookmarks:
+        if (editing==folderField) hideField();
         prefs.bookmarkBar = !prefs.bookmarkBar;
         if (prefs.bookmarkBar) readBookmarks();
         layout();
@@ -2570,6 +2701,12 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (t.action == barEntry) open(links[t.index].page,true);
         return 0;
     }
+    case WM_NCRBUTTONUP:
+        if (w!=HTCAPTION) break;
+        ScreenToClient(window,&pt);
+        if (full || inSettings() || !prefs.bookmarkBar || pt.y/scale<38 || pt.y/scale>=page.Y || pt.x/scale<sidebar)
+            break;
+        [[fallthrough]];
     case WM_RBUTTONUP: {
         if (dragging) {
             cancelDrag();
@@ -2577,6 +2714,8 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         }
         if (flyout && !flyout->settings) closeExtension();
         auto t = hit(pt);
+        if (t.action==none && !full && !inSettings() && prefs.bookmarkBar &&
+            pt.x/scale>=sidebar && pt.y/scale>=38 && pt.y/scale<page.Y) t = {bookmarks};
         if (t.action==location || t.action==filter || t.action==search) {
             focusField(t.action);
             ClientToScreen(window,&pt);
@@ -2589,7 +2728,8 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             else t = {pin,pinIndex(tabs[t.index]->pinUrl)};
         }
         if (t.action==tab || t.action==closeTab || t.action==pin || t.action==memory || t.action==extensionButton ||
-            t.action==barEntry || t==Target{importer,-2} || (t.action==openEntry && panel==favorites)) {
+            t.action==barEntry || t.action==barFolder || t.action==barMore || t.action==bookmarks ||
+            t==Target{importer,-2} || (t.action==openEntry && panel==favorites)) {
             ClientToScreen(window, &pt);
             popup(t, pt);
         }

@@ -22,6 +22,8 @@ MP4 backgrounds loop silently while the new tab is visible. Brume pauses them wh
 
 ## Tabs and bookmarks
 
+Right-click the bookmarks bar below the address field and choose **Nouveau dossier**. Type a name and press Enter to save or Escape to cancel. Right-click a folder to rename it, add the current page or remove the folder while keeping its bookmarks. Click a folder to open its list. Drag a tab or a pinned tile onto a folder, or right-click a bookmark and choose **Déplacer vers**. To take a bookmark out of its folder, open the bookmarks view with Ctrl+Shift+O and select **Déplacer vers → Sans dossier** from its context menu. Ctrl+Shift+B toggles the bar.
+
 Drag a tab or an open shortcut tile outside the window and release to move the live page to a new window on that screen. Press Escape to cancel. Brume keeps the original shortcut. Wait for a pending sign-in, download or tab startup to finish before moving it. Windows share your profile. When an update restarts Brume, the open pages return together in one window.
 
 Pages fade in as their first content becomes available. When switching or closing tabs, Brume blends the previous view into the next page. The outgoing frame is held in memory only for the transition. Extension cards and import previews have their own loading placeholders. Turn off animations in Brume or Windows for instant transitions.
