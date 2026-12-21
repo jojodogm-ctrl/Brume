@@ -8,6 +8,12 @@ The interface is in French. Open **Paramètres** from the three-dot menu to chan
 
 To use Brume as your default browser, open **Paramètres → Général → Navigateur par défaut** and choose Brume in Windows. The button also registers a portable copy. Windows can send HTTP and HTTPS links and local HTML files to a running instance. Local documents are excluded from session restore.
 
+## Local PDFs
+
+Press Ctrl+O or choose **Ouvrir un PDF** from the main menu. You can also click a PDF in Downloads. The folder icon still shows its location. To open PDFs by double-clicking in Windows, go to **Paramètres → Général → Navigateur par défaut**, select **.pdf** and choose Brume. You can keep your current default for web links.
+
+Select text to highlight it, or use the PDF toolbar to add text, drawings, images, comments or a signature. Ctrl+S opens Save As and suggests a copy next to the original. The editor works offline and does not run scripts embedded in PDFs. Local PDFs do not reopen with the browser session.
+
 ## New tab background
 
 Use the pencil in the lower right of an empty tab or open **Paramètres → Apparence → Fond de l’accueil**. Choose a local PNG, JPEG, BMP or MP4. Brume saves the file location, so keep the original in place. Choose **Fond Brume** to restore the soft gray logo. **Horloge et recherche** toggles the clock and search box independently.

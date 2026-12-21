@@ -554,6 +554,74 @@ public:
         std::puts("Windows link forwarding and HTML file launch passed");
     }
 
+    void checkPdf(TestSite& site) {
+        auto file = profileDirectory()/L"Résumé #1 à 100% %20.PDF";
+        const char document[] =
+            "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n"
+            "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
+            "5 0 obj\n<< /Length 41 >>\nstream\nBT /F1 22 Tf 42 310 Td (Brume PDF) Tj ET\nendstream\nendobj\n"
+            "xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000311 00000 n \n"
+            "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n401\n%%EOF\n";
+        std::ofstream(file,std::ios::binary)<<document;
+        auto target = launchTarget(file.wstring());
+        check(!target.empty() && launchTarget(target).empty() && launchTarget(file.wstring()+L":other.pdf").empty() &&
+              launchTarget((profileDirectory()/"missing.pdf").wstring()).empty(),"Validate local PDF paths");
+        check(create(target),"Launch with a PDF");
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        auto rendered = [&] {
+            return current().web && current().pageReady && !current().loading &&
+                pageValue(L"document.querySelector('.textLayer')?.textContent.includes('Brume PDF')")==L"true";
+        };
+        check(pump(12000,rendered) && current().pdf==file && current().page.url==target,"Render local PDF text");
+        check(pageValue(LR"(PDFViewerApplication.l10n.getLanguage()==="fr" &&
+            !PDFViewerApplication.pdfViewer.enableScripting &&
+            ["Highlight","FreeText","Ink","Stamp","Signature"].every(name => {
+                const button = document.getElementById("editor"+name+"Button");
+                return button?.offsetWidth && !button.disabled;
+            }))")==L"true","French PDF editor tools with document scripts disabled");
+        pageValue(L"getSelection().selectAllChildren(document.querySelector('.textLayer span'))");
+        check(pump(3000,[&] { return pageValue(L"!!document.querySelector('.highlightButton')")==L"true"; }),
+              "Offer a highlight on text selection");
+        pageValue(L"document.querySelector('.highlightButton').click()");
+        check(pump(3000,[&] { return current().pdfRevision && current().edited; }),"Protect PDF annotations");
+        auto original = current().view;
+        auto navigation = current().navigation;
+        refresh();
+        pump(150);
+        check(current().navigation==navigation && current().pdfRevision,"Block reload with unsaved edits");
+        visit(site.url(46));
+        wait(46);
+        maintain(true);
+        check(tabs.size()==2 && tabs[0]->view==original && tabs[0]->web,"Keep edits while browsing in another tab");
+        select(0);
+        pageValue(L"document.getElementById('downloadButton').click()");
+        check(pump(8000,[&] { return !transfers.empty() && !transfers.front()->operation; }) &&
+              !transfers.front()->available && transfers.front()->pdfRevision && current().pdfRevision,
+              "Keep PDF edits after cancelling Save As");
+        pdfCopy = profileDirectory()/"copy.pdf";
+        current().web->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent",
+            LR"({"type":"keyDown","key":"s","code":"KeyS","modifiers":2,"windowsVirtualKeyCode":83})",nullptr);
+        current().web->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent",
+            LR"({"type":"keyUp","key":"s","code":"KeyS","modifiers":2,"windowsVirtualKeyCode":83})",nullptr);
+        check(pump(8000,[&] { return transfers.size()==2 && transfers.front()->available && !current().pdfRevision; }),
+              "Write an annotated PDF copy");
+        std::ifstream input(file,std::ios::binary);
+        check(std::string(std::istreambuf_iterator<char>(input),{})==document,"Leave the original PDF intact");
+        auto path = pdfCopy.wstring();
+        COPYDATASTRUCT data{openLinkMessage,DWORD(path.size()*sizeof(wchar_t)),path.data()};
+        check(SendMessage(window,WM_COPYDATA,0,LPARAM(&data)) &&
+              pump(12000,[&] { return current().pdf==pdfCopy && rendered(); }),"Open saved PDF in running window");
+        pageValue(L"PDFViewerApplication.pdfDocument.getPage(1).then(p=>p.getAnnotations())"
+                  L".then(a=>window.found=a.some(x=>x.subtype==='Highlight'))");
+        check(pump(3000,[&] { return pageValue(L"window.found")==L"true"; }),"Reopen the saved highlight");
+        save();
+        auto session = loadSession(profileDirectory()/"session.dat");
+        check(session.tabs.size()==1 && session.tabs[0].url==site.url(46),"Keep PDF views out of session restore");
+        std::puts("PDF launch, highlight, save and reopen passed");
+    }
+
     void checkViewport() {
         auto script = L"Math.abs(innerWidth*devicePixelRatio-"+std::to_wstring(bounds.right)+
             L")<=2 && Math.abs(innerHeight*devicePixelRatio-"+std::to_wstring(bounds.bottom)+L")<=2";
@@ -972,8 +1040,9 @@ public:
         std::puts("Address dismissal on empty chrome and page, caption drag and double-click passed");
     }
 
+    std::filesystem::path pdfCopy;
     std::filesystem::path chooseDownload(const std::filesystem::path&) override {
-        return {};
+        return pdfCopy;
     }
 
     void checkDownloads(TestSite& site, const std::filesystem::path& folder) {
@@ -4056,6 +4125,12 @@ int run() {
     TestSite site;
     const auto& folder = testDirectory();
     check(std::filesystem::create_directory(folder),"Test profile");
+    {
+        auto profile = folder/"pdf";
+        check(std::filesystem::create_directory(profile),"PDF profile");
+        Harness app(profile);
+        app.checkPdf(site);
+    }
     // WebView2 rewrites unpacked extension metadata when loading a profile.
     std::filesystem::copy("dist/Extensions",folder/"Extensions",std::filesystem::copy_options::recursive);
     {

@@ -420,6 +420,10 @@ void siteIcon(Graphics& g, const Page& page, const Icon& icon, float x, float y,
     g.TranslateTransform(point.X,point.Y);
     g.ScaleTransform(factor,factor);
     if (page.url.empty()) mark(g,-10,-10,20,peach);
+    else if (isLocalPdf(page.url)) {
+        box(g,{-10,-10,20,20},4,Color(0xfff1a199));
+        text(g,L"PDF",{-11,-11,22,21},9,Color(0xff401e21),bold,StringAlignmentCenter);
+    }
     else if (globe) {
         Pen p(muted,1.5f);
         g.DrawEllipse(&p,-8,-8,16,16);
@@ -977,7 +981,7 @@ void Window::draw(Graphics& g) {
         else glyph(g,location,b.X+15,b.Y+15,muted);
         if (!typing) {
             auto label = empty ? (b.Width<330 ? L"Rechercher" : L"Saisir un terme à rechercher ou une adresse")
-                               : active.page.url;
+                               : active.pdf.empty() ? active.page.url : active.pdf.wstring();
             text(g,label,{b.X+31,b.Y,b.Width-(empty ? 40 : 64),b.Height},14,empty ? muted : light);
         }
     }
@@ -1093,6 +1097,7 @@ void Window::draw(Graphics& g) {
             if (openness>.3f) {
                 std::wstring name = t.page.url.empty() ? L"Accueil" :
                                     t.page.title.empty() ? hostName(t.page.url) : t.page.title;
+                if (t.pdfRevision) name = L"* "+name;
                 bool count = treeVisible() && t.branch.folded && hasChildren(i);
                 bool status = !count && (dormant || t.protectedPage() || t.sleeping);
                 float space = lifted ? 10 : pointed || chosen ? 32 : status ? 27 : 8;

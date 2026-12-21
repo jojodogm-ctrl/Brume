@@ -1,0 +1,29 @@
+@media (forced-colors: none) {
+    :root {
+        --body-bg-color: light-dark(#e8e9eb, #202123);
+        --toolbar-bg-color: light-dark(#f6f7f8, #292a2d);
+        --toolbar-border-color: light-dark(#d5d7da, #383a3d);
+        --toggled-btn-bg-color: light-dark(#d2e3f8, #334e6b);
+        --toggled-btn-color: light-dark(#154c87, #cfebff);
+        --button-hover-color: light-dark(#e2e4e6, #404247);
+    }
+}
+
+#toolbarContainer {
+    --menuitem-height: 28px;
+}
+
+#toolbarContainer .toolbarButton {
+    border-radius: 7px;
+}
+
+#secondaryOpenFile {
+    display: none;
+}
+
+#pdfError {
+    font: 15px "Segoe UI", sans-serif;
+    color: var(--main-color);
+    text-align: center;
+    margin: 15vh 2em;
+}

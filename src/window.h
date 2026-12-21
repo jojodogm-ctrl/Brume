@@ -26,7 +26,7 @@ enum class Action {
     retry, removePin, toggleKeep, duplicate, restore, release, fullscreen, focus, next,
     sidebarGrip, mediaGrip, mediaOpen, mediaPreview, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaSeek, mediaPlaylist, mediaQueue,
     previous, first, last, zoomIn, zoomOut, zoomReset, fold, closeTree, unloadTree, makeRoot, openChild,
-    bookmarks, barEntry, extensionButton, toggleShortcut, density, eco, showMemory, addBookmark,
+    bookmarks, barEntry, extensionButton, toggleShortcut, density, eco, showMemory, addBookmark, openPdf,
     favorites, history, importer, addons, leaveHub, filter, openEntry, saveEntry,
     eraseEntry, clearHistory, pageUp, pageDown, pickSource, pickFolder, pickFile,
     category, commitImport, cancelImport, importWarnings, installLite, installClassic, installLocal, toggleExtension,
@@ -245,7 +245,7 @@ private:
     void closeToolbarMenu();
     void positionToolbarMenu();
     void downloadsChanged(bool started) override;
-    void downloadAction(int index);
+    void downloadAction(int index,bool folder);
     static LRESULT CALLBACK toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
     static constexpr UINT tipTimer = 13;
     HWND tips = nullptr;
@@ -367,6 +367,7 @@ private:
     int settingValue(pref::Key key) const;
     void setPreference(pref::Key key, int value);
     void chooseFolder();
+    void choosePdf();
     void chooseWallpaper(Target target);
     void sitePermissions();
     void openHomePage();

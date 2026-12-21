@@ -37,6 +37,26 @@ Copy-Item .deps/LICENSE.txt dist/WebView2-LICENSE.txt
 Copy-Item .deps/NOTICE.txt dist/WebView2-NOTICE.txt
 Copy-Item -LiteralPath GUIDE.md -Destination dist
 
+$pdfVersion = '6.5.438'
+$pdf = ".deps/pdfjs-$pdfVersion.zip"
+if (-not (Test-Path -LiteralPath $pdf)) {
+    & curl.exe --fail --silent --show-error --location --proto '=https' --max-time 120 "https://github.com/mozilla/pdf.js/releases/download/v$pdfVersion/pdfjs-$pdfVersion-dist.zip" -o $pdf
+    if ($LASTEXITCODE) { throw 'Could not download PDF.js' }
+}
+if ((Get-FileHash -LiteralPath $pdf).Hash -ne 'FCBE9BA21D9911843E3502ADC178A7F549A524A4055F887BEDC942E5490C6BA1') {
+    throw 'Unexpected PDF.js checksum'
+}
+New-Item -ItemType Directory -Force dist/PDF | Out-Null
+tar.exe -xf $pdf -C dist/PDF --exclude '*.map' --exclude '*.pdf' --exclude 'pdf.sandbox.mjs' LICENSE build web
+if ($LASTEXITCODE) { throw 'Could not extract PDF.js' }
+$viewer = "$PSScriptRoot/dist/PDF/web/viewer.html"
+$html = [IO.File]::ReadAllText($viewer)
+if (!$html.Contains('<title>PDF.js viewer</title>') -or !$html.Contains('</head>')) { throw 'Unexpected PDF.js viewer' }
+$html = $html.Replace('<title>PDF.js viewer</title>','<title>PDF - Brume</title>').Replace("connect-src *","connect-src 'self'")
+$html = $html.Replace('</head>','<link rel="stylesheet" href="brume.css" /><script src="brume.js"></script></head>')
+[IO.File]::WriteAllText($viewer,$html)
+Copy-Item -Path 'src/pdf/brume.*' -Destination 'dist/PDF/web'
+
 function Get-SourceArchive($Name, $Url, $Checksum, [string[]]$Files) {
     $file = ".deps/$Name.tar.gz"
     if (-not (Test-Path $file)) {
@@ -177,7 +197,7 @@ if ($LASTEXITCODE) { throw 'lz4 compilation failed' }
 & "$bin\windres.exe" -I src -I .deps src/brume.rc -O coff -o .deps/brume.res
 if ($LASTEXITCODE) { throw 'Resource build failed' }
 $core = @('.deps/brume.res','.deps/lz4.o','.deps/yyjson.o')
-foreach ($unit in 'profile','processes','browser','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools','update','media','player','defaults','suggestions') {
+foreach ($unit in 'profile','processes','browser','pdf','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools','update','media','player','defaults','suggestions') {
     & $Compiler @flags -c "src/$unit.cpp" -o ".deps/$unit.o"
     if ($LASTEXITCODE) { throw "Failed to compile $unit" }
     $core += ".deps/$unit.o"
@@ -191,6 +211,7 @@ if ($Test) {
     & .\.deps\profile-tests.exe
     if ($LASTEXITCODE) { throw 'Profile tests failed' }
     Copy-Item ".deps/$loader" .deps
+    Copy-Item -Recurse -Force dist/PDF .deps
     Build-Binary '.deps/import-tests.exe' @('.deps/import.o','.deps/profile.o','.deps/lz4.o','.deps/yyjson.o','tests/import.cpp')
     & .\.deps\import-tests.exe
     if ($LASTEXITCODE) { throw 'Import tests failed' }

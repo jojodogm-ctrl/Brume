@@ -716,7 +716,8 @@ void Window::recalculate() {
             auto& t = *tabs[i];
             if (tabs.size()==1 && t.page.url.empty()) break;
             auto tipText = title(t.page);
-            if (!t.page.url.empty()) tipText += L"\n" + hostName(t.page.url);
+            if (!t.pdf.empty()) tipText += L"\n"+t.pdf.wstring();
+            else if (!t.page.url.empty()) tipText += L"\n" + hostName(t.page.url);
             if (!t.page.url.empty() && !t.live()) tipText += L"  ·  Déchargé";
             else if (t.sleeping) tipText += L"  ·  En veille";
             else if (t.protectedPage()) tipText += L"  ·  Gardé en mémoire";
@@ -1726,7 +1727,8 @@ void Window::popup(Target t, POINT pt) {
     }
     if (!url.empty()) {
         if (!icon) icon = iconFor(url);
-        AppendMenu(list,MF_STRING | MF_DISABLED,0,hostName(url).c_str());
+        auto label = !isWebUrl(url) && (t.action==tab || t.action==closeTab) ? title(tabs[t.index]->page) : hostName(url);
+        AppendMenu(list,MF_STRING | MF_DISABLED,0,label.c_str());
         line();
     }
     if (t==Target{importer,-2}) {
@@ -1749,12 +1751,12 @@ void Window::popup(Target t, POINT pt) {
     } else if (t.action == tab || t.action == closeTab) {
         auto& pageTab = *tabs[t.index];
         item(duplicate, L"Dupliquer l’onglet");
-        if (!pageTab.page.url.empty()) {
+        if (isWebUrl(pageTab.page.url)) {
             item(bookmark,pinIndex(pageTab.page.url)<0 ? L"Épingler dans les raccourcis" : L"Retirer des raccourcis");
             item(addBookmark,L"Ajouter aux favoris");
             line();
-            item(toggleKeep, L"Toujours garder en mémoire", pageTab.keep);
         }
+        if (!pageTab.page.url.empty()) item(toggleKeep, L"Toujours garder en mémoire", pageTab.keep);
         treeItems(t.index);
         line();
         item(closeTab, L"Fermer l’onglet\tCtrl+W");
@@ -1795,8 +1797,10 @@ void Window::popup(Target t, POINT pt) {
         item(release, L"Décharger les onglets inactifs");
     } else {
         item(add, L"Nouvel onglet\tCtrl+T");
+        item(openPdf,L"Ouvrir un PDF…\tCtrl+O");
         item(restore, L"Rouvrir l’onglet fermé\tCtrl+Maj+T");
-        item(bookmark, pinIndex(current().page.url) < 0 ? L"Épingler à gauche\tCtrl+D" : L"Retirer des raccourcis\tCtrl+D");
+        if (current().pdf.empty())
+            item(bookmark, pinIndex(current().page.url) < 0 ? L"Épingler à gauche\tCtrl+D" : L"Retirer des raccourcis\tCtrl+D");
         item(favorites, L"Favoris\tCtrl+Maj+O");
         item(history, L"Historique\tCtrl+H");
         item(importer, L"Importer mes données…");
@@ -1981,6 +1985,7 @@ void Window::command(Target t) {
     case go: if (editing == search) submit(); else focusField(search); break;
     case focus: hideField(); if (!inSettings()) focusPage(); break;
     case downloads: showToolbarMenu(); break;
+    case openPdf: return choosePdf();
     case bookmark: togglePin(tabs[index]->page,tabs[index]->icon); break;
     case addBookmark: addFavorite(tabs[index]->page,tabs[index]->icon); break;
     case removePin:
@@ -2031,7 +2036,10 @@ void Window::command(Target t) {
     case previous: select((prefs.active + int(tabs.size()) - 1) % int(tabs.size())); break;
     case first: select(0); break;
     case last: select(int(tabs.size()) - 1); break;
-    case duplicate: open(tabs[index]->page); break;
+    case duplicate:
+        if (!tabs[index]->pdf.empty()) openLaunch(tabs[index]->page.url);
+        else open(tabs[index]->page);
+        break;
     case toggleKeep:
         tabs[index]->keep = !tabs[index]->keep;
         scheduleEco(*tabs[index]);
@@ -2086,7 +2094,7 @@ bool Window::dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool 
         case VK_OEM_COMMA: t = {settings}; break;
         case 'F': if (inSettings()) t = {filter}; break;
         case 'H': t = {history}; break;
-        case 'O': if (shift) t = {favorites}; break;
+        case 'O': t = {shift ? favorites : openPdf}; break;
         case 'I': if (shift) t = {importer}; break;
         case 'L': case 'K': case 'E': t = {location}; break;
         case 'T': t = {shift ? restore : add}; break;
@@ -2099,9 +2107,9 @@ bool Window::dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool 
         case VK_NEXT: t = {next}; break;
         case VK_PRIOR: t = {previous}; break;
         case '9': t = {last}; break;
-        case VK_ADD: case VK_OEM_PLUS: t = {zoomIn}; break;
-        case VK_SUBTRACT: case VK_OEM_MINUS: t = {zoomOut}; break;
-        case '0': case VK_NUMPAD0: t = {zoomReset}; break;
+        case VK_ADD: case VK_OEM_PLUS: if (current().pdf.empty()) t = {zoomIn}; break;
+        case VK_SUBTRACT: case VK_OEM_MINUS: if (current().pdf.empty()) t = {zoomOut}; break;
+        case '0': case VK_NUMPAD0: if (current().pdf.empty()) t = {zoomReset}; break;
         default: if (key >= '1' && key <= '8') t = {tab, int(key - '1')};
         }
     } else if (alt) {
@@ -2731,6 +2739,12 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
     case deferredMessage: drain(); return 0;
     case commandMessage: if (ready) command({Action(w),int(l)}); return 0;
     case WM_CLOSE:
+        if (std::any_of(tabs.begin(),tabs.end(),[](auto& t) { return t->pdfRevision; }) &&
+            MessageBoxW(window,L"Des modifications de PDF ne sont pas enregistrées. Fermer cette fenêtre et les perdre ?",
+                        L"Brume",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES) {
+            if (!installOnExit.file.empty()) available = std::move(installOnExit);
+            return 0;
+        }
         if (!installOnExit.file.empty()) saveForUpdate();
         cancelDrag();
         closePlayer();

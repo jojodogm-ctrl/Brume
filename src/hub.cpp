@@ -1,4 +1,5 @@
 #include "window.h"
+#include "defaults.h"
 #include "catalog.h"
 #include <shobjidl.h>
 #include <bcrypt.h>
@@ -249,6 +250,10 @@ void Window::checkExtensions(ICoreWebView2* web) {
 }
 
 void Window::showHub(Action nextPanel) {
+    if ((nextPanel==settings || nextPanel==addons) && !current().pdf.empty()) {
+        open();
+        if (!current().pdf.empty()) return;
+    }
     closeExtension();
     closeToolbarMenu();
     hideField();
@@ -648,6 +653,15 @@ void Window::hubAction(Target target) {
 RectF Window::accountCard(int index) const {
     float h = std::min(124.f,(hub.area.Height-156)/2);
     return {hub.area.X,hub.area.Y+146+(h+10)*index,hub.area.Width,h};
+}
+
+void Window::choosePdf() {
+    COMDLG_FILTERSPEC filter{L"Document PDF",L"*.pdf"};
+    auto file = choose(window,false,L"Ouvrir un PDF",&filter);
+    if (file.empty()) return;
+    auto url = launchTarget(file.wstring());
+    if (url.empty() || _wcsicmp(file.extension().c_str(),L".pdf")) return notify(L"Choisis un fichier PDF local");
+    openLaunch(url);
 }
 
 void Window::chooseFolder() {

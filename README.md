@@ -13,7 +13,7 @@ Use 64-bit Windows 11 with the WebView2 Evergreen runtime, Windows SDK 10.0.2610
 .\installer.ps1
 ```
 
-Omit `-Compiler` if g++ is on PATH. The installer script also accepts `-Compiler` for a custom path to ISCC.exe. Keep the executable, loader, notices and extensions together in `dist`. The installer is written to `.deps\installer\Brume-Setup-x64.exe`.
+Omit `-Compiler` if g++ is on PATH. The installer script also accepts `-Compiler` for a custom path to ISCC.exe. Keep the executable, loader, notices, `PDF` and `Extensions` together in `dist`. The installer is written to `.deps\installer\Brume-Setup-x64.exe`.
 
 The build checks SHA-256 digests before unpacking dependencies. Chrome Web Store links can return newer versions. If a digest changes, review the new package, manifest and integration before updating the pin. The installer script verifies the Microsoft signature on the WebView2 bootstrapper.
 
@@ -33,4 +33,4 @@ The optional `-BenchmarkMsn` switch runs a separate online memory benchmark. Tes
 
 ## Dependencies
 
-Brume uses the WebView2 SDK, Windows SQLite, yyjson and LZ4. Third-party extensions retain their own licenses. The scripts in `src` adapt selected extension interfaces for WebView2. The browser only enables catalog extensions when the user installs them.
+Brume uses the WebView2 SDK, Windows SQLite, yyjson and LZ4. The local PDF editor uses the [PDF.js viewer](https://github.com/mozilla/pdf.js) with its license and resources in `PDF`. Third-party extensions retain their own licenses. The scripts in `src` adapt selected extension interfaces for WebView2. The browser only enables catalog extensions when the user installs them.

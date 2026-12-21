@@ -42,6 +42,7 @@ wchar_t iconForCommand(UINT id, Target context, std::wstring_view label) {
     if (id>=100) return id==101 ? 0xec0a : id==103 ? 0xe9d9 : 0xe945;
     switch (Action(id)) {
     case add: return 0xe710;
+    case openPdf: return 0xe8e5;
     case restore: return 0xe7a7;
     case duplicate: return context.action==tab || context.action==closeTab ? 0xe8c8 : 0xe8a7;
     case saveEntry: case bookmark: return label.starts_with(L"Détacher") || label.starts_with(L"Retirer") ? 0xe77a : 0xe718;

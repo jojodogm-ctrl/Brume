@@ -17,6 +17,7 @@ Icon thumbnail(Gdiplus::Image& image);
 
 struct Download {
     DownloadRecord file;
+    unsigned pdfRevision = 0;
     INT64 total = -1;
     ComPtr<ICoreWebView2DownloadOperation> operation;
     std::wstring error;
@@ -55,9 +56,13 @@ struct MediaSession {
 };
 
 std::wstring mediaScript();
+bool isLocalPdf(const std::wstring& url);
 
 struct Tab {
     Page page;
+    std::filesystem::path pdf;
+    std::wstring pdfSaveUrl;
+    unsigned pdfRevision = 0;
     TabBranch branch;
     bool entering = false;
     std::wstring pinUrl;
@@ -90,6 +95,7 @@ struct Tab {
 
     bool protectedPage() const { return audio || edited || keep || downloads > 0 || opener || children || media.visible(); }
     bool live() const { return creating || controller; }
+    LPCWSTR source() const { return pdf.empty() ? page.url.c_str() : L"https://pdf.brume.invalid/web/viewer.html"; }
 };
 
 inline constexpr UINT deferredMessage = WM_APP + 1;
@@ -209,6 +215,8 @@ private:
     void promoteChildren(int index);
     void load(Tab& tab);
     void create(Tab& tab);
+    HRESULT createPdfView(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* handler);
+    bool sendPdf(Tab& tab);
     void reveal(Tab& tab);
     void attach(Tab& tab,bool moved = false);
     void finishDownload(Download& item, unsigned long long view);

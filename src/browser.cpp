@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <utility>
 
 namespace brume {
@@ -233,14 +234,22 @@ void Browser::select(int index) {
 }
 
 void Browser::openLaunch(const std::wstring& url) {
-    if (current().page.url.empty() && !current().live()) {
-        current().page = {url,hostName(url)};
-        return select(prefs.active);
+    std::filesystem::path pdf;
+    if (isLocalPdf(url)) {
+        wchar_t file[16384];
+        DWORD length = std::size(file);
+        if (FAILED(PathCreateFromUrlW(url.c_str(),file,&length,0))) return notify(L"Chemin du PDF non valide");
+        pdf = file;
     }
-    if (int(tabs.size())>=maxPages) return notify(L"Limite d’onglets atteinte");
-    auto& tab = tabs.emplace_back(std::make_unique<Tab>());
-    tab->page = {url,hostName(url)};
-    select(int(tabs.size())-1);
+    int index = prefs.active;
+    if (!current().page.url.empty() || current().live()) {
+        if (int(tabs.size())>=maxPages) return notify(L"Limite d’onglets atteinte");
+        index = int(tabs.size());
+        tabs.push_back(std::make_unique<Tab>());
+    }
+    tabs[index]->page = {url,pdf.empty() ? hostName(url) : pdf.filename().wstring()};
+    tabs[index]->pdf = std::move(pdf);
+    select(index);
 }
 
 void Browser::open(Page page, bool background, std::wstring pinUrl) {
@@ -325,6 +334,9 @@ int Browser::unloadBranch(int index) {
 
 void Browser::close(int index,bool branch) {
     if (index < 0 || index >= int(tabs.size())) return;
+    if (!branch && tabs[index]->pdfRevision &&
+        MessageBoxW(window,L"Fermer ce PDF sans enregistrer tes modifications ?",L"Brume",
+                    MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES) return;
     int end = branch ? branchEnd(index) : index+1;
     if (!branch) promoteChildren(index);
     if (branch) {
@@ -414,6 +426,7 @@ void Browser::move(int from, int to) {
 void Browser::visit(const std::wstring& url) {
     if (!isWebUrl(url)) return notify(L"Adresse non valide");
     auto& t = current();
+    if (!t.pdf.empty()) return open({url,hostName(url)});
     if (t.web && !t.creating) {
         if (FAILED(t.web->Navigate(url.c_str()))) notify(L"Navigation impossible");
         else focusPage();
@@ -430,6 +443,7 @@ void Browser::visit(const std::wstring& url) {
 
 void Browser::refresh() {
     auto& t = current();
+    if (t.pdfRevision) return notify(L"Enregistre tes modifications avec Ctrl+S avant de recharger ce PDF.");
     if (!t.web) retryPage();
     else if (t.loading) t.web->Stop();
     else t.web->Reload();
@@ -664,6 +678,8 @@ void Browser::discard(Tab& t) {
     t.slow = t.awaitingPaint = false;
     t.openingAt = t.frameUntil = 0;
     t.audio = t.back = t.forward = t.edited = false;
+    t.pdfSaveUrl.clear();
+    t.pdfRevision = 0;
     t.downloads = 0;
     t.navigation = 0;
 }
@@ -838,8 +854,8 @@ void Browser::load(Tab& t) {
 void Browser::create(Tab& t) {
     t.creating = true;
     t.view = ++nextView;
-    HRESULT hr = environment->CreateCoreWebView2Controller(content,
-        HANDLER(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+    auto handler = callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+                            IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
         [this, life = std::weak_ptr(lifetime), id = t.view](HRESULT status, ICoreWebView2Controller* ctrl) {
             Tab* tab = life.expired() ? nullptr : find(id);
             if (!tab) {
@@ -849,14 +865,21 @@ void Browser::create(Tab& t) {
             if (FAILED(status) || !ctrl) return fail(*tab);
             tab->controller = ctrl;
             if (FAILED(ctrl->get_CoreWebView2(&tab->web)) || !tab->web) return fail(*tab);
+            if (!tab->pdf.empty()) {
+                auto view = QUERY(tab->web.Get(),ICoreWebView2_3);
+                if (!view || FAILED(view->SetVirtualHostNameToFolderMapping(L"pdf.brume.invalid",L"PDF",
+                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY))) return fail(*tab);
+            }
             ctrl->put_Bounds(bounds);
             display(*tab, tab == &current() && !minimized);
             tab->loading = true;
             attach(*tab);
-            checkExtensions(tab->web.Get());
+            if (tab->pdf.empty()) checkExtensions(tab->web.Get());
             if (tab == &current() && GetFocus() == window) focusPage();
             redraw(true);
-        }));
+        });
+    auto hr = t.pdf.empty() ? environment->CreateCoreWebView2Controller(content,handler.Get()) :
+                              createPdfView(handler.Get());
     if (FAILED(hr)) fail(t);
 }
 
@@ -887,7 +910,7 @@ void Browser::applyPreferences(Tab& tab, bool zoom) {
     ComPtr<ICoreWebView2Settings> settings;
     if (SUCCEEDED(tab.web->get_Settings(&settings))) {
         applyPrivacy(settings.Get());
-        settings->put_IsScriptEnabled(options[pref::javascript]);
+        settings->put_IsScriptEnabled(!tab.pdf.empty() || options[pref::javascript]);
         settings->put_AreDefaultScriptDialogsEnabled(options[pref::dialogs]);
         settings->put_IsStatusBarEnabled(options[pref::statusBar]);
         if (auto s = QUERY(settings.Get(), ICoreWebView2Settings6)) {
@@ -995,7 +1018,9 @@ void Browser::attach(Tab& tab,bool moved) {
             args->get_Uri(&raw);
             auto url = take(raw);
             bool local = t && url.starts_with(L"file:///") && url==t->page.url;
-            if (!t || (!local && !isWebUrl(url) && !(t->popup && url==L"about:blank"))) {
+            bool allowed = t && (t->pdf.empty() ? local || isWebUrl(url) || (t->popup && url==L"about:blank")
+                                                : !t->pdfRevision && url==t->source());
+            if (!allowed) {
                 // WebView2 prompts after NavigationStarting without replacing the document.
                 if (appLinkSource(url)) return;
                 args->put_Cancel(TRUE);
@@ -1021,7 +1046,7 @@ void Browser::attach(Tab& tab,bool moved) {
             LPWSTR raw = nullptr;
             source->get_Source(&raw);
             auto url = take(raw);
-            if (!isWebUrl(url)) return;
+            if (!t->pdf.empty() || !isWebUrl(url)) return;
             BOOL fresh = false;
             args->get_IsNewDocument(&fresh);
             if (fresh && (!t->restoreScroll || t->page.url != url)) {
@@ -1074,7 +1099,11 @@ void Browser::attach(Tab& tab,bool moved) {
                 BOOL success = false;
                 args->get_IsSuccess(&success);
                 if (success && !t->page.url.empty()) {
-                    if (t->opener) {
+                    if (!t->pdf.empty()) {
+                        t->edited = false;
+                        t->pdfSaveUrl.clear();
+                        if (!sendPdf(*t)) notify(L"Impossible d’ouvrir ce PDF. Vérifie le fichier et WebView2.");
+                    } else if (t->opener) {
                         t->web->ExecuteScript(L"window.opener !== null",
                             HANDLER(ICoreWebView2ExecuteScriptCompletedHandler,
                             [this,activeView,completed](HRESULT hr,LPCWSTR value) {
@@ -1097,7 +1126,7 @@ void Browser::attach(Tab& tab,bool moved) {
         HANDLER(ICoreWebView2DocumentTitleChangedEventHandler,
         [this, activeView](auto* source, auto*) {
             auto* t = activeView();
-            if (!t) return;
+            if (!t || !t->pdf.empty()) return;
             LPWSTR raw = nullptr;
             source->get_DocumentTitle(&raw);
             auto title = take(raw);
@@ -1112,10 +1141,15 @@ void Browser::attach(Tab& tab,bool moved) {
             args->put_Handled(TRUE);
             BOOL user = false;
             args->get_IsUserInitiated(&user);
-            if (!activeView() || !user || options[pref::popup]==2) return;
+            auto* opener = activeView();
+            if (!opener || !user || options[pref::popup]==2) return;
             LPWSTR raw = nullptr;
             args->get_Uri(&raw);
             auto url = take(raw);
+            if (!opener->pdf.empty()) {
+                if (isWebUrl(url)) queue([this,url] { open({url,hostName(url)}); });
+                return;
+            }
             if (!isWebUrl(url) && !url.empty() && url!=L"about:blank") {
                 auto* source = appLinkSource(url);
                 if (!source) return;
@@ -1204,7 +1238,7 @@ void Browser::attach(Tab& tab,bool moved) {
             if (t->page.url.empty()) {
                 t->loading = false;
                 redraw();
-            } else if (FAILED(t->web->Navigate(t->page.url.c_str()))) fail(*t);
+            } else if (FAILED(t->web->Navigate(t->source()))) fail(*t);
         }
     };
     static const std::wstring init = mediaScript() +
@@ -1235,7 +1269,7 @@ void Browser::attach(Tab& tab,bool moved) {
                 window.chrome.webview.postMessage('scroll:' + Math.round(window.scrollY));
             }, { passive: true });
         })())JS";
-    if (!moved) {
+    if (!moved && tab.pdf.empty()) {
         auto registration = web->AddScriptToExecuteOnDocumentCreated(init.c_str(),
             HANDLER(ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,navigate));
         if (FAILED(registration)) navigate(registration, nullptr);
@@ -1246,9 +1280,9 @@ void Browser::attach(Tab& tab,bool moved) {
             if (auto* t = activeView()) {
                 LPWSTR raw = nullptr;
                 if (sender!=t->web.Get() || t->page.url.empty() ||
-                    FAILED(args->get_Source(&raw)) || take(raw)!=t->page.url) return;
+                    FAILED(args->get_Source(&raw)) || take(raw)!=t->source()) return;
                 raw = nullptr;
-                if (FAILED(sender->get_Source(&raw)) || take(raw)!=t->page.url) return;
+                if (FAILED(sender->get_Source(&raw)) || take(raw)!=t->source()) return;
                 raw = nullptr;
                 if (FAILED(args->TryGetWebMessageAsString(&raw)) || !raw) return;
                 std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)> message(raw,CoTaskMemFree);
@@ -1263,8 +1297,16 @@ void Browser::attach(Tab& tab,bool moved) {
                     reveal(*t);
                 } else if (data == L"activity") {
                     if (prefs.eco) scheduleEco(*t);
+                } else if (!t->pdf.empty() && data.starts_with(L"pdfSave:blob:https://pdf.brume.invalid/")) {
+                    t->pdfSaveUrl = data.substr(8);
+                } else if (!t->pdf.empty() && data==L"pdfSaveError") {
+                    notify(L"Impossible d’enregistrer ce PDF. Tes modifications restent dans l’onglet.");
                 } else if (data == L"edited") {
                     t->edited = true;
+                    if (!t->pdf.empty()) {
+                        t->pdfSaveUrl.clear();
+                        ++t->pdfRevision;
+                    }
                     scheduleEco(*t);
                     redraw();
                 } else if (data.starts_with(L"scroll:") && data.size() <= 15 && !t->restoreScroll &&
@@ -1322,6 +1364,7 @@ void Browser::attach(Tab& tab,bool moved) {
                     }));
             }));
     }
+    if (!moved && !tab.pdf.empty()) navigate(S_OK,nullptr);
 }
 
 }

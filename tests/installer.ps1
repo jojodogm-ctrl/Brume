@@ -16,6 +16,16 @@ function Test-Setup([string]$name, [string]$mode, [string[]]$options) {
 
 $app = "$root\Installed"
 Test-Setup 'fresh' 'fresh install' @("/DIR=$app",'/TASKS=desktopicon')
+$associations = 'HKCU:\Software\Clients\StartMenuInternet\Brume\Capabilities\FileAssociations'
+$pdf = 'HKCU:\Software\Classes\Brume.PDF\shell\open\command'
+if ((Get-ItemPropertyValue $associations '.pdf') -ne 'Brume.PDF' -or
+    (Get-Item $pdf).GetValue('') -ne ('"' + $app + '\Brume.exe" "%1"') -or
+    (Get-Item 'HKCU:\Software\Classes\.pdf\OpenWithProgids').GetValueNames() -notcontains 'Brume.PDF') {
+    throw 'Missing PDF association'
+}
+foreach ($file in 'PDF\LICENSE','PDF\web\viewer.html','PDF\web\brume.js','PDF\build\pdf.worker.mjs') {
+    if (!(Test-Path -LiteralPath "$app\$file")) { throw "Missing $file" }
+}
 $shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Brume.lnk'
 if (!(Test-Path -LiteralPath $shortcut) -or !(Test-Path -LiteralPath "$app\unins000.dat")) {
     throw 'Missing shortcut or uninstaller'

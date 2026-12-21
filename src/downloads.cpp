@@ -1,4 +1,5 @@
 #include "window.h"
+#include "defaults.h"
 #include "callback.h"
 #include <dwmapi.h>
 #include <shlobj.h>
@@ -113,7 +114,16 @@ void Browser::startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* ar
     scheduleEco(tab);
     progress(*item);
     transfers.push_front(item);
-    if (options[pref::askPath]) {
+    if (!tab.pdfSaveUrl.empty()) {
+        LPWSTR uri = nullptr;
+        if (SUCCEEDED(item->operation->get_Uri(&uri)) && uri && tab.pdfSaveUrl==uri) {
+            tab.pdfSaveUrl.clear();
+            item->pdfRevision = tab.pdfRevision;
+            item->file.path = tab.pdf.parent_path() / (tab.pdf.stem().wstring()+L" - copie.pdf");
+        }
+        CoTaskMemFree(uri);
+    }
+    if (!tab.pdf.empty() || options[pref::askPath]) {
         auto prompt = std::make_shared<SaveRequest>();
         prompt->args = args;
         if (FAILED(args->GetDeferral(&prompt->hold))) args->put_Cancel(TRUE);
@@ -144,6 +154,7 @@ void Browser::finishDownload(Download& item, unsigned long long view) {
     item.available = item.canCopy();
     if (item.available) library.rememberDownload(item.file);
     if (auto tab = find(view)) {
+        if (item.available && item.pdfRevision==tab->pdfRevision) tab->pdfRevision = 0;
         --tab->downloads;
         scheduleEco(*tab);
     }
@@ -219,7 +230,7 @@ void Window::positionToolbarMenu() {
     SetWindowPos(menu.hwnd,HWND_TOP,at.x,at.y,std::lround(menu.width*scale),std::lround(menu.height()*scale),SWP_NOACTIVATE);
 }
 
-void Window::downloadAction(int index) {
+void Window::downloadAction(int index,bool folder) {
     if (index==ToolbarMenu::close) return closeToolbarMenu();
     if (index==ToolbarMenu::clear) {
         if (library.clearDownloads()) {
@@ -235,6 +246,13 @@ void Window::downloadAction(int index) {
         auto operation = item->operation;
         operation->Cancel();
     } else if ((item->available = item->canCopy())) {
+        if (!folder && !_wcsicmp(item->file.path.extension().c_str(),L".pdf")) {
+            auto url = launchTarget(item->file.path.wstring());
+            if (!url.empty()) {
+                closeToolbarMenu();
+                return openLaunch(url);
+            }
+        }
         PIDLIST_ABSOLUTE file = nullptr;
         if (SUCCEEDED(SHParseDisplayName(item->file.path.c_str(),nullptr,&file,0,nullptr))) {
             closeToolbarMenu();
@@ -257,7 +275,7 @@ LRESULT CALLBACK Window::toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
     auto activate = [&](int index,bool button) {
         if (index==menu.outside) return;
-        if (!menu.extensions) return owner->downloadAction(index);
+        if (!menu.extensions) return owner->downloadAction(index,button);
         if (index==menu.toggleAll || (index>=0 && button)) return owner->toggleExtensionIcon(index);
         owner->closeToolbarMenu();
         if (index==menu.manage) owner->command({Action::addons});

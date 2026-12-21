@@ -31,7 +31,7 @@ foreach ($name in $catalog) {
 $root = (Resolve-Path dist).Path
 $files = 'Brume.exe','WebView2Loader.dll','GUIDE.md','lz4-LICENSE.txt','yyjson-LICENSE.txt',
          'WebView2-LICENSE.txt','WebView2-NOTICE.txt' | ForEach-Object { Join-Path $root $_ }
-$files += Get-ChildItem -LiteralPath "$root\Extensions" -Recurse -File -Force |
+$files += Get-ChildItem -LiteralPath "$root\Extensions","$root\PDF" -Recurse -File -Force |
     Select-Object -ExpandProperty FullName | Sort-Object
 Get-FileHash -Algorithm SHA256 -LiteralPath $files | ForEach-Object {
     $name = $_.Path.Substring($root.Length + 1)
