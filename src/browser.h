@@ -55,7 +55,9 @@ struct MediaSession {
     bool visible() const { return order && !dismissed; }
 };
 
-std::wstring mediaScript();
+std::wstring pageScript(int resourceId);
+inline std::wstring mediaScript() { return pageScript(3); }
+inline std::wstring microphoneScript() { return pageScript(4); }
 bool isLocalPdf(const std::wstring& url);
 
 struct Tab {
@@ -188,6 +190,7 @@ protected:
     virtual void checkExtensions(ICoreWebView2* web) = 0;
     virtual void restoreVolume(const Tab& tab) = 0;
     virtual void handlePageMenus(Tab& tab) = 0;
+    virtual void requestMicrophone(Tab& tab, std::wstring request) = 0;
     void queue(std::function<void()> task);
     virtual bool onBar(const std::wstring& url) const = 0;
 

@@ -38,6 +38,7 @@ struct Database {
              "CREATE TABLE IF NOT EXISTS extension_pages (id TEXT PRIMARY KEY,popup TEXT,options TEXT);"
              "CREATE TABLE IF NOT EXISTS shortcuts (id TEXT PRIMARY KEY,name TEXT NOT NULL);"
              "CREATE TABLE IF NOT EXISTS hidden_extensions (id TEXT PRIMARY KEY);"
+             "CREATE TABLE IF NOT EXISTS microphones (origin TEXT PRIMARY KEY,name TEXT NOT NULL);"
              "CREATE TABLE IF NOT EXISTS downloads (path TEXT PRIMARY KEY,bytes INTEGER,finished INTEGER);"
              "CREATE TABLE IF NOT EXISTS icons (key TEXT PRIMARY KEY,pixels BLOB NOT NULL)");
     }
@@ -91,6 +92,23 @@ std::vector<DownloadRecord> Library::recentDownloads() const {
         while (sqlite3_step(db.statement)==SQLITE_ROW)
             files.push_back({db.string(0),sqlite3_column_int64(db.statement,1),sqlite3_column_int64(db.statement,2)});
     return files;
+}
+
+std::optional<std::wstring> Library::microphone(const std::wstring& origin) const {
+    Database db(path);
+    if (!db.prepare("SELECT name FROM microphones WHERE origin=?")) return {};
+    db.bind(1,origin);
+    if (sqlite3_step(db.statement)!=SQLITE_ROW) return {};
+    return db.string(0);
+}
+
+bool Library::setMicrophone(const std::wstring& origin, const std::optional<std::wstring>& name) const {
+    Database db(path);
+    if (!db.prepare(name ? "INSERT OR REPLACE INTO microphones VALUES(?,?)" :
+                           "DELETE FROM microphones WHERE origin=?")) return false;
+    db.bind(1,origin);
+    if (name) db.bind(2,*name);
+    return sqlite3_step(db.statement)==SQLITE_DONE;
 }
 
 void Library::rememberDownload(const DownloadRecord& file) const {

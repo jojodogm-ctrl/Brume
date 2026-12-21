@@ -145,6 +145,7 @@ protected:
     void showHub(Action next);
     void installModule(const std::filesystem::path& path);
     virtual bool confirmInstall(const std::wstring& question);
+    virtual int chooseMicrophone(const std::wstring& origin, std::wstring& device);
     virtual std::filesystem::path captureDestination();
     void readBookmarks();
     std::vector<Shortcut> shortcuts;
@@ -434,6 +435,8 @@ private:
     bool menuEvent(UINT message, LPARAM param);
     UINT showMenu(HMENU list, POINT pt, Target target = {}, const Icon& icon = {});
     void handlePageMenus(Tab& tab) override;
+    void requestMicrophone(Tab& tab, std::wstring request) override;
+    bool microphoneDialog = false;
     static LRESULT CALLBACK editProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
     void editMenu(POINT pt);
     void popup(Target target, POINT pt);

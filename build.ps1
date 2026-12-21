@@ -194,10 +194,10 @@ function Build-Binary([string]$target, [string[]]$sources) {
 if ($LASTEXITCODE) { throw 'yyjson compilation failed' }
 & "$bin\gcc.exe" -O2 -ffunction-sections -fdata-sections -c .deps/lz4-1.11.1/lib/lz4.c -o .deps/lz4.o
 if ($LASTEXITCODE) { throw 'lz4 compilation failed' }
-& "$bin\windres.exe" -I src -I .deps src/brume.rc -O coff -o .deps/brume.res
+& "$bin\windres.exe" -c 65001 -I src -I .deps src/brume.rc -O coff -o .deps/brume.res
 if ($LASTEXITCODE) { throw 'Resource build failed' }
 $core = @('.deps/brume.res','.deps/lz4.o','.deps/yyjson.o')
-foreach ($unit in 'profile','processes','browser','pdf','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools','update','media','player','defaults','suggestions') {
+foreach ($unit in 'profile','processes','browser','pdf','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools','update','media','microphone','player','defaults','suggestions') {
     & $Compiler @flags -c "src/$unit.cpp" -o ".deps/$unit.o"
     if ($LASTEXITCODE) { throw "Failed to compile $unit" }
     $core += ".deps/$unit.o"

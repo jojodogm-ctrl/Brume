@@ -48,8 +48,8 @@ Icon artwork(std::wstring_view data) {
 }
 }
 
-std::wstring mediaScript() {
-    auto resource = FindResource(nullptr,MAKEINTRESOURCE(3),RT_RCDATA);
+std::wstring pageScript(int resourceId) {
+    auto resource = FindResource(nullptr,MAKEINTRESOURCE(resourceId),RT_RCDATA);
     auto bytes = static_cast<const char*>(LockResource(LoadResource(nullptr,resource)));
     if (!bytes) return {};
     return std::wstring(bytes,bytes+SizeofResource(nullptr,resource));

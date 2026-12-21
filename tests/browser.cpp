@@ -3136,6 +3136,67 @@ public:
         return acceptInstall;
     }
 
+    int microphoneChoice = IDCANCEL, microphonePrompts = 0;
+    std::wstring microphoneName, microphoneOrigin;
+
+    int chooseMicrophone(const std::wstring& origin,std::wstring& device) override {
+        ++microphonePrompts;
+        microphoneOrigin = origin;
+        device = microphoneName;
+        return microphoneChoice;
+    }
+
+    void checkMicrophone(TestSite& site) {
+        visit(site.url(12));
+        wait(12);
+        auto web = current().web.Get();
+        auto setup = LR"JS((() => {
+            const navigator = {
+                permissions: window.navigator.permissions,
+                mediaDevices: {
+                    enumerateDevices: async () => [
+                        {kind:'audioinput',label:'Desk',deviceId:'a'},
+                        {kind:'audioinput',label:'Headset (1234:abcd)',deviceId:'b'}
+                    ],
+                    getUserMedia: async ({audio,video}) => video && audio.echoCancellation && audio.deviceId.exact
+                }
+            };
+        )JS"+microphoneScript()+LR"JS(
+            window.tryInput = () => {
+                window.inputResult = '';
+                navigator.mediaDevices.getUserMedia({video:true,audio:{echoCancellation:true}})
+                    .then(id => window.inputResult = id, error => window.inputResult = error.name);
+            };
+        })())JS";
+        scriptResult(web,setup.c_str());
+        auto request = [&](const wchar_t* expected) {
+            scriptResult(web,L"tryInput()");
+            check(pump(5000,[&] { return scriptResult(web,L"window.inputResult")==expected; }),
+                  "Microphone permission and selected input");
+        };
+        request(L"\"NotAllowedError\"");
+        check(microphonePrompts==1 && site.url(12)==microphoneOrigin+L"/page/12","Show the requesting origin");
+        microphoneChoice = IDOK;
+        microphoneName = L"Headset";
+        request(L"\"b\"");
+        request(L"\"b\"");
+        check(microphonePrompts==2 && library.microphone(microphoneOrigin)==L"Headset","Reuse a saved input");
+        check(library.setMicrophone(microphoneOrigin,L"Disconnected"),"Remove the selected device");
+        microphoneName = L"Desk";
+        request(L"\"a\"");
+        check(microphonePrompts==3,"Ask before using another input");
+        options[pref::microphone] = 1;
+        request(L"\"NotAllowedError\"");
+        check(microphonePrompts==3,"Respect the global microphone block");
+        options[pref::microphone] = 0;
+        check(library.setMicrophone(microphoneOrigin,L"Disconnected"),"Unplug the replacement");
+        microphoneChoice = IDNO;
+        request(L"\"NotAllowedError\"");
+        request(L"\"NotAllowedError\"");
+        check(microphonePrompts==4 && !library.microphone(microphoneOrigin),"Keep a site denial");
+        std::puts("Microphone picker, permission persistence, device replacement and blocking passed");
+    }
+
     void checkSettings(TestSite& site) {
         using enum Action;
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -4204,6 +4265,13 @@ int run() {
         Harness restored(profile);
         check(restored.create(),"Reopen bookmarks window");
         restored.checkBookmarkFolderRestore(site);
+    }
+    {
+        auto profile = folder/"microphone";
+        check(std::filesystem::create_directory(profile),"Microphone profile");
+        Harness app(profile);
+        check(app.create(),"Create microphone window");
+        app.checkMicrophone(site);
     }
     {
         auto profile = folder/"settings";

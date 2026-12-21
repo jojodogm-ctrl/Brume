@@ -1,6 +1,7 @@
 #pragma once
 #include "import.h"
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -42,6 +43,8 @@ public:
                               bool barOnly = false, const std::wstring* folder = nullptr) const;
     bool hiddenFromBar(const std::wstring& url) const;
     bool setBarHidden(const std::wstring& url, bool hidden) const;
+    std::optional<std::wstring> microphone(const std::wstring& origin) const;
+    bool setMicrophone(const std::wstring& origin, const std::optional<std::wstring>& name) const;
     bool erase(bool bookmarks, const std::wstring& url) const;
     IconMap icons() const;
     void saveIcon(const std::wstring& key, const Icon& image) const;

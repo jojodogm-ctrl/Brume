@@ -1241,7 +1241,7 @@ void Browser::attach(Tab& tab,bool moved) {
             } else if (FAILED(t->web->Navigate(t->source()))) fail(*t);
         }
     };
-    static const std::wstring init = mediaScript() +
+    static const std::wstring init = microphoneScript() + L"\n" + mediaScript() +
         LR"JS((() => {
             if (window !== window.top) return;
             const paint = new PerformanceObserver(entries => {
@@ -1289,7 +1289,10 @@ void Browser::attach(Tab& tab,bool moved) {
                 constexpr size_t limit = 2*1024*1024;
                 std::wstring_view data(raw,wcsnlen(raw,limit+1));
                 if (data.size()>limit) return;
-                if (data.starts_with(L"media:") || data.starts_with(L"artwork:")) {
+                if (((data.starts_with(L"microphone:") && data.size()==47) ||
+                     (data.starts_with(L"microphone:change:") && data.size()==54)) && t->pdf.empty()) {
+                    requestMicrophone(*t,std::wstring(data));
+                } else if (data.starts_with(L"media:") || data.starts_with(L"artwork:")) {
                     mediaMessage(*t,data);
                 } else if (t->frameUntil && data==L"frame:"+std::to_wstring(t->frameUntil)) {
                     t->frameUntil = 0;

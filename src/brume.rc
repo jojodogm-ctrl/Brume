@@ -1,6 +1,22 @@
 #include "brume-version.h"
+#include <winresrc.h>
 1 24 "brume.app.manifest"
 3 10 "media.js"
+4 10 "microphone.js"
+MICROPHONE DIALOGEX 0, 0, 310, 166
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Brume"
+FONT 10, "Segoe UI"
+BEGIN
+    LTEXT "Autoriser ce site à utiliser ton microphone ?", -1, 12, 10, 286, 13
+    LTEXT "", 101, 12, 26, 286, 54, SS_NOPREFIX
+    LTEXT "Entrée audio", -1, 12, 82, 286, 12
+    COMBOBOX 102, 12, 96, 286, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Brume mémorise ce choix pour ce site.", -1, 12, 118, 286, 12
+    PUSHBUTTON "Autoriser", IDOK, 88, 136, 66, 19
+    PUSHBUTTON "Bloquer", IDNO, 160, 136, 66, 19
+    DEFPUSHBUTTON "Annuler", IDCANCEL, 232, 136, 66, 19
+END
 YOUTUBE_COM 10 "sites/youtube.png"
 MUSIC_YOUTUBE_COM 10 "sites/music.png"
 GOOGLE_COM 10 "sites/google.png"

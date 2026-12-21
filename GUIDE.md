@@ -70,6 +70,12 @@ The player holds its size while the queue refreshes. Scroll above the list to ad
 
 Drag the cover or title outside Brume to place the player on another screen. You can also pull the top handle sideways. In icon mode, drag the play button. The floating player keeps its size and stays above other windows even when Brume is minimized. Move it by its top handle, cover or title. Drop it back inside Brume or close the floating window to return it to the sidebar without interrupting playback. This also restores a hidden sidebar.
 
+## Microphone
+
+When a site asks to record audio, check its address, choose an input and select **Autoriser** or **Bloquer**. Brume remembers the decision for that site. **Annuler** dismisses the request without saving a decision. If the selected input is unavailable, choose another one before recording.
+
+To switch inputs, go to **Paramètres → Autorisations → Autorisations enregistrées**, select the site's microphone permission and choose **Changer de microphone**. Restart the recording or reload the page. A site that explicitly requests a specific device keeps its own selection. Embedded frames can use the standard browser permission prompt.
+
 ## Signing in with another site
 
 Allow user-initiated windows in the permissions settings. Brume keeps the originating tab alive while the sign-in tab is connected. The provider can return the result and close its window. Restrictions set by the provider, including opener isolation, still apply.

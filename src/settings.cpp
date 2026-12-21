@@ -222,6 +222,7 @@ void Window::sitePermissions() {
             struct Permission {
                 COREWEBVIEW2_PERMISSION_KIND kind;
                 std::wstring origin, label;
+                bool allowed;
             };
             std::vector<Permission> entries;
             for (UINT32 i=0; i<count; ++i) {
@@ -234,10 +235,11 @@ void Window::sitePermissions() {
                 std::wstring origin(raw);
                 CoTaskMemFree(raw);
                 if (!isWebUrl(origin)) continue;
+                if (origin.ends_with(L'/')) origin.pop_back();
                 int n = int(kind)-int(COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
                 auto name = n>=0 && n<int(std::size(pref::permissionKeys)) ? pref::info(pref::permissionKeys[n]).label : L"Autre";
                 auto label = origin+L"   ·   "+name+(state==COREWEBVIEW2_PERMISSION_STATE_ALLOW ? L"   ·   Autorisé" : L"   ·   Bloqué");
-                entries.push_back({kind,origin,std::move(label)});
+                entries.push_back({kind,origin,std::move(label),state==COREWEBVIEW2_PERMISSION_STATE_ALLOW});
             }
             if (entries.empty()) return notify(L"Aucune autorisation enregistrée pour les sites");
             queue([this,p,life,generation,entries=std::move(entries)] {
@@ -249,11 +251,35 @@ void Window::sitePermissions() {
                 auto pick = showMenu(menu,pt);
                 if (!pick || pick>entries.size() || life.expired()) return;
                 auto& item = entries[pick-1];
-                auto question = L"Réinitialiser cette décision ?\n\n"+item.label;
-                if (MessageBoxW(window,question.c_str(),L"Autorisations",MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
-                auto result = p->SetPermissionState(item.kind,item.origin.c_str(),COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
-                    HANDLER(ICoreWebView2SetPermissionStateCompletedHandler,[this,life](HRESULT hr) {
-                        if (!life.expired()) notify(SUCCEEDED(hr) ? L"Décision effacée. Recharge le site." : L"Modification impossible");
+                bool mic = item.kind==COREWEBVIEW2_PERMISSION_KIND_MICROPHONE;
+                auto state = COREWEBVIEW2_PERMISSION_STATE_DEFAULT;
+                if (mic && item.allowed) {
+                    auto actions = CreatePopupMenu();
+                    AppendMenu(actions,MF_STRING,1,L"Changer de microphone…");
+                    AppendMenu(actions,MF_STRING,2,L"Réinitialiser l’autorisation…");
+                    GetCursorPos(&pt);
+                    auto action = showMenu(actions,pt);
+                    if (!action || life.expired()) return;
+                    if (action==1) {
+                        auto name = library.microphone(item.origin).value_or(L"");
+                        int choice = chooseMicrophone(item.origin,name);
+                        if (choice==IDOK) {
+                            if (!library.setMicrophone(item.origin,name)) return notify(L"Modification impossible");
+                            return notify(L"Microphone modifié · Recharge le site");
+                        }
+                        if (choice!=IDNO) return;
+                        state = COREWEBVIEW2_PERMISSION_STATE_DENY;
+                    }
+                }
+                if (state==COREWEBVIEW2_PERMISSION_STATE_DEFAULT) {
+                    auto question = L"Réinitialiser cette décision ?\n\n"+item.label;
+                    if (MessageBoxW(window,question.c_str(),L"Autorisations",MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
+                }
+                auto result = p->SetPermissionState(item.kind,item.origin.c_str(),state,
+                    HANDLER(ICoreWebView2SetPermissionStateCompletedHandler,[this,life,mic,origin=item.origin](HRESULT hr) {
+                        if (life.expired()) return;
+                        if (SUCCEEDED(hr) && mic) library.setMicrophone(origin,std::nullopt);
+                        notify(SUCCEEDED(hr) ? L"Décision modifiée · Recharge le site" : L"Modification impossible");
                     }));
                 if (FAILED(result)) notify(L"Modification impossible");
             });
