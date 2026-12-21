@@ -19,7 +19,9 @@ The build checks SHA-256 digests before unpacking dependencies. Chrome Web Store
 
 ## Windows releases
 
-Set `VERSION` to a three-part numeric version, commit the change, then push the matching tag (for example `v1.1.0`). The Windows workflow checks the tag, builds and tests the browser, then publishes the installer and its SHA-256 checksum. A manual run on a branch validates the build without publishing.
+Set `VERSION` to a three-part numeric version, commit the change, then push the matching tag (for example `v1.1.0`). The Windows workflow checks the tag, builds and tests the browser, and keeps the installer and checksum in the `windows-setup` artifact for two days. A manual run on a branch validates the build without uploading a package.
+
+Download the artifact from the successful tag run and verify the installer against its SHA-256 checksum. Publish both files in a stable GitHub release for that tag using the repository owner's personal account.
 
 Brume checks this repository's latest stable release after startup and every six hours. It downloads newer Windows installers to the user's local profile, checks the exact asset URL, byte count and GitHub-provided SHA-256 digest, and asks before closing the browser. The browser checks the digest again before starting setup. This relies on GitHub and the repository's release permissions. The digest is not a publisher signature.
 
