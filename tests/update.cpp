@@ -17,6 +17,8 @@ int main(int argc, char** argv) {
     })";
     auto release = parseRelease(json,"1.9.9");
     assert(release && release->size==3 && release->version=="1.10.2");
+    auto skipped = parseRelease(json,"1.10.0");
+    assert(skipped && skipped->version==release->version && skipped->digest==release->digest);
     assert(parseRelease(json,"1.10.2")->size==0);
     assert(parseRelease(json,"2.0.0")->size==0);
     assert(!parseRelease(json,"1.1") && !parseRelease("{}","1.1.0"));
@@ -66,18 +68,20 @@ int main(int argc, char** argv) {
     std::filesystem::remove(package.file);
     if (argc==2 && std::string_view(argv[1])=="--online") {
         auto legacy = directory/"Brume-Setup-x64.part";
+        auto installer = directory/"Brume-Setup-x64.exe";
         std::ofstream(legacy)<<"partial";
+        std::ofstream(installer)<<"previous release";
         auto result = check(directory).get();
         assert(!result.release.version.empty());
         std::cout<<"GitHub stable version "<<result.release.version<<"\n";
         if (result.release.size) {
-            assert(verified(result));
+            assert(result.file==installer && verified(result));
             auto stamp = std::filesystem::last_write_time(result.file);
             auto cached = check(directory).get();
             assert(verified(cached) && result.file==cached.file && std::filesystem::last_write_time(result.file)==stamp);
             std::cout<<"Verified release asset "<<result.release.size<<" bytes\n";
-            std::filesystem::remove(result.file);
         }
+        std::filesystem::remove(installer);
         std::string retained;
         std::ifstream(legacy)>>retained;
         assert(retained=="partial");

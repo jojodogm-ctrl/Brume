@@ -88,7 +88,7 @@ Use the leaf at the bottom of the sidebar to adjust memory use. Brume can unload
 
 ## Updates
 
-Open **Paramètres → Système → Mises à jour de Brume** to check manually. An arrow appears in the toolbar when an update is ready. Click it and confirm to save the session, close the browser and start setup. Updates target the folder containing the running copy, including portable copies. Disable **Téléchargement automatique** to switch to manual checks.
+Open **Paramètres → Système → Mises à jour de Brume** to check manually. An arrow appears in the toolbar when an update is ready. Click it to check for a newer stable release before confirming installation. Brume replaces an outdated download and goes straight to the latest version, even if you missed several updates. Confirm to save the session, close the browser and start setup. Updates target the folder containing the running copy, including portable copies. Disable **Téléchargement automatique** to switch to manual checks.
 
 Brume downloads the full Windows package. Setup shows both versions and offers **Mettre à jour** when it finds an older copy. It compares file contents and only writes changed or missing program files. Existing shortcuts and the browser profile stay in place. Run the same version again to repair damaged or missing files.
 

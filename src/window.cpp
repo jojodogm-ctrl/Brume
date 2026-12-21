@@ -1853,23 +1853,14 @@ std::wstring Window::updateDetail() const {
 }
 
 void Window::checkUpdates(bool manual) {
-    if (!available.file.empty()) {
-        if (!manual) return;
-        auto prompt = updateStatus+L"\n\nBrume va se fermer pour ouvrir l’installeur. "
-            L"Enregistre ton travail avant de continuer. Installer maintenant ?";
-        if (MessageBoxW(window,prompt.c_str(),L"Mise à jour de Brume",MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON2)==IDYES) {
-            installOnExit = std::move(available);
-            PostMessage(window,WM_CLOSE,0,0);
-        }
-        return;
-    }
+    if (!installOnExit.file.empty()) return;
     if (checking.valid()) {
         manualCheck |= manual;
         return;
     }
     manualCheck = manual;
     nextUpdate = GetTickCount64()+6*60*60*1000;
-    updateStatus = L"Recherche sur GitHub…";
+    updateStatus = available.file.empty() ? L"Recherche sur GitHub…" : L"Vérification de la dernière version…";
     try {
         checking = updates::check(profileDirectory()/"Updates");
     } catch (const std::exception&) {
@@ -1880,22 +1871,37 @@ void Window::checkUpdates(bool manual) {
 
 void Window::pollUpdates() {
     if (!checking.valid()) {
-        if (nextUpdate && GetTickCount64()>=nextUpdate && options[pref::autoUpdate] && available.file.empty())
+        if (nextUpdate && GetTickCount64()>=nextUpdate && options[pref::autoUpdate])
             checkUpdates(false);
         return;
     }
     if (checking.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+    updates::Package latest;
     try {
-        available = checking.get();
-    } catch (const std::exception&) {
-        available = {};
+        latest = checking.get();
+    } catch (const std::exception&) {}
+    if (latest.release.version.empty()) {
+        updateStatus = L"Vérification impossible · Réessayer";
+        if (manualCheck) notify(updateStatus);
+        else redraw();
+        return;
     }
+    bool install = manualCheck && !available.file.empty();
+    bool newer = latest.release.version!=available.release.version;
+    available = std::move(latest);
     auto& version = available.release.version;
     if (!available.file.empty())
         updateStatus = L"Installer Brume "+std::wstring(version.begin(),version.end());
-    else if (!version.empty()) updateStatus = L"Brume est à jour";
-    else updateStatus = L"Vérification impossible · Réessayer";
-    if (manualCheck || !available.file.empty()) notify(updateStatus);
+    else updateStatus = L"Brume est à jour";
+    if (install && !available.file.empty()) {
+        redraw();
+        auto prompt = updateStatus+L"\n\nBrume va se fermer pour ouvrir l’installeur. "
+            L"Enregistre ton travail avant de continuer. Installer maintenant ?";
+        if (MessageBoxW(window,prompt.c_str(),L"Mise à jour de Brume",MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON2)==IDYES) {
+            installOnExit = std::move(available);
+            PostMessage(window,WM_CLOSE,0,0);
+        }
+    } else if (manualCheck || (newer && !available.file.empty())) notify(updateStatus);
     else redraw();
 }
 
