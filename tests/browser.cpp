@@ -3175,7 +3175,8 @@ public:
                   "Microphone permission and selected input");
         };
         request(L"\"NotAllowedError\"");
-        check(microphonePrompts==1 && site.url(12)==microphoneOrigin+L"/page/12","Show the requesting origin");
+        check(microphonePrompts==1,"Prompt for microphone access on a loopback port");
+        check(site.url(12)==microphoneOrigin+L"/page/12","Show the requesting origin including its port");
         microphoneChoice = IDOK;
         microphoneName = L"Headset";
         request(L"\"b\"");

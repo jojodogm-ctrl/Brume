@@ -82,6 +82,7 @@ void Window::requestMicrophone(Tab& tab, std::wstring request) {
         web->PostWebMessageAsString(result.c_str());
     };
     auto host = hostName(origin);
+    host = host.substr(0,host.starts_with(L"[") ? host.find(L']')+1 : host.find(L':'));
     if (!active() || microphoneDialog || (!origin.starts_with(L"https://") && host!=L"localhost" &&
         host!=L"127.0.0.1" && host!=L"[::1]")) return reply();
     auto view = QUERY(web.Get(),ICoreWebView2_13);
