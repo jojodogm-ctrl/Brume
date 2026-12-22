@@ -307,6 +307,8 @@ wstring address(const wstring& input, int provider) {
     bool relative = text.starts_with(L"//");
     auto rest = text.substr(relative ? 2 : prefix);
     auto host = rest.substr(0, rest.find_first_of(L"/?#"));
+    if (host != L"[::]" && std::none_of(text.begin(), text.end(), IsCharAlphaNumericW))
+        return search(text,provider);
     if (!prefix && !relative && !host.starts_with(L'[')) {
         if (searchPrefix(text)) return search(text,provider);
         if (host.find(L':') != host.rfind(L':')) {

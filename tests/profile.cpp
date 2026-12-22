@@ -12,7 +12,11 @@ using std::wstring;
 
 void addresses() {
     assert(address(L"été & moi",1)==L"https://www.google.com/search?q=%C3%A9t%C3%A9%20%26%20moi");
+    assert(address(L" : ",1)==L"https://www.google.com/search?q=%3A");
+    assert(address(L"..",1)==L"https://www.google.com/search?q=..");
     for (int i=0; i<8; ++i) {
+        for (auto query : {L".", L"...", L"::", L":-)", L"[", L"[]", L"//", L": ?#%&+"})
+            assert(searchTerms(address(query,i))==query);
         assert(address(L"example.com:8443/a b",i)==L"https://example.com:8443/a%20b");
         assert(address(L"site:example.org test",i).ends_with(L"site%3Aexample.org%20test"));
         assert(isWebUrl(address(L"bonjour",i)));
@@ -25,6 +29,7 @@ void addresses() {
     assert(address(L"localhost:3000/page") == L"http://localhost:3000/page");
     assert(address(L"127.0.0.1:8080") == L"http://127.0.0.1:8080");
     assert(address(L"[::1]:8000/test") == L"http://[::1]:8000/test");
+    assert(address(L"[::]") == L"https://[::]");
     assert(address(L"::1") == L"http://[::1]");
     assert(address(L"2001:db8::1/path") == L"https://[2001:db8::1]/path");
     assert(address(L"[2606:4700:4700::1111]") == L"https://[2606:4700:4700::1111]");
