@@ -43,7 +43,7 @@ bool registerBrowser(bool remove) {
             !write(type+L"\\DefaultIcon",nullptr,icon) ||
             !write(type+command,nullptr,open) ||
             !write(pdf,nullptr,L"Document PDF Brume") ||
-            !write(pdf+L"\\DefaultIcon",nullptr,icon) ||
+            !write(pdf+L"\\DefaultIcon",nullptr,program+L",-2") ||
             !write(pdf+command,nullptr,open) ||
             !write(pdfChoices,L"Brume.PDF",L"") ||
             !write(client,nullptr,L"Brume") ||

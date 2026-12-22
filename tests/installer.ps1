@@ -17,9 +17,11 @@ function Test-Setup([string]$name, [string]$mode, [string[]]$options) {
 $app = "$root\Installed"
 Test-Setup 'fresh' 'fresh install' @("/DIR=$app",'/TASKS=desktopicon')
 $associations = 'HKCU:\Software\Clients\StartMenuInternet\Brume\Capabilities\FileAssociations'
-$pdf = 'HKCU:\Software\Classes\Brume.PDF\shell\open\command'
+$pdf = 'HKCU:\Software\Classes\Brume.PDF'
 if ((Get-ItemPropertyValue $associations '.pdf') -ne 'Brume.PDF' -or
-    (Get-Item $pdf).GetValue('') -ne ('"' + $app + '\Brume.exe" "%1"') -or
+    (Get-Item "$pdf\shell\open\command").GetValue('') -ne ('"' + $app + '\Brume.exe" "%1"') -or
+    (Get-Item "$pdf\DefaultIcon").GetValue('') -ne ('"' + $app + '\Brume.exe",-2') -or
+    (Get-Item 'HKCU:\Software\Classes\Brume.HTML\DefaultIcon').GetValue('') -ne ('"' + $app + '\Brume.exe",0') -or
     (Get-Item 'HKCU:\Software\Classes\.pdf\OpenWithProgids').GetValueNames() -notcontains 'Brume.PDF') {
     throw 'Missing PDF association'
 }

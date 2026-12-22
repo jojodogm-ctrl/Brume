@@ -26,6 +26,7 @@ TWITCH_TV 10 "sites/twitch.png"
 OPEN_SPOTIFY_COM 10 "sites/spotify.png"
 REDDIT_COM 10 "sites/reddit.png"
 1 ICON "brume.ico"
+2 ICON "brume-pdf.ico"
 1 VERSIONINFO
 FILEVERSION BRUME_VERSION_RES
 PRODUCTVERSION BRUME_VERSION_RES
