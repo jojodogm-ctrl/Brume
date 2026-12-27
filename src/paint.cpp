@@ -1203,6 +1203,8 @@ std::wstring downloadSize(long long bytes) {
 std::wstring downloadStatus(const Download& item) {
     if (!item.error.empty()) return item.error;
     if (item.operation) {
+        if (item.total>0 && item.file.bytes>=item.total)
+            return item.dialogView ? L"Finalisation · Voir les détails" : L"Finalisation en cours";
         auto done = downloadSize(item.file.bytes);
         if (item.total<=0) return done+L"  ·  En cours";
         return done+L" sur "+downloadSize(item.total)+L"  ·  "+

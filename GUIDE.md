@@ -40,6 +40,8 @@ Suggestions are local by default. Turn on Google suggestions in the privacy sett
 
 Use Ctrl+Shift+O for bookmarks, Ctrl+H for history and Ctrl+J for downloads. Drag a completed download to the desktop to copy it. Use **Importer mes données** to review bookmarks, history and open tabs from a supported profile before importing. Sign in to sites separately.
 
+New profiles open the Windows Save As dialog for each download. Change this in **Paramètres → Téléchargements → Demander où enregistrer**. For MSI installers, WebView2 shows its own download panel so you can review any security warning. If you close it, press Ctrl+J and click the pending installer to reopen the panel.
+
 When importing from Brave, select the profile you use. Brume also detects Beta and Nightly profiles. Bookmarks keep their original order and you can search by folder name in the bookmarks view. If the main bookmarks file cannot be read, the preview tells you when it uses a backup. History keeps the latest visit to each address. If Brave is writing its history database, close it and repeat the import. Repeating an import skips duplicate entries.
 
 ## Tree tabs

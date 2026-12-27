@@ -41,6 +41,10 @@ void progress(Download& item) {
     item.operation->get_BytesReceived(&item.file.bytes);
     item.operation->get_TotalBytesToReceive(&item.total);
 }
+
+bool windowsInstaller(const std::filesystem::path& path) {
+    return !_wcsicmp(path.extension().c_str(),L".msi");
+}
 }
 
 bool Download::canCopy() const {
@@ -109,7 +113,9 @@ void Browser::startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* ar
             progress(*current);
             downloadsChanged(false);
         }),&token);
-    if (FAILED(args->put_Handled(TRUE))) return;
+    // Handled downloads are absent from WebView2's security prompts, even if the dialog is reopened.
+    if (windowsInstaller(item->file.path)) item->dialogView = tab.view;
+    else if (FAILED(args->put_Handled(TRUE))) return;
     ++tab.downloads;
     scheduleEco(tab);
     progress(*item);
@@ -127,15 +133,19 @@ void Browser::startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* ar
         auto prompt = std::make_shared<SaveRequest>();
         prompt->args = args;
         if (FAILED(args->GetDeferral(&prompt->hold))) args->put_Cancel(TRUE);
-        else queue([this,item,prompt,life] {
+        else queue([this,item,prompt,life,view=tab.view] {
             auto path = chooseDownload(item->file.path);
             if (life.expired() || path.empty() || FAILED(prompt->args->put_ResultFilePath(path.c_str()))) return;
+            if (!item->dialogView && windowsInstaller(path)) {
+                if (FAILED(prompt->args->put_Handled(FALSE))) return;
+                item->dialogView = view;
+            }
             item->file.path = path;
             prompt->hold->Complete();
             prompt->hold.Reset();
-            if (ready) downloadsChanged(true);
+            if (ready) downloadsChanged(!item->dialogView);
         });
-    } else queue([this] { downloadsChanged(true); });
+    } else queue([this,item] { downloadsChanged(!item->dialogView); });
     redraw();
 }
 
@@ -243,6 +253,15 @@ void Window::downloadAction(int index,bool folder) {
     if (index<0 || index>=int(transfers.size())) return;
     auto item = transfers[index];
     if (item->operation) {
+        if (item->dialogView && !folder) {
+            closeToolbarMenu();
+            for (int i=0; i<int(tabs.size()); ++i)
+                if (tabs[i]->view==item->dialogView && i!=prefs.active) select(i);
+            auto dialog = QUERY(current().web.Get(),ICoreWebView2_9);
+            if (!dialog || FAILED(dialog->OpenDefaultDownloadDialog()))
+                notify(L"Impossible d’ouvrir les détails du téléchargement");
+            return;
+        }
         auto operation = item->operation;
         operation->Cancel();
     } else if ((item->available = item->canCopy())) {
@@ -347,7 +366,8 @@ LRESULT CALLBACK Window::toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         int index = hit();
         bool button = pt.x>(menu.width-54)*owner->scale;
         hover(index,button);
-        bool enabled = index!=menu.outside && (menu.extensions || index<0 || (list[index]->operation ? button : list[index]->available));
+        bool enabled = index!=menu.outside && (menu.extensions || index<0 ||
+            (list[index]->operation ? button || list[index]->dialogView : list[index]->available));
         SetCursor(LoadCursor(nullptr,enabled ? IDC_HAND : IDC_ARROW));
         if (!menu.extensions && GetCapture()==hwnd && menu.pressed>=0 && menu.pressed<count &&
             (std::abs(pt.x-menu.start.x)>=GetSystemMetrics(SM_CXDRAG) ||
@@ -371,7 +391,8 @@ LRESULT CALLBACK Window::toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case WM_LBUTTONDOWN:
         menu.start = pt;
         menu.pressed = hit();
-        if (!menu.extensions && menu.pressed>=0 && list[menu.pressed]->operation && pt.x<(menu.width-54)*owner->scale)
+        if (!menu.extensions && menu.pressed>=0 && list[menu.pressed]->operation &&
+            !list[menu.pressed]->dialogView && pt.x<(menu.width-54)*owner->scale)
             menu.pressed = menu.outside;
         SetCapture(hwnd);
         return 0;
@@ -379,7 +400,7 @@ LRESULT CALLBACK Window::toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         int index = menu.pressed;
         if (GetCapture()==hwnd) ReleaseCapture();
         bool button = pt.x>(menu.width-54)*owner->scale;
-        if (index==hit() && (!menu.extensions || index<0 || button==(menu.start.x>(menu.width-54)*owner->scale)))
+        if (index==hit() && (index<0 || button==(menu.start.x>(menu.width-54)*owner->scale)))
             activate(index,button);
         return 0;
     }

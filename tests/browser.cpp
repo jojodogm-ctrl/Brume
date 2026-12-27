@@ -602,7 +602,7 @@ public:
         check(pump(8000,[&] { return !transfers.empty() && !transfers.front()->operation; }) &&
               !transfers.front()->available && transfers.front()->pdfRevision && current().pdfRevision,
               "Keep PDF edits after cancelling Save As");
-        pdfCopy = profileDirectory()/"copy.pdf";
+        savePath = profileDirectory()/"copy.pdf";
         current().web->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent",
             LR"({"type":"keyDown","key":"s","code":"KeyS","modifiers":2,"windowsVirtualKeyCode":83})",nullptr);
         current().web->CallDevToolsProtocolMethod(L"Input.dispatchKeyEvent",
@@ -611,10 +611,10 @@ public:
               "Write an annotated PDF copy");
         std::ifstream input(file,std::ios::binary);
         check(std::string(std::istreambuf_iterator<char>(input),{})==document,"Leave the original PDF intact");
-        auto path = pdfCopy.wstring();
+        auto path = savePath.wstring();
         COPYDATASTRUCT data{openLinkMessage,DWORD(path.size()*sizeof(wchar_t)),path.data()};
         check(SendMessage(window,WM_COPYDATA,0,LPARAM(&data)) &&
-              pump(12000,[&] { return current().pdf==pdfCopy && rendered(); }),"Open saved PDF in running window");
+              pump(12000,[&] { return current().pdf==savePath && rendered(); }),"Open saved PDF in running window");
         pageValue(L"PDFViewerApplication.pdfDocument.getPage(1).then(p=>p.getAnnotations())"
                   L".then(a=>window.found=a.some(x=>x.subtype==='Highlight'))");
         check(pump(3000,[&] { return pageValue(L"window.found")==L"true"; }),"Reopen the saved highlight");
@@ -1042,9 +1042,10 @@ public:
         std::puts("Address dismissal on empty chrome and page, caption drag and double-click passed");
     }
 
-    std::filesystem::path pdfCopy;
-    std::filesystem::path chooseDownload(const std::filesystem::path&) override {
-        return pdfCopy;
+    std::filesystem::path savePath, suggestedPath;
+    std::filesystem::path chooseDownload(const std::filesystem::path& suggested) override {
+        suggestedPath = suggested;
+        return savePath;
     }
 
     void checkDownloads(TestSite& site, const std::filesystem::path& folder) {
@@ -1088,10 +1089,15 @@ public:
             script = L"(()=>{"+script+path+L"';document.body.appendChild(a);a.click();a.remove()})()";
             check(SUCCEEDED(current().web->ExecuteScript(script.c_str(),nullptr)),"Start download");
         };
+        auto source = folder/L"Renamed notes.txt";
+        savePath = source;
         download(L"file");
         check(pump(12000,[&] { return transfers.size()==1 && !transfers[0]->operation; }),"Receive download");
         auto item = transfers.front();
-        auto source = destination/L"Notes de voyage.txt";
+        check(suggestedPath==destination/L"Notes de voyage.txt" && !std::filesystem::exists(suggestedPath),
+              "Ask for the save location by default and respect a renamed file outside Downloads");
+        savePath.clear();
+        options[pref::askPath] = 0;
         check(item->file.path==source && item->file.bytes==12500 && item->canCopy() &&
               !current().downloads && library.recentDownloads().size()==1,"Remember completed file");
         BOOL dialogOpen = TRUE;
@@ -1154,7 +1160,28 @@ public:
         download(L"file");
         check(pump(8000,[&] { return transfers.size()==4 && !transfers[0]->operation && !current().downloads; }) &&
               !transfers[0]->available && library.recentDownloads().size()==2,"Cancel save prompt and release download");
-        options[pref::askPath] = 0;
+        open({site.url(15),{}});
+        wait(15);
+        savePath = folder/L"Package.msi";
+        dialog = QUERY(current().web.Get(),ICoreWebView2_9);
+        auto visible = [&] { return SUCCEEDED(dialog->get_IsDefaultDownloadDialogOpen(&dialogOpen)) && dialogOpen; };
+        download(L"installer");
+        check(dialog && pump(8000,visible) && transfers.size()==5 && transfers[0]->file.path==savePath &&
+              !toolbarMenu.hwnd,"Keep the native installer prompt visible after Save As");
+        check(SUCCEEDED(dialog->CloseDefaultDownloadDialog()) && pump(2000,[&]{return !visible();}),
+              "Dismiss the native download dialog");
+        key('J');
+        auto details = MAKELPARAM(std::lround(120*scale),std::lround((toolbarMenu.header+toolbarMenu.row/2)*scale));
+        SendMessage(toolbarMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,details);
+        SendMessage(toolbarMenu.hwnd,WM_LBUTTONUP,0,details);
+        check(!toolbarMenu.hwnd && pump(2000,visible) && transfers[0]->operation,
+              "Reopen the installer prompt without cancelling the transfer");
+        auto installer = transfers[0];
+        check(SUCCEEDED(installer->operation->Cancel()) &&
+              pump(5000,[&]{return !current().downloads && !installer->operation;}),"Cancel a pending installer");
+        check(!installer->available && library.recentDownloads().size()==2 &&
+              pump(3000,[&]{return !std::filesystem::exists(savePath);}),"Discard the cancelled installer");
+        dialog->CloseDefaultDownloadDialog();
         checkMaximize();
         std::puts("WebView downloads, progress, cancellation and shell copy payload passed");
     }
@@ -3304,6 +3331,7 @@ public:
         if (product.install==installSingle) {
             std::filesystem::create_directories(output);
             options.destination = output.wstring();
+            options[pref::askPath] = 0;
         }
         auto size = [&](int w, int h) {
             SetWindowPos(window,HWND_BOTTOM,-25000,-25000,std::lround(w*scale),std::lround(h*scale),

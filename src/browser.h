@@ -17,6 +17,7 @@ Icon thumbnail(Gdiplus::Image& image);
 
 struct Download {
     DownloadRecord file;
+    unsigned long long dialogView = 0;
     unsigned pdfRevision = 0;
     INT64 total = -1;
     ComPtr<ICoreWebView2DownloadOperation> operation;

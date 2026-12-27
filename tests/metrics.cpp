@@ -24,6 +24,7 @@ std::string response(std::string_view request) {
     if (request.starts_with("GET /files/")) {
         std::string name = request.starts_with("GET /files/slow ") ? "Archive.txt" : "Notes de voyage.txt";
         if (request.starts_with("GET /files/guide ")) name = "Guide des refuges et des sentiers des Alpes.txt";
+        if (request.starts_with("GET /files/installer ")) name = "Setup.MSI";
         std::string body(12500,'a');
         return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"" +
                name + "\"\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
@@ -73,7 +74,7 @@ bool readRequest(SOCKET client, std::string& request) {
     auto answer = response(request);
     for (std::size_t offset = 0; offset < answer.size();) {
         int size = static_cast<int>(answer.size()-offset);
-        if (request.starts_with("GET /files/slow ")) {
+        if (request.starts_with("GET /files/slow ") || request.starts_with("GET /files/installer ")) {
             if (!offset) size = 5200;
             else Sleep(1200);
         }

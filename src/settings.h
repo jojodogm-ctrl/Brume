@@ -109,7 +109,7 @@ inline constexpr Item items[] = {
     {discard,performance,L"Libérer de la mémoire",L"Décharger les onglets inactifs non protégés.",nullptr},
     {folder,downloads,L"Dossier de destination",L"Choisir le dossier des nouveaux téléchargements.",nullptr},
     {systemFolder,downloads,L"Utiliser le dossier de Windows",L"Rétablir le dossier Téléchargements par défaut.",nullptr},
-    {askPath,downloads,L"Demander où enregistrer",L"Choisir le nom et le dossier avant chaque téléchargement."},
+    {askPath,downloads,L"Demander où enregistrer",L"Choisir le nom et le dossier avant chaque téléchargement.",L"",1},
     {showDownloads,downloads,L"Afficher le menu au démarrage d’un transfert",L"Voir la progression dès le début du téléchargement.",L"",1},
     {clearDownloads,downloads,L"Effacer la liste des téléchargements",L"Les fichiers restent sur le disque.",nullptr},
     {language,languages,L"Langue du moteur web",L"Prend effet au redémarrage. L’interface de Brume reste en français.",L"Système|Français|English|Deutsch|Español|Italiano|Português|Nederlands"},
