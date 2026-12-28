@@ -124,6 +124,8 @@ void sessions() {
     auto file = dir / L"session-\u00e9.txt";
     pref::Preferences options;
     assert(loadPreferences(file)[pref::engine]==0);
+    assert(loadPreferences(file)[pref::askPath]);
+    options[pref::askPath]=0;
     options[pref::engine]=4;
     options[pref::language]=1;
     options[pref::motion]=0;

@@ -1048,6 +1048,12 @@ public:
         return savePath;
     }
 
+    void download(const wchar_t* path) {
+        std::wstring script = L"const a=document.createElement('a');a.href='/files/";
+        script = L"(()=>{"+script+path+L"';document.body.appendChild(a);a.click();a.remove()})()";
+        check(SUCCEEDED(current().web->ExecuteScript(script.c_str(),nullptr)),"Start download");
+    }
+
     void checkDownloads(TestSite& site, const std::filesystem::path& folder) {
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
         auto preview = [&](const wchar_t* name) {
@@ -1084,11 +1090,6 @@ public:
         check(std::filesystem::create_directory(destination) && web && SUCCEEDED(web->get_Profile(&profile)) &&
               SUCCEEDED(profile->put_DefaultDownloadFolderPath(destination.c_str())),"Use isolated downloads");
         options.destination = destination.wstring();
-        auto download = [&](const wchar_t* path) {
-            std::wstring script = L"const a=document.createElement('a');a.href='/files/";
-            script = L"(()=>{"+script+path+L"';document.body.appendChild(a);a.click();a.remove()})()";
-            check(SUCCEEDED(current().web->ExecuteScript(script.c_str(),nullptr)),"Start download");
-        };
         auto source = folder/L"Renamed notes.txt";
         savePath = source;
         download(L"file");
@@ -1098,11 +1099,14 @@ public:
               "Ask for the save location by default and respect a renamed file outside Downloads");
         savePath.clear();
         options[pref::askPath] = 0;
+        options[pref::showDownloads] = 0;
         check(item->file.path==source && item->file.bytes==12500 && item->canCopy() &&
               !current().downloads && library.recentDownloads().size()==1,"Remember completed file");
         BOOL dialogOpen = TRUE;
         auto dialog = QUERY(current().web.Get(),ICoreWebView2_9);
-        check(dialog && SUCCEEDED(dialog->get_IsDefaultDownloadDialogOpen(&dialogOpen)) && !dialogOpen,"Hide the default dialog");
+        auto visible = [&] { return SUCCEEDED(dialog->get_IsDefaultDownloadDialogOpen(&dialogOpen)) && dialogOpen; };
+        check(dialog && pump(3000,visible) && SUCCEEDED(dialog->CloseDefaultDownloadDialog()) &&
+              pump(2000,[&] { return !visible(); }),"Show download details for an ordinary file");
         if (!toolbarMenu.hwnd) click({Action::downloads});
         preview(L".deps/downloads.png");
         auto data = item->dragData();
@@ -1143,8 +1147,15 @@ public:
         check(pump(10000,[&] { return transfers.size()==3; }),"Receive download from another tab");
         check(pump(5000,[&] { return current().downloads==1 && transfers[0]->file.bytes>0; }),"Download progress");
         check(pump(500,[&] { return toolbarMenu.rows==3; }),"Update visible download menu");
+        dialog = QUERY(current().web.Get(),ICoreWebView2_9);
+        check(dialog && pump(500,[&] { return !current().hideDownloadDialog && !visible(); }),
+              "Respect the setting to hide the initial download panel");
         check(!transfers[0]->dragData() && current().protectedPage(),"Block partial file drags and protect source tab");
         preview(L".deps/downloads-progress.png");
+        auto slow = transfers[0];
+        check(SUCCEEDED(slow->operation->Pause()) && pump(2000,[&] { return slow->paused; }) &&
+              slow->operation && current().downloads==1,"Keep paused downloads active");
+        check(SUCCEEDED(slow->operation->Resume()) && pump(2000,[&] { return !slow->paused; }),"Resume the download");
         auto cancel = MAKELPARAM(std::lround((toolbarMenu.width-37)*scale),
                                  std::lround((toolbarMenu.header+toolbarMenu.row/2)*scale));
         SendMessage(toolbarMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,cancel);
@@ -1155,33 +1166,39 @@ public:
         key('J');
         check(!toolbarMenu.hwnd,"Toggle downloads");
         options[pref::askPath] = 1;
+        options[pref::showDownloads] = 1;
         open({site.url(14),{}});
         wait(14);
         download(L"file");
         check(pump(8000,[&] { return transfers.size()==4 && !transfers[0]->operation && !current().downloads; }) &&
               !transfers[0]->available && library.recentDownloads().size()==2,"Cancel save prompt and release download");
-        open({site.url(15),{}});
-        wait(15);
-        savePath = folder/L"Package.msi";
-        dialog = QUERY(current().web.Get(),ICoreWebView2_9);
-        auto visible = [&] { return SUCCEEDED(dialog->get_IsDefaultDownloadDialogOpen(&dialogOpen)) && dialogOpen; };
-        download(L"installer");
-        check(dialog && pump(8000,visible) && transfers.size()==5 && transfers[0]->file.path==savePath &&
-              !toolbarMenu.hwnd,"Keep the native installer prompt visible after Save As");
-        check(SUCCEEDED(dialog->CloseDefaultDownloadDialog()) && pump(2000,[&]{return !visible();}),
-              "Dismiss the native download dialog");
-        key('J');
-        auto details = MAKELPARAM(std::lround(120*scale),std::lround((toolbarMenu.header+toolbarMenu.row/2)*scale));
-        SendMessage(toolbarMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,details);
-        SendMessage(toolbarMenu.hwnd,WM_LBUTTONUP,0,details);
-        check(!toolbarMenu.hwnd && pump(2000,visible) && transfers[0]->operation,
-              "Reopen the installer prompt without cancelling the transfer");
-        auto installer = transfers[0];
-        check(SUCCEEDED(installer->operation->Cancel()) &&
-              pump(5000,[&]{return !current().downloads && !installer->operation;}),"Cancel a pending installer");
-        check(!installer->available && library.recentDownloads().size()==2 &&
-              pump(3000,[&]{return !std::filesystem::exists(savePath);}),"Discard the cancelled installer");
-        dialog->CloseDefaultDownloadDialog();
+        auto checkDetails = [&](int page,const wchar_t* route,const wchar_t* filename) {
+            open({site.url(page),{}});
+            wait(page);
+            savePath = folder/filename;
+            suggestedPath.clear();
+            dialog = QUERY(current().web.Get(),ICoreWebView2_9);
+            download(route);
+            check(dialog && pump(8000,visible) && suggestedPath.parent_path()==destination &&
+                  transfers[0]->file.path==savePath && !toolbarMenu.hwnd,"Show native download details after Save As");
+            auto pending = transfers[0];
+            check(SUCCEEDED(dialog->CloseDefaultDownloadDialog()) && pump(2000,[&]{return !visible();}),
+                  "Dismiss the native download dialog");
+            key('J');
+            auto details = MAKELPARAM(std::lround(120*scale),std::lround((toolbarMenu.header+toolbarMenu.row/2)*scale));
+            SendMessage(toolbarMenu.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,details);
+            SendMessage(toolbarMenu.hwnd,WM_LBUTTONUP,0,details);
+            check(!toolbarMenu.hwnd && pump(2000,visible) && pending->operation,
+                  "Reopen the native panel without cancelling the transfer");
+            check(SUCCEEDED(pending->operation->Cancel()) &&
+                  pump(5000,[&]{return !current().downloads && !pending->operation;}),"Cancel a pending download");
+            check(!pending->available && library.recentDownloads().size()==2 &&
+                  pump(3000,[&]{return !std::filesystem::exists(savePath);}),"Discard the cancelled file");
+            dialog->CloseDefaultDownloadDialog();
+        };
+        checkDetails(15,L"program",L"Program.exe");
+        checkDetails(16,L"installer",L"Package.msi");
+        checkDetails(17,L"archive",L"Package.zip");
         checkMaximize();
         std::puts("WebView downloads, progress, cancellation and shell copy payload passed");
     }
@@ -1206,6 +1223,52 @@ public:
         check(transfers.empty() && library.recentDownloads().empty() && std::filesystem::exists(original),
               "Clear the list without deleting files");
         std::puts("Download history restore, missing files and clear passed");
+    }
+
+    void checkDownloadReview(TestSite& site) {
+        open({site.url(18),{}});
+        wait(18);
+        options[pref::showDownloads] = 0;
+        savePath = profileDirectory()/L"Review.exe";
+        download(L"program");
+        check(pump(8000,[&] { return !transfers.empty() && transfers[0]->file.path==savePath; }),
+              "Choose a destination with the download panel disabled");
+        auto item = transfers.front();
+        check(pump(8000,[&] { return !item->operation || item->file.bytes==12500; }),"Receive the last byte");
+        maintain();
+        if (item->operation) {
+            auto dialog = QUERY(current().web.Get(),ICoreWebView2_9);
+            BOOL visible = TRUE;
+            check(dialog && SUCCEEDED(dialog->get_IsDefaultDownloadDialogOpen(&visible)) && !visible &&
+                  !item->canCopy() && library.recentDownloads().empty(),"Keep pending files out of history at 100 percent");
+            key('J');
+            SendMessage(toolbarMenu.hwnd,WM_KEYDOWN,VK_DOWN,0);
+            SendMessage(toolbarMenu.hwnd,WM_KEYDOWN,VK_RETURN,0);
+            check(pump(3000,[&] {
+                return !item->operation || (SUCCEEDED(dialog->get_IsDefaultDownloadDialogOpen(&visible)) && visible);
+            }),"Reopen a pending review even with automatic display disabled");
+            if (item->operation) {
+                check(SUCCEEDED(item->operation->Cancel()) && pump(5000,[&]{return !item->operation;}) &&
+                      !item->available && !current().downloads,"Cancel a review after all bytes arrived");
+                return;
+            }
+        }
+        check(!current().downloads && item->canCopy() && item->file.bytes==12500,"Complete an accepted download");
+    }
+
+    void checkDownloadAfterClose(TestSite& site) {
+        open({site.url(26),{}});
+        wait(26);
+        savePath = profileDirectory()/L"Background.txt";
+        download(L"slow");
+        check(pump(8000,[&] { return current().downloads && transfers.front()->file.bytes>0; }),"Start background download");
+        auto item = transfers.front();
+        auto count = tabs.size();
+        key('W');
+        check(tabs.size()==count-1 && pump(8000,[&] { return !item->operation; }) && !item->source &&
+              item->file.path==savePath && item->file.bytes==12500 && item->canCopy(),
+              "Finish the download after closing its source tab");
+        std::puts("Download review and source tab closure passed");
     }
 
     LPARAM playerPoint(Target target) {
@@ -4335,6 +4398,8 @@ int run() {
         Harness restored(downloads);
         check(restored.create(),"Reopen download window");
         restored.checkDownloadRestore(downloads);
+        restored.checkDownloadReview(site);
+        restored.checkDownloadAfterClose(site);
     }
     {
         Harness app(folder);

@@ -22,7 +22,8 @@ struct Download {
     INT64 total = -1;
     ComPtr<ICoreWebView2DownloadOperation> operation;
     std::wstring error;
-    bool available = false;
+    bool available = false, paused = false;
+    ComPtr<ICoreWebView2Controller> source;
     bool canCopy() const;
     ComPtr<IDataObject> dragData() const;
 };
@@ -77,6 +78,7 @@ struct Tab {
     bool back = false, forward = false, audio = false, edited = false;
     bool sleeping = false, suspending = false, keep = false;
     int downloads = 0;
+    bool hideDownloadDialog = false;
     unsigned long long opener = 0;
     unsigned children = 0;
     bool popup = false;
@@ -172,11 +174,12 @@ protected:
     virtual void historyCleared() = 0;
     void rememberVolume(int value);
     void clearWebData(COREWEBVIEW2_BROWSING_DATA_KINDS kinds);
-    void startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* args);
+    void startDownload(Tab& tab, ICoreWebView2Controller* source, ICoreWebView2DownloadStartingEventArgs* args);
+    bool downloading(ICoreWebView2Controller* source) const;
     virtual std::filesystem::path chooseDownload(const std::filesystem::path& suggested);
     std::vector<std::unique_ptr<Tab>> tabs;
     std::deque<std::shared_ptr<Download>> transfers;
-    virtual void downloadsChanged(bool started) = 0;
+    virtual void downloadsChanged(bool nativeDialog) = 0;
     IconMap icons;
     Icon iconFor(const std::wstring& key) const;
     void rememberIcon(const std::wstring& key, const Icon& icon);
@@ -223,7 +226,7 @@ private:
     bool sendPdf(Tab& tab);
     void reveal(Tab& tab);
     void attach(Tab& tab,bool moved = false);
-    void finishDownload(Download& item, unsigned long long view);
+    void finishDownload(Download& item);
     void discard(Tab& tab);
     void unlinkPopup(Tab& tab);
     void mediaMessage(Tab& tab, std::wstring_view data);

@@ -357,7 +357,14 @@ void Browser::close(int index,bool branch) {
     }
     Tab& t = *tabs[active ? prefs.active : index];
     auto opener = t.opener;
-    if (t.controller && t.pageReady && !opener && !closingController &&
+    if (downloading(t.controller.Get())) {
+        // Closing the controller also stops download events. Unload the page while the transfer owns it.
+        t.controller->put_IsVisible(FALSE);
+        for (auto& unsubscribe : t.subscriptions) unsubscribe();
+        t.web->Navigate(L"about:blank");
+        t.controller.Reset();
+        t.web.Reset();
+    } else if (t.controller && t.pageReady && !opener && !closingController &&
         (outgoing==t.view || (active && !outgoing && int(tabs.size())>end-index && fadeOutPage(true)))) {
         outgoing = t.view;
         closingController = std::move(t.controller);
@@ -681,6 +688,7 @@ void Browser::discard(Tab& t) {
     t.pdfSaveUrl.clear();
     t.pdfRevision = 0;
     t.downloads = 0;
+    t.hideDownloadDialog = false;
     t.navigation = 0;
 }
 
@@ -723,6 +731,7 @@ void Browser::startEngine(std::function<void(HRESULT,ICoreWebView2Environment*)>
 
 void Browser::releaseEnvironment() {
     for (const auto& t : tabs) if (t->live()) return;
+    for (const auto& item : transfers) if (item->source) return;
     environment.Reset();
 }
 
@@ -749,6 +758,9 @@ void Browser::suspend(Tab& t) {
 
 void Browser::maintain(bool release) {
     if (release && outgoing) finishPageSwitch();
+    std::vector<std::shared_ptr<Download>> pendingDownloads;
+    for (auto& item : transfers) if (item->operation) pendingDownloads.push_back(item);
+    for (auto& item : pendingDownloads) finishDownload(*item);
     ULONGLONG now = GetTickCount64();
     auto& active = current();
     if (active.openingAt && !active.slow && !active.pageReady && !active.failed &&
@@ -805,6 +817,7 @@ void Browser::recoverPage(Tab& source, bool browserExited) {
         for (auto& item : transfers) {
             if (!item->operation) continue;
             item->operation.Reset();
+            item->source.Reset();
             item->error = L"Téléchargement interrompu";
         }
         downloadsChanged(false);
@@ -1342,7 +1355,23 @@ void Browser::attach(Tab& tab,bool moved) {
             [this, activeView](auto*, auto* args) {
                 auto* t = activeView();
                 if (!t) return;
-                startDownload(*t,args);
+                startDownload(*t,t->controller.Get(),args);
+            }));
+    }
+    if (auto v9 = QUERY(web, ICoreWebView2_9)) {
+        tab.listen(v9.Get(),&ICoreWebView2_9::add_IsDefaultDownloadDialogOpenChanged,
+            &ICoreWebView2_9::remove_IsDefaultDownloadDialogOpenChanged,
+            HANDLER(ICoreWebView2IsDefaultDownloadDialogOpenChangedEventHandler,
+            [this,activeView](auto* sender,auto*) {
+                auto* t = activeView();
+                auto dialog = QUERY(sender,ICoreWebView2_9);
+                BOOL open = FALSE;
+                if (!t || !dialog || FAILED(dialog->get_IsDefaultDownloadDialogOpen(&open)) || !open) return;
+                // Handled transfers lose their security prompts. Only dismiss the initial popup.
+                if (t->hideDownloadDialog) {
+                    t->hideDownloadDialog = false;
+                    dialog->CloseDefaultDownloadDialog();
+                } else if (t==&current()) downloadsChanged(true);
             }));
     }
     if (auto v15 = QUERY(web, ICoreWebView2_15)) {

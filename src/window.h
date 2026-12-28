@@ -246,7 +246,7 @@ private:
     bool popupTrigger(Target target) const;
     void closeToolbarMenu();
     void positionToolbarMenu();
-    void downloadsChanged(bool started) override;
+    void downloadsChanged(bool nativeDialog) override;
     void downloadAction(int index,bool folder);
     static LRESULT CALLBACK toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l);
     static constexpr UINT tipTimer = 13;

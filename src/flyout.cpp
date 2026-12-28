@@ -280,6 +280,10 @@ LRESULT CALLBACK Window::extensionProc(HWND hwnd, UINT message, WPARAM w, LPARAM
         view->hwnd = nullptr;
         owner->flyout.reset();
         if (owner->ready) InvalidateRect(owner->window,nullptr,FALSE);
+        if (owner->downloading(view->controller.Get())) {
+            view->controller->put_IsVisible(FALSE);
+            if (SUCCEEDED(view->controller->put_ParentWindow(owner->content))) break;
+        }
         owner->closingView(view->web.Get());
         if (view->controller) view->controller->Close();
         break;
@@ -412,7 +416,8 @@ void Window::attachExtension() {
         if (auto v4 = QUERY(web,ICoreWebView2_4))
             v4->add_DownloadStarting(HANDLER(ICoreWebView2DownloadStartingEventHandler,
                 [this,weak,life=std::weak_ptr(lifetime)](auto*,auto* args) {
-                    if (!life.expired() && weak.lock()==flyout && flyout) startDownload(current(),args);
+                    if (!life.expired() && weak.lock()==flyout && flyout)
+                        startDownload(current(),flyout->controller.Get(),args);
                     else args->put_Cancel(TRUE);
                 }),&token);
     }

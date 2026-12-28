@@ -23,9 +23,7 @@ struct SaveRequest {
     }
 };
 
-std::wstring interruption(ICoreWebView2DownloadOperation* operation) {
-    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason{};
-    operation->get_InterruptReason(&reason);
+std::wstring interruption(COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason) {
     switch (reason) {
     case COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED: return L"Annulé";
     case COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE: return L"Espace disque insuffisant";
@@ -40,10 +38,6 @@ std::wstring interruption(ICoreWebView2DownloadOperation* operation) {
 void progress(Download& item) {
     item.operation->get_BytesReceived(&item.file.bytes);
     item.operation->get_TotalBytesToReceive(&item.total);
-}
-
-bool windowsInstaller(const std::filesystem::path& path) {
-    return !_wcsicmp(path.extension().c_str(),L".msi");
 }
 }
 
@@ -75,24 +69,51 @@ ComPtr<IDataObject> Download::dragData() const {
 
 std::filesystem::path Browser::chooseDownload(const std::filesystem::path& suggested) {
     ComPtr<IFileSaveDialog> dialog;
-    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)))) return {};
-    dialog->SetOptions(FOS_FORCEFILESYSTEM|FOS_OVERWRITEPROMPT|FOS_PATHMUSTEXIST);
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)))) {
+        notify(L"Impossible d’ouvrir la fenêtre Enregistrer sous");
+        return {};
+    }
+    dialog->SetOptions(FOS_FORCEFILESYSTEM|FOS_OVERWRITEPROMPT|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR);
+    dialog->SetTitle(L"Enregistrer sous");
     dialog->SetFileName(suggested.filename().c_str());
     ComPtr<IShellItem> folder;
     if (SUCCEEDED(SHCreateItemFromParsingName(suggested.parent_path().c_str(),nullptr,IID_PPV_ARGS(&folder))))
         dialog->SetFolder(folder.Get());
     ComPtr<IShellItem> file;
     PWSTR path = nullptr;
-    if (FAILED(dialog->Show(window)) || FAILED(dialog->GetResult(&file)) ||
-        FAILED(file->GetDisplayName(SIGDN_FILESYSPATH,&path)) || !path) return {};
+    auto hr = dialog->Show(window);
+    if (hr==HRESULT_FROM_WIN32(ERROR_CANCELLED)) return {};
+    if (FAILED(hr) || FAILED(dialog->GetResult(&file)) ||
+        FAILED(file->GetDisplayName(SIGDN_FILESYSPATH,&path)) || !path) {
+        if (ready) notify(L"Impossible de choisir le fichier de destination");
+        return {};
+    }
     std::filesystem::path result(path);
     CoTaskMemFree(path);
     return result;
 }
 
-void Browser::startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* args) {
+bool Browser::downloading(ICoreWebView2Controller* source) const {
+    return source && std::any_of(transfers.begin(),transfers.end(),[&](auto& item) {
+        return item->source.Get()==source;
+    });
+}
+
+void Browser::startDownload(Tab& tab, ICoreWebView2Controller* source, ICoreWebView2DownloadStartingEventArgs* args) {
     auto item = std::make_shared<Download>();
-    if (FAILED(args->get_DownloadOperation(&item->operation)) || !item->operation) return;
+    if (FAILED(args->get_DownloadOperation(&item->operation)) || !item->operation) {
+        args->put_Cancel(TRUE);
+        return notify(L"Impossible de démarrer le téléchargement");
+    }
+    std::shared_ptr<SaveRequest> prompt;
+    if (!tab.pdf.empty() || options[pref::askPath]) {
+        prompt = std::make_shared<SaveRequest>();
+        prompt->args = args;
+        if (FAILED(args->GetDeferral(&prompt->hold))) {
+            args->put_Cancel(TRUE);
+            return notify(L"Impossible de choisir le fichier de destination");
+        }
+    }
     LPWSTR path = nullptr;
     args->get_ResultFilePath(&path);
     if (path) item->file.path = path;
@@ -100,12 +121,11 @@ void Browser::startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* ar
     auto weak = std::weak_ptr(item);
     auto life = std::weak_ptr(lifetime);
     EventRegistrationToken token{};
-    auto hr = item->operation->add_StateChanged(HANDLER(ICoreWebView2StateChangedEventHandler,
-        [this,life,weak,view=tab.view](auto*,auto*) {
+    item->operation->add_StateChanged(HANDLER(ICoreWebView2StateChangedEventHandler,
+        [this,life,weak](auto*,auto*) {
             auto current = weak.lock();
-            if (!life.expired() && current && current->operation) finishDownload(*current,view);
+            if (!life.expired() && current) finishDownload(*current);
         }),&token);
-    if (FAILED(hr)) return;
     item->operation->add_BytesReceivedChanged(HANDLER(ICoreWebView2BytesReceivedChangedEventHandler,
         [this,life,weak](auto*,auto*) {
             auto current = weak.lock();
@@ -113,9 +133,9 @@ void Browser::startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* ar
             progress(*current);
             downloadsChanged(false);
         }),&token);
-    // Handled downloads are absent from WebView2's security prompts, even if the dialog is reopened.
-    if (windowsInstaller(item->file.path)) item->dialogView = tab.view;
-    else if (FAILED(args->put_Handled(TRUE))) return;
+    item->source = source;
+    item->dialogView = tab.view;
+    if (source==tab.controller.Get()) tab.hideDownloadDialog = !options[pref::showDownloads];
     ++tab.downloads;
     scheduleEco(tab);
     progress(*item);
@@ -129,29 +149,40 @@ void Browser::startDownload(Tab& tab, ICoreWebView2DownloadStartingEventArgs* ar
         }
         CoTaskMemFree(uri);
     }
-    if (!tab.pdf.empty() || options[pref::askPath]) {
-        auto prompt = std::make_shared<SaveRequest>();
-        prompt->args = args;
-        if (FAILED(args->GetDeferral(&prompt->hold))) args->put_Cancel(TRUE);
-        else queue([this,item,prompt,life,view=tab.view] {
+    finishDownload(*item);
+    if (!item->operation) return;
+    queue([this,item,prompt,life] {
+        if (!item->operation) return;
+        if (prompt) {
             auto path = chooseDownload(item->file.path);
-            if (life.expired() || path.empty() || FAILED(prompt->args->put_ResultFilePath(path.c_str()))) return;
-            if (!item->dialogView && windowsInstaller(path)) {
-                if (FAILED(prompt->args->put_Handled(FALSE))) return;
-                item->dialogView = view;
-            }
+            if (life.expired() || !item->operation || path.empty()) return;
+            if (FAILED(prompt->args->put_ResultFilePath(path.c_str())))
+                return notify(L"Impossible d’enregistrer le fichier à cet emplacement");
             item->file.path = path;
-            prompt->hold->Complete();
+            auto hr = prompt->hold->Complete();
             prompt->hold.Reset();
-            if (ready) downloadsChanged(!item->dialogView);
-        });
-    } else queue([this,item] { downloadsChanged(!item->dialogView); });
+            if (life.expired()) return;
+            if (FAILED(hr) && item->operation) item->operation->Cancel();
+        }
+        finishDownload(*item);
+        downloadsChanged(false);
+    });
     redraw();
 }
 
-void Browser::finishDownload(Download& item, unsigned long long view) {
+void Browser::finishDownload(Download& item) {
     COREWEBVIEW2_DOWNLOAD_STATE status{};
-    if (FAILED(item.operation->get_State(&status)) || status==COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS) return;
+    if (!item.operation || FAILED(item.operation->get_State(&status))) return;
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason{};
+    if (status==COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED) item.operation->get_InterruptReason(&reason);
+    bool paused = reason==COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED;
+    if (paused || status==COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS) {
+        if (item.paused!=paused) {
+            item.paused = paused;
+            downloadsChanged(false);
+        }
+        return;
+    }
     progress(item);
     if (status==COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
         LPWSTR path = nullptr;
@@ -159,13 +190,15 @@ void Browser::finishDownload(Download& item, unsigned long long view) {
         if (path && *path) item.file.path = path;
         CoTaskMemFree(path);
         item.file.time = std::time(nullptr);
-    } else item.error = interruption(item.operation.Get());
+    } else item.error = interruption(reason);
     item.operation.Reset();
+    item.source.Reset();
     item.available = item.canCopy();
     if (item.available) library.rememberDownload(item.file);
-    if (auto tab = find(view)) {
+    if (auto tab = find(item.dialogView)) {
         if (item.available && item.pdfRevision==tab->pdfRevision) tab->pdfRevision = 0;
         --tab->downloads;
+        if (!tab->downloads) tab->hideDownloadDialog = false;
         scheduleEco(*tab);
     }
     int recent = 0;
@@ -178,14 +211,10 @@ void Browser::finishDownload(Download& item, unsigned long long view) {
     redraw();
 }
 
-void Window::downloadsChanged(bool started) {
-    if (toolbarMenu.extensions) return;
-    if (!toolbarMenu.hwnd) {
-        if (started && options[pref::showDownloads] && GetForegroundWindow()==window && !minimized && !full && !inSettings()) showToolbarMenu();
-        return;
-    }
-    if (started) toolbarMenu.offset = 0;
-    if (started || toolbarMenu.rows!=std::min(5,int(transfers.size()))) positionToolbarMenu();
+void Window::downloadsChanged(bool nativeDialog) {
+    if (!toolbarMenu.hwnd || toolbarMenu.extensions) return;
+    if (nativeDialog) return closeToolbarMenu();
+    if (toolbarMenu.rows!=std::min(5,int(transfers.size()))) positionToolbarMenu();
     InvalidateRect(toolbarMenu.hwnd,nullptr,FALSE);
 }
 
@@ -253,11 +282,14 @@ void Window::downloadAction(int index,bool folder) {
     if (index<0 || index>=int(transfers.size())) return;
     auto item = transfers[index];
     if (item->operation) {
-        if (item->dialogView && !folder) {
+        if (!folder) {
             closeToolbarMenu();
             for (int i=0; i<int(tabs.size()); ++i)
                 if (tabs[i]->view==item->dialogView && i!=prefs.active) select(i);
-            auto dialog = QUERY(current().web.Get(),ICoreWebView2_9);
+            current().hideDownloadDialog = false;
+            auto web = current().web;
+            if (!web && item->source) item->source->get_CoreWebView2(&web);
+            auto dialog = QUERY(web.Get(),ICoreWebView2_9);
             if (!dialog || FAILED(dialog->OpenDefaultDownloadDialog()))
                 notify(L"Impossible d’ouvrir les détails du téléchargement");
             return;
@@ -367,7 +399,7 @@ LRESULT CALLBACK Window::toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         bool button = pt.x>(menu.width-54)*owner->scale;
         hover(index,button);
         bool enabled = index!=menu.outside && (menu.extensions || index<0 ||
-            (list[index]->operation ? button || list[index]->dialogView : list[index]->available));
+            list[index]->operation || list[index]->available);
         SetCursor(LoadCursor(nullptr,enabled ? IDC_HAND : IDC_ARROW));
         if (!menu.extensions && GetCapture()==hwnd && menu.pressed>=0 && menu.pressed<count &&
             (std::abs(pt.x-menu.start.x)>=GetSystemMetrics(SM_CXDRAG) ||
@@ -391,9 +423,6 @@ LRESULT CALLBACK Window::toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case WM_LBUTTONDOWN:
         menu.start = pt;
         menu.pressed = hit();
-        if (!menu.extensions && menu.pressed>=0 && list[menu.pressed]->operation &&
-            !list[menu.pressed]->dialogView && pt.x<(menu.width-54)*owner->scale)
-            menu.pressed = menu.outside;
         SetCapture(hwnd);
         return 0;
     case WM_LBUTTONUP: {
