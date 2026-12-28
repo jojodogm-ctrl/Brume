@@ -370,7 +370,9 @@ LRESULT CALLBACK Window::toolbarProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_ACTIVATE:
-        if (LOWORD(w)==WA_INACTIVE) PostMessage(hwnd,WM_CLOSE,0,0);
+        // WebView2 briefly activates its popup before we can dismiss it.
+        if (LOWORD(w)==WA_INACTIVE && (menu.extensions || !owner->ready || !owner->current().hideDownloadDialog))
+            PostMessage(hwnd,WM_CLOSE,0,0);
         break;
     case WM_KEYDOWN:
         if (w==VK_ESCAPE) return DestroyWindow(hwnd);
