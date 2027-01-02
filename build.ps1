@@ -57,6 +57,22 @@ $html = $html.Replace('</head>','<link rel="stylesheet" href="brume.css" /><scri
 [IO.File]::WriteAllText($viewer,$html)
 Copy-Item -Path 'src/pdf/brume.*' -Destination 'dist/PDF/web'
 
+function Get-TranslationFile($name, $url, $hash) {
+    $file = ".deps/$name"
+    if (-not (Test-Path -LiteralPath $file)) {
+        & curl.exe -fsSL --compressed --proto '=https' --max-time 120 $url -o $file
+        if ($LASTEXITCODE) { throw "Could not download $name" }
+    }
+    if ((Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw "Unexpected $name checksum" }
+}
+Get-TranslationFile 'bergamot-0.4.9.tgz' 'https://registry.npmjs.org/@browsermt/bergamot-translator/-/bergamot-translator-0.4.9.tgz' '9011BE93222D839D7448FFDF00549D53CE8F541FD782FFC79779D1756397C41F'
+Get-TranslationFile 'models.json' 'https://bergamot.s3.amazonaws.com/models/index.json' '759EEAE31DDCF4E1A2EE404E7FD4EBAE6E30BEF89B3CE99C9E3276026B8A09C4'
+Get-TranslationFile 'Bergamot-LICENSE.txt' 'https://raw.githubusercontent.com/browsermt/bergamot-translator/main/LICENSE' '1F256ECAD192880510E84AD60474EAB7589218784B9A50BC7CEEE34C2B91F1D5'
+New-Item -ItemType Directory -Force dist/Translation | Out-Null
+tar.exe -xf .deps/bergamot-0.4.9.tgz --strip-components 1 -C dist/Translation package/worker package/translator.js
+if ($LASTEXITCODE) { throw 'Could not extract Bergamot' }
+Copy-Item -Path .deps/models.json,.deps/Bergamot-LICENSE.txt,src/translation/* -Destination dist/Translation
+
 function Get-SourceArchive($Name, $Url, $Checksum, [string[]]$Files) {
     $file = ".deps/$Name.tar.gz"
     if (-not (Test-Path $file)) {
@@ -183,7 +199,7 @@ if ($end -like '*default-manifest.o*') {
     Set-Content -Encoding Ascii .deps/app.specs -Value @('*endfile:', $end, '')
     $flags += '-specs=.deps/app.specs'
 }
-$libs = @("$sdk\Lib\$($kit.Name)\um\x64\winsqlite3.lib",'dist/WebView2Loader.dll','-lgdiplus','-lgdi32','-ldwmapi','-lcomctl32','-lole32',
+$libs = @("$sdk\Lib\$($kit.Name)\um\x64\winsqlite3.lib","$sdk\Lib\$($kit.Name)\um\x64\ElsCore.lib",'dist/WebView2Loader.dll','-lgdiplus','-lgdi32','-ldwmapi','-lcomctl32','-lole32',
           '-ldwrite','-ld2d1','-lwindowscodecs','-lmfuuid','-lbcrypt','-lcrypt32','-luuid','-lshell32','-lshlwapi','-lnormaliz','-lws2_32','-lpsapi','-lwinhttp')
 function Build-Binary([string]$target, [string[]]$sources) {
     & $Compiler @flags @sources @libs -o $target
@@ -197,7 +213,7 @@ if ($LASTEXITCODE) { throw 'lz4 compilation failed' }
 & "$bin\windres.exe" -c 65001 -I src -I .deps src/brume.rc -O coff -o .deps/brume.res
 if ($LASTEXITCODE) { throw 'Resource build failed' }
 $core = @('.deps/brume.res','.deps/lz4.o','.deps/yyjson.o')
-foreach ($unit in 'profile','processes','browser','panes','drop','pdf','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools','update','media','microphone','player','defaults','suggestions') {
+foreach ($unit in 'profile','processes','browser','panes','drop','translation','pdf','window','paint','landscape','library','import','extensions','hub','flyout','downloads','menu','settings','page_tools','update','media','microphone','player','defaults','suggestions') {
     & $Compiler @flags -c "src/$unit.cpp" -o ".deps/$unit.o"
     if ($LASTEXITCODE) { throw "Failed to compile $unit" }
     $core += ".deps/$unit.o"
@@ -211,7 +227,7 @@ if ($Test) {
     & .\.deps\profile-tests.exe
     if ($LASTEXITCODE) { throw 'Profile tests failed' }
     Copy-Item ".deps/$loader" .deps
-    Copy-Item -Recurse -Force dist/PDF .deps
+    Copy-Item -Recurse -Force dist/PDF,dist/Translation .deps
     Build-Binary '.deps/import-tests.exe' @('.deps/import.o','.deps/profile.o','.deps/lz4.o','.deps/yyjson.o','tests/import.cpp')
     & .\.deps\import-tests.exe
     if ($LASTEXITCODE) { throw 'Import tests failed' }

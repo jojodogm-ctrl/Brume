@@ -548,12 +548,51 @@ public:
         wait(42);
         check(tabs.size()==2 && tabs.front()->page.url==site.url(41),"Preserve the previous tab");
         auto file = testDirectory()/L"local page.htm";
-        std::ofstream(file)<<"<!doctype html><title>Local page</title>Hello";
+        std::ofstream(file)<<"<!doctype html><html lang=en-US><title>Local page</title>"
+            "<p>Follow the path to the castle and talk to the merchant.</p>"
+            "<code>Never change this</code><span translate=no>Keep this</span><input value=Test>";
         check(send(file.wstring()),"Open a local HTML document");
         check(pump(8000,[&] { return current().page.title==L"Local page" && !current().loading; }),
               "Render the associated document");
         save();
         check(loadSession(profileDirectory()/"session.dat").tabs.size()==2,"Keep local documents out of the web session");
+        check(has({Action::translatePage}) && pump(3000,[&] { return current().translation.language==L"en"; }),
+              "Detect English in a local document");
+        auto script = pageScript(5)+L"('test')";
+        check(pageValue(script.c_str())==L"[\"Follow the path to the castle and talk to the merchant.\"]",
+              "Exclude code, inputs and opted-out text");
+        check(pageValue(L"window.test.next(['Bonjour']);document.querySelector('p').textContent")==L"\"Bonjour\"",
+              "Translate without replacing elements");
+        pageValue(L"document.body.append('More instructions')");
+        check(pageValue(L"window.test.next()")==L"[\"More instructions\"]","Discover dynamic text");
+        pageValue(L"window.test.next(['Suite']);document.body.lastChild.data='Site update';window.test.restore()");
+        check(pageValue(L"document.querySelector('p').textContent.startsWith('Follow') && "
+                        L"document.body.lastChild.data==='Site update'")==L"true","Restore only unmodified translations");
+        if (GetEnvironmentVariableW(L"BRUME_HTTPS_TEST",nullptr,0)) {
+            menuPick = Action(1);
+            command({Action::translatePage});
+            menuPick = Action::none;
+            check(!current().translation.id.empty(),"Start translation from the address bar");
+            check(pump(90000,[&] { return !current().translation.started; }) && !current().translation.failed &&
+                  pageValue(L"document.querySelector('p').textContent.includes('château')")==L"true","Translate locally");
+            pageValue(L"document.body.append('Follow the path to the castle and talk to the merchant.')");
+            check(pump(12000,[&] { return pageValue(L"document.body.lastChild.data.includes('château')")==L"true"; }),
+                  "Translate dynamic content");
+            menuPick = Action(2);
+            command({Action::translatePage});
+            menuPick = Action::none;
+            check(pageValue(L"document.querySelector('p').textContent.startsWith('Follow')")==L"true","Show original");
+            options.autoTranslate.insert(L"en");
+            auto nav = current().navigation;
+            refresh();
+            check(pump(15000,[&] { return current().navigation!=nav && !current().translation.id.empty() &&
+                  !current().translation.started; }),"Automatically translate after navigation");
+            options.autoTranslate.clear();
+            startTranslation(current(),L"en",L"fr");
+            visit(site.url(46));
+            wait(46);
+            check(current().translation.id.empty(),"Ignore results from a previous document");
+        }
         std::puts("Windows link forwarding and HTML file launch passed");
     }
 

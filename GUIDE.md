@@ -22,6 +22,14 @@ Each page keeps the full viewport and its own zoom. The divider changes how much
 
 The colored marks in the sidebar identify grouped tabs. Right-click a grouped tab to change orientation, swap positions, remove it from the group or choose **Quitter la vue partagée**. Leaving the view keeps the tabs open. One group is available per window. Choosing an unrelated tab hides the group until you return to one of its members. Brume does not restore the layout on restart.
 
+## Translate a page
+
+Click the translation icon at the right of the address bar. Check the detected language in **De**, choose a language in **Vers**, then select **Traduire**. Use **Afficher l’original** to undo the translation without reloading. The button also works with local HTML documents.
+
+Choose **Toujours traduire** for automatic translation from a language. **Jamais automatiquement sur ce site** exempts the current host. Manage the target language, automatic rules and site exceptions under **Paramètres → Langues → Traduction des pages**.
+
+Brume downloads language files from the Bergamot model repository on first use and caches them for reuse. English acts as the intermediate language for pairs without a direct model. The translation runs on the device. Page text stays local. The translator processes text in the main document, including later additions. It skips editable fields, code, images, embedded frames and text marked as excluded from translation. Mixed-language pages may need a manual source selection.
+
 ## New tab background
 
 Use the pencil in the lower right of an empty tab or open **Paramètres → Apparence → Fond de l’accueil**. Choose a local PNG, JPEG, BMP or MP4. Brume saves the file location, so keep the original in place. Choose **Fond Brume** to restore the soft gray logo. **Horloge et recherche** toggles the clock and search box independently.

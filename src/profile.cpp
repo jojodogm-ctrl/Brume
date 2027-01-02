@@ -346,6 +346,12 @@ bool savePreferences(const std::filesystem::path& file,const pref::Preferences& 
     if (!writeText(prefs.homepage) || !writeText(prefs.destination)) return false;
     data += "\n"+std::to_string(prefs.sidebarWidth)+" "+std::to_string(prefs.playerHeight)+" "+std::to_string(prefs.mediaVolume);
     if (!writeText(prefs.wallpaper)) return false;
+    if (prefs.translateTo!=L"fr" || !prefs.autoTranslate.empty() || !prefs.skipTranslation.empty()) {
+        if (!writeText(prefs.translateTo)) return false;
+        for (auto& lang : prefs.autoTranslate) if (!writeText(L"+"+lang)) return false;
+        for (auto& host : prefs.skipTranslation) if (!writeText(L"-"+host)) return false;
+        if (data.size()>=256*1024) return false;
+    }
     return replaceFile(file,data+"\n");
 }
 
@@ -388,6 +394,14 @@ pref::Preferences loadPreferences(const std::filesystem::path& file) {
         std::getline(input,line);
         if (!readText(result.wallpaper) || !std::filesystem::path(result.wallpaper).is_absolute())
             result.wallpaper.clear();
+        std::wstring rule;
+        if (readText(rule) && rule.size()==2) {
+            result.translateTo = rule;
+            while (readText(rule)) {
+                if (rule.starts_with(L"+") && rule.size()==3) result.autoTranslate.insert(rule.substr(1));
+                if (rule.starts_with(L"-") && rule.size()>1) result.skipTranslation.insert(rule.substr(1));
+            }
+        }
     }
     return result;
 }

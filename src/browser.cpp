@@ -93,6 +93,7 @@ void Browser::shutdown() {
     outgoing = 0;
     if (closingController) closingController->Close();
     closingController.Reset();
+    translator.reset();
     lifetime.reset();
     transfers.clear();
     pending.clear();
@@ -436,8 +437,11 @@ bool Browser::takeTab(Browser& source,int index) {
         attach(t,true);
         t.controller->NotifyParentWindowPositionChanged();
     }
+    auto translation = t.translation;
+    if (translation.started) restoreTranslation(t);
     source.close(index);
     select(0);
+    if (translation.started) startTranslation(t,translation.from,translation.to);
     return true;
 }
 
@@ -714,6 +718,7 @@ void Browser::discard(Tab& t) {
     t.pdfRevision = 0;
     t.downloads = 0;
     t.hideDownloadDialog = false;
+    t.translation = {};
     t.navigation = 0;
 }
 
@@ -757,6 +762,7 @@ void Browser::startEngine(std::function<void(HRESULT,ICoreWebView2Environment*)>
 void Browser::releaseEnvironment() {
     for (const auto& t : tabs) if (t->live()) return;
     for (const auto& item : transfers) if (item->source) return;
+    translator.reset();
     environment.Reset();
 }
 
@@ -782,6 +788,7 @@ void Browser::suspend(Tab& t) {
 }
 
 void Browser::maintain(bool release) {
+    maintainTranslator();
     if (release && outgoing) finishPageSwitch();
     std::vector<std::shared_ptr<Download>> pendingDownloads;
     for (auto& item : transfers) if (item->operation) pendingDownloads.push_back(item);
@@ -1097,6 +1104,11 @@ void Browser::attach(Tab& tab,bool moved) {
             scheduleEco(*t);
             redraw();
         }));
+    tab.listen(web,&ICoreWebView2::add_ContentLoading,&ICoreWebView2::remove_ContentLoading,
+        HANDLER(ICoreWebView2ContentLoadingEventHandler,
+        [activeView](auto*,auto*) {
+            if (auto* t = activeView()) t->translation = {};
+        }));
     tab.listen(web,&ICoreWebView2::add_SourceChanged,&ICoreWebView2::remove_SourceChanged,
         HANDLER(ICoreWebView2SourceChangedEventHandler,
         [this, activeView](auto* source, auto* args) {
@@ -1158,6 +1170,7 @@ void Browser::attach(Tab& tab,bool moved) {
                 BOOL success = false;
                 args->get_IsSuccess(&success);
                 if (success && !t->page.url.empty()) {
+                    if (t->translatable() && t->translation.id.empty()) detectLanguage(*t);
                     if (!t->pdf.empty()) {
                         t->edited = false;
                         t->pdfSaveUrl.clear();
@@ -1357,6 +1370,8 @@ void Browser::attach(Tab& tab,bool moved) {
                     t->frameUntil = 0;
                 } else if (data==L"paint" && t->navigation && t->loading && (!t->pageReady || t->awaitingPaint)) {
                     reveal(*t);
+                } else if (data==L"translate" && !t->translation.id.empty() && !t->translation.started) {
+                    translateBatch(*t,L"window['"+t->translation.id+L"']?.next()");
                 } else if (data == L"activity") {
                     if (prefs.eco) scheduleEco(*t);
                 } else if (!t->pdf.empty() && data.starts_with(L"pdfSave:blob:https://pdf.brume.invalid/")) {

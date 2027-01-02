@@ -314,6 +314,12 @@ void glyph(Graphics& g, Action action, float x, float y, Color ink, bool on = fa
         g.DrawArc(&p,-7,-7,14,14,8,303);
         l(5.5f,-8,5.5f,-4); l(5.5f,-4,1,-4);
         break;
+    case translatePage:
+        l(-8,-5,2,-5); l(-3,-8,-3,-5);
+        l(0,-5,-2,0); l(-2,0,-8,5);
+        l(-6,-3,-4,0); l(-4,0,-1,3);
+        l(0,8,4,-2); l(4,-2,8,8); l(2,4,6,4);
+        break;
     case bookmark: {
         PointF shape[10];
         for (int i=0;i<10;++i) {
@@ -988,7 +994,8 @@ void Window::draw(Graphics& g) {
         if (!typing) {
             auto label = empty ? (b.Width<330 ? L"Rechercher" : L"Saisir un terme à rechercher ou une adresse")
                                : active.pdf.empty() ? active.page.url : active.pdf.wstring();
-            text(g,label,{b.X+31,b.Y,b.Width-(empty ? 40 : 64),b.Height},14,empty ? muted : light);
+            float margin = empty ? 40 : control({translatePage}) && control({bookmark}) ? 92 : 64;
+            text(g,label,{b.X+31,b.Y,b.Width-margin,b.Height},14,empty ? muted : light);
         }
     }
     if (active.loading && panel==none)
@@ -1164,6 +1171,12 @@ void Window::draw(Graphics& g) {
                 continue;
             }
             glyph(g,a==reload && active.loading ? closeTab : a,x,y,ink,on);
+            if (a==translatePage) {
+                auto& state = active.translation;
+                if (state.failed) circle(g,x+8,y-7,2.5f,Color(0xffff8989));
+                else if (state.started) circle(g,x+8,y-7,2.5f,peach);
+                else if (!state.id.empty()) box(g,{x-7,y+11,14,2},1,peach);
+            }
             if (a==downloads && std::any_of(transfers.begin(),transfers.end(),[](auto& item) { return !!item->operation; }))
                 circle(g,x+7,y-6,2.5f,emphasis);
         }

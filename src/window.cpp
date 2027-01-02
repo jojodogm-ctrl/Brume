@@ -662,8 +662,14 @@ void Window::recalculate() {
         float start = std::clamp(std::round((width-span)/2),left,std::max(left,right-span));
         urlBox = {start,4,span,30};
         addControl(location,urlBox,L"Adresse   Ctrl+L");
+        if (current().translatable() && panel==none) {
+            auto& state = current().translation;
+            addControl(translatePage,{urlBox.GetRight()-30,5,28,28},
+                       state.failed ? L"Traduction indisponible · Réessayer" :
+                       state.started ? L"Traduction en cours…" : state.id.empty() ? L"Traduire la page" : L"Page traduite · Voir l’original");
+        }
         if (isWebUrl(current().page.url))
-            addControl(bookmark,{urlBox.GetRight()-30,5,28,28},
+            addControl(bookmark,{urlBox.GetRight()-(panel==none ? 58 : 30),5,28,28},
                        pinIndex(current().page.url)<0 ? L"Épingler à gauche   Ctrl+D" : L"Retirer des raccourcis   Ctrl+D");
 
         if (prefs.bookmarkBar && editing==folderField) {
@@ -1154,6 +1160,7 @@ void Window::positionField() {
     } else {
         b.X += editing == search ? 48 : editing == filter ? 36 : 32;
         b.Width -= editing == search ? 103 : editing == filter ? 48 : current().page.url.empty() ? 42 : 65;
+        if (editing==location && control({translatePage}) && control({bookmark})) b.Width -= 28;
     }
     b.Y += (b.Height-19) / 2;
     b.Height = 19;
@@ -2175,6 +2182,7 @@ void Window::command(Target t) {
     case focus: hideField(); if (!inSettings()) focusPage(); break;
     case downloads: showToolbarMenu(); break;
     case openDocument: return chooseDocument();
+    case translatePage: return translationMenu();
     case splitAbove: case splitBelow: case splitLeft: case splitRight:
         if (panel!=none) showHub(none);
         stopPageFade();

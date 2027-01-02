@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -113,7 +114,7 @@ inline constexpr Item items[] = {
     {showDownloads,downloads,L"Afficher le menu au démarrage d’un transfert",L"Voir la progression dès le début du téléchargement.",L"",1},
     {clearDownloads,downloads,L"Effacer la liste des téléchargements",L"Les fichiers restent sur le disque.",nullptr},
     {language,languages,L"Langue du moteur web",L"Prend effet au redémarrage. L’interface de Brume reste en français.",L"Système|Français|English|Deutsch|Español|Italiano|Português|Nederlands"},
-    {translation,languages,L"Traduction avec DeepL",L"Accéder à la fiche de l’extension de traduction.",nullptr},
+    {translation,languages,L"Traduction des pages",L"Choisis la langue cible et les langues à traduire automatiquement sur cet appareil.",nullptr},
     {spelling,languages,L"Correction avec LanguageTool",L"Accéder à la fiche du correcteur d’orthographe.",nullptr},
     {zoom,accessibility,L"Zoom par défaut",L"Ctrl + 0 rétablit ce niveau de zoom.",L"75 %|80 %|90 %|100 %|110 %|125 %|150 %|175 %|200 %",3},
     {motion,accessibility,L"Animations de l’interface",L"Respecter aussi la préférence de réduction des animations de Windows.",L"",1},
@@ -159,6 +160,8 @@ inline constexpr const wchar_t* locales[] = {L"",L"fr-FR",L"en-US",L"de-DE",L"es
 struct Preferences {
     std::array<int,count> value{};
     std::wstring homepage, destination, wallpaper;
+    std::wstring translateTo = L"fr";
+    std::set<std::wstring> autoTranslate, skipTranslation;
     int sidebarWidth = 0, playerHeight = 0, mediaVolume = -1;
     Preferences() { for (auto& item : items) value[item.key]=item.initial; }
     int& operator[](Key key) { return value[key]; }

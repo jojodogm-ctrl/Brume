@@ -62,7 +62,17 @@ inline std::wstring mediaScript() { return pageScript(3); }
 inline std::wstring microphoneScript() { return pageScript(4); }
 bool isLocalPdf(const std::wstring& url);
 
+struct Translation {
+    std::wstring language, from, to, id, request;
+    ULONGLONG started = 0;
+    bool failed = false;
+};
+
 struct Tab {
+    Translation translation;
+    bool translatable() const {
+        return pdf.empty() && (page.url.starts_with(L"file:///") || isWebUrl(page.url));
+    }
     Page page;
     std::filesystem::path pdf;
     std::wstring pdfSaveUrl;
@@ -147,6 +157,8 @@ protected:
     std::shared_ptr<int> lifetime;
     void extensionHost(bool required);
     void coverPage(bool value);
+    void startTranslation(Tab& tab, const std::wstring& from, const std::wstring& to);
+    void restoreTranslation(Tab& tab, bool failed = false);
     unsigned long long outgoing = 0;
     void finishPageSwitch();
     virtual bool fadeOutPage(bool switching) = 0;
@@ -228,6 +240,12 @@ private:
         bool updating = false;
     };
     std::shared_ptr<SessionGroup> group;
+    struct TranslationEngine;
+    std::shared_ptr<TranslationEngine> translator;
+    void detectLanguage(Tab& tab);
+    void translateBatch(Tab& tab, const std::wstring& script);
+    void sendTranslation(Tab& tab);
+    void maintainTranslator();
     std::filesystem::path directory;
     bool volumePending = false;
     ComPtr<ICoreWebView2Controller> closingController;

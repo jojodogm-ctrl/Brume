@@ -360,8 +360,9 @@ void Window::settingsAction(Target target) {
     case pref::folder: return chooseFolder();
     case pref::wallpaper: return chooseWallpaper(target);
     case pref::systemFolder: return setPreference(key,0);
-    case pref::translation: case pref::spelling: case pref::vaults: {
-        auto install = key==pref::translation ? installDeepL : key==pref::spelling ? installLanguage : installBitwarden;
+    case pref::translation: return translationMenu();
+    case pref::spelling: case pref::vaults: {
+        auto install = key==pref::spelling ? installLanguage : installBitwarden;
         prepareStore();
         for (int j=0; j<int(hub.catalog.size()); ++j)
             if (products[j].install==install) hub.selectedId = hub.catalog[j].id;

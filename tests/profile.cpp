@@ -143,6 +143,13 @@ void sessions() {
     fs::resize_file(file,fs::file_size(file)-fs::path(options.wallpaper).u8string().size()-1);
     auto oldOptions = loadPreferences(file);
     assert(oldOptions.wallpaper.empty() && oldOptions.mediaVolume==0 && oldOptions.destination==options.destination);
+    options.translateTo = L"de";
+    options.autoTranslate = {L"fr",L"en"};
+    options.skipTranslation = {L"example.org",L"localhost:8080"};
+    assert(savePreferences(file,options));
+    prefs = loadPreferences(file);
+    assert(prefs.translateTo==L"de" && prefs.autoTranslate==options.autoTranslate &&
+           prefs.skipTranslation==options.skipTranslation && prefs.wallpaper==options.wallpaper);
     options[pref::zoom]=800;
     options[pref::engine]=-1;
     assert(savePreferences(file,options));
