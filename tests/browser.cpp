@@ -631,6 +631,61 @@ public:
         check(pump(2500,[&] { return pageValue(script.c_str())==L"true"; }),"Page matches the visible viewport");
     }
 
+    void checkPanes(TestSite& site) {
+        using enum Action;
+        SetWindowPos(window,HWND_BOTTOM,-25000,-25000,900,1200,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        visit(site.url(51));
+        wait(51);
+        open({site.url(52),{}},true);
+        auto firstView = current().view;
+        auto initial = pageValue(L"[innerWidth,innerHeight,devicePixelRatio]");
+        auto point = MAKELPARAM(std::lround((page.X+page.Width/2)*scale),std::lround((page.GetBottom()-12)*scale));
+        SendMessage(window,WM_LBUTTONDOWN,MK_LBUTTON,center({tab,1}));
+        SendMessage(window,WM_MOUSEMOVE,MK_LBUTTON,point);
+        SendMessage(window,WM_LBUTTONUP,0,point);
+        check(splitVisible() && stacked && panes.size()==2 && current().view==firstView,"Drop a tab at the bottom edge");
+        check(pump(10000,[&]{return tabs[1]->pageReady && !tabs[1]->loading;}),"Load a second page in place");
+        auto second = tabs[1]->view;
+        auto grip = (panes[0].area.bottom+panes[1].area.top)/2;
+        SendMessage(content,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(30,grip));
+        SendMessage(content,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(30,grip-70));
+        SendMessage(content,WM_LBUTTONUP,0,MAKELPARAM(30,grip-70));
+        check(panes[0].area.bottom<grip-60 && panes[0].area.bottom<panes[1].area.top,"Resize the clipped regions");
+        grip = (panes[0].area.bottom+panes[1].area.top)/2;
+        SendMessage(content,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(30,grip));
+        SendMessage(content,WM_MOUSEMOVE,MK_RBUTTON,MAKELPARAM(30,grip-42));
+        SendMessage(content,WM_RBUTTONUP,0,MAKELPARAM(30,grip-42));
+        check(panes[0].offset>0 && panes[1].offset==0,"Pan only the active page");
+        command({paneFlip,1});
+        select(1);
+        checkViewport();
+        check(pageValue(L"[innerWidth,innerHeight,devicePixelRatio]")==initial &&
+              scriptResult(tabs[0]->web.Get(),L"[innerWidth,innerHeight,devicePixelRatio]")==initial,
+              "Preserve the full viewport in each pane");
+        visibility(true);
+        maintain(true);
+        visibility(false);
+        check(tabs[0]->view==firstView && tabs[1]->view==second && !tabs[0]->hiddenAt && !tabs[1]->hiddenAt,
+              "Keep both controllers across minimize under memory pressure");
+        open({site.url(53),{}},true);
+        rightClick({tab,2},splitRight);
+        check(panes.size()==3 && !stacked && panes[1].area.right<panes[2].area.left,"Three columns");
+        check(pump(10000,[&]{return tabs[2]->pageReady;}),"Load a third pane");
+        command({paneSwap,0});
+        check(panes[1].tab==tabs[0].get(),"Exchange panes");
+        move(0,2);
+        check(paneIndex(2)==1,"Preserve pane identity after tab reorder");
+        close(2);
+        check(panes.size()==2 && splitVisible(),"Close an inactive pane");
+        soloPane(true);
+        check(!splitVisible() && !current().hiddenAt,"Show only the fullscreen document");
+        soloPane(false);
+        check(splitVisible(),"Restore the group after fullscreen");
+        close(prefs.active);
+        check(panes.empty() && tabs.size()==1 && !current().hiddenAt,"Expand the remaining page");
+        checkViewport();
+    }
+
     void checkSidebar(TestSite& site) {
         using enum Action;
         SetWindowPos(window,HWND_BOTTOM,-25000,-25000,1280,820,SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -4456,6 +4511,13 @@ int run() {
         Harness app(detached);
         check(app.create(),"Create detachable window");
         app.checkDetach(site);
+    }
+    {
+        auto split = folder / "split";
+        check(std::filesystem::create_directory(split),"Split view profile");
+        Harness app(split);
+        check(app.create(),"Create split view window");
+        app.checkPanes(site);
     }
     {
         auto sidebar = folder / "sidebar";

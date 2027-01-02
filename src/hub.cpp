@@ -669,12 +669,12 @@ RectF Window::accountCard(int index) const {
     return {hub.area.X,hub.area.Y+146+(h+10)*index,hub.area.Width,h};
 }
 
-void Window::choosePdf() {
-    COMDLG_FILTERSPEC filter{L"Document PDF",L"*.pdf"};
-    auto file = choose(window,false,L"Ouvrir un PDF",&filter);
+void Window::chooseDocument() {
+    COMDLG_FILTERSPEC filter{L"Documents PDF et HTML",L"*.pdf;*.htm;*.html"};
+    auto file = choose(window,false,L"Ouvrir un PDF ou une page HTML",&filter);
     if (file.empty()) return;
     auto url = launchTarget(file.wstring());
-    if (url.empty() || _wcsicmp(file.extension().c_str(),L".pdf")) return notify(L"Choisis un fichier PDF local");
+    if (!url.starts_with(L"file:///")) return notify(L"Choisis un fichier PDF ou HTML local");
     openLaunch(url);
 }
 

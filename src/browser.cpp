@@ -101,6 +101,8 @@ void Browser::shutdown() {
     starts.clear();
     departing.reset();
     for (auto& tab : tabs) discard(*tab);
+    for (auto& pane : panes) DestroyWindow(pane.host);
+    panes.clear();
     environment.Reset();
 }
 
@@ -218,15 +220,20 @@ void Browser::select(int index) {
         previous = &current();
         previous->frameUntil = 0;
         previous->awaitingPaint = false;
-        if (!outgoing && previous->pageReady && fadeOutPage(true)) outgoing = previous->view;
+        if (!outgoing && previous->pageReady && paneIndex(index)<0 && fadeOutPage(true)) outgoing = previous->view;
         prefs.active = index;
     }
     auto& t = current();
     if (outgoing==t.view) outgoing = 0;
     t.lastActive = ++selection;
+    if (paneFocus) {
+        scheduleEco(t);
+        selected();
+        return changed();
+    }
     if (!t.page.url.empty() && !t.live()) load(t);
-    if (!minimized) display(t, true);
-    if (previous) display(*previous,false);
+    displayPages();
+    if (previous && !paneFor(*previous)) display(*previous);
     selected();
     maintain();
     changed();
@@ -323,7 +330,7 @@ int Browser::unloadBranch(int index) {
     int end = branchEnd(index);
     for (int i=index; i<end; ++i) {
         auto& t = *tabs[i];
-        if (i==prefs.active || t.protectedPage() || !t.controller || t.creating || t.view==outgoing) continue;
+        if (shown(t) || t.protectedPage() || !t.controller || t.creating || t.view==outgoing) continue;
         discard(t);
         ++released;
     }
@@ -338,7 +345,6 @@ void Browser::close(int index,bool branch) {
         MessageBoxW(window,L"Fermer ce PDF sans enregistrer tes modifications ?",L"Brume",
                     MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES) return;
     int end = branch ? branchEnd(index) : index+1;
-    if (!branch) promoteChildren(index);
     if (branch) {
         for (int i=index; i<end; ++i) {
             auto& item = *tabs[i];
@@ -348,6 +354,14 @@ void Browser::close(int index,bool branch) {
     }
     bool active = prefs.active>=index && prefs.active<end;
     if (active) webFullscreen(false);
+    bool split = splitVisible();
+    Tab* survivor = nullptr;
+    if (active && split) for (int i=0; i<int(tabs.size()); ++i) {
+        if ((i<index || i>=end) && shown(*tabs[i]) && (!survivor || tabs[i]->lastActive>survivor->lastActive))
+            survivor = tabs[i].get();
+    }
+    if (!detachPanes(index,end)) return;
+    if (!branch) promoteChildren(index);
     for (int i=end-1; i>=index; --i) {
         auto& item = *tabs[i];
         if (!item.opener && isWebUrl(item.page.url) && !isSensitiveUrl(item.page.url)) {
@@ -365,7 +379,7 @@ void Browser::close(int index,bool branch) {
         t.controller.Reset();
         t.web.Reset();
     } else if (t.controller && t.pageReady && !opener && !closingController &&
-        (outgoing==t.view || (active && !outgoing && int(tabs.size())>end-index && fadeOutPage(true)))) {
+        (outgoing==t.view || (active && !split && !outgoing && int(tabs.size())>end-index && fadeOutPage(true)))) {
         outgoing = t.view;
         closingController = std::move(t.controller);
     }
@@ -380,11 +394,16 @@ void Browser::close(int index,bool branch) {
         int next = prefs.active;
         for (int i = 0; i < int(tabs.size()); ++i)
             if (tabs[i]->lastActive > tabs[next]->lastActive) next = i;
+        if (survivor) for (int i=0; i<int(tabs.size()); ++i)
+            if (tabs[i].get()==survivor) next = i;
         if (opener) for (int i=0; i<int(tabs.size()); ++i)
             if (tabs[i]->view==opener) next = i;
         prefs.active = next;
         select(next);
-    } else changed();
+    } else {
+        if (split) displayPages();
+        changed();
+    }
 }
 
 void Browser::reopen() {
@@ -397,7 +416,11 @@ void Browser::reopen() {
 
 bool Browser::takeTab(Browser& source,int index) {
     auto& t = *source.tabs[index];
-    if (t.controller && FAILED(t.controller->put_ParentWindow(content))) return false;
+    if (!source.detachPanes(index,index+1)) return false;
+    if (t.controller && FAILED(t.controller->put_ParentWindow(content))) {
+        source.displayPages();
+        return false;
+    }
     if (source.trimming==t.view) source.finishTrim();
     for (auto& unsubscribe : t.subscriptions) unsubscribe();
     t.subscriptions.clear();
@@ -468,6 +491,7 @@ void Browser::retryPage() {
 }
 
 void Browser::focusPage() {
+    if (paneFocus) return;
     auto& t = current();
     if (t.controller && !minimized && !covered && !outgoing)
         t.controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -548,7 +572,8 @@ void Browser::resize(RECT area) {
         if (closingController) closingController->put_Bounds(bounds);
         else if (auto* tab = find(outgoing); tab && tab->controller) tab->controller->put_Bounds(bounds);
     }
-    if (!current().controller || current().hiddenAt) return;
+    if (!panes.empty()) layoutPanes();
+    if (!current().controller || current().hiddenAt || paneFor(current())) return;
     if (trimming==current().view) finishTrim();
     current().controller->put_Bounds(bounds);
 }
@@ -620,7 +645,7 @@ void Browser::finishTrim() {
 void Browser::coverPage(bool value) {
     if (covered==value) return;
     covered = value;
-    display(current(),!minimized);
+    displayPages();
 }
 
 void Browser::finishPageSwitch() {
@@ -628,8 +653,8 @@ void Browser::finishPageSwitch() {
     auto previous = find(outgoing);
     outgoing = 0;
     if (!ready) return;
-    display(current(),!minimized);
-    if (previous && previous!=&current()) display(*previous,false);
+    displayPages();
+    if (previous && previous!=&current() && !paneFor(*previous)) display(*previous);
     if (closingController) {
         closingController->Close();
         closingController.Reset();
@@ -639,14 +664,14 @@ void Browser::finishPageSwitch() {
     redraw(true);
 }
 
-void Browser::display(Tab& t, bool show) {
-    show = show && !covered;
+void Browser::display(Tab& t) {
+    bool show = shown(t) && !covered && !minimized;
     if (trimming && trimming==t.view) finishTrim();
     if (show) t.hiddenAt = 0;
     else if (!t.hiddenAt) t.hiddenAt = GetTickCount64();
     if (!t.controller) return;
-    if (show) t.controller->put_Bounds(bounds);
-    if ((show || (&t==&current() && covered && !minimized)) && (t.sleeping || t.suspending)) resume(t);
+    if (show && !paneFor(t)) t.controller->put_Bounds(bounds);
+    if (shown(t) && !minimized && (t.sleeping || t.suspending)) resume(t);
     t.controller->put_IsVisible(outgoing && !covered && !minimized ? t.view==outgoing : show);
     scheduleEco(t);
 }
@@ -654,7 +679,7 @@ void Browser::display(Tab& t, bool show) {
 void Browser::visibility(bool value) {
     if (!ready || minimized == value) return;
     minimized = value;
-    display(current(), !minimized);
+    displayPages();
     if (minimized) maintain();
 }
 
@@ -746,7 +771,7 @@ void Browser::suspend(Tab& t) {
             if (auto* tab = find(id)) {
                 tab->suspending = false;
                 tab->sleeping = SUCCEEDED(hr) && ok;
-                if (!tab->hiddenAt || tab->protectedPage() || (tab==&current() && !minimized)) {
+                if (!tab->hiddenAt || tab->protectedPage() || (shown(*tab) && !minimized)) {
                     resume(*tab);
                     scheduleEco(*tab);
                 }
@@ -782,7 +807,7 @@ void Browser::maintain(bool release) {
             if (t->sleeping) resume(*t);
             continue;
         }
-        if (t.get() != &current()) candidates.push_back(t.get());
+        if (!shown(*t)) candidates.push_back(t.get());
         else if (minimized) suspend(*t);
     }
     std::sort(candidates.begin(), candidates.end(),
@@ -805,12 +830,18 @@ void Browser::maintain(bool release) {
 void Browser::fail(Tab& tab) {
     discard(tab);
     tab.failed = true;
+    if (paneFor(tab)) {
+        for (int i=0; i<int(tabs.size()); ++i)
+            if (tabs[i].get()==&tab) detachPanes(i,i+1);
+        displayPages();
+        notify(L"Impossible d’afficher un des volets");
+    }
     releaseEnvironment();
     redraw(true);
 }
 
 void Browser::recoverPage(Tab& source, bool browserExited) {
-    bool active = browserExited || &source==&current();
+    bool active = browserExited || shown(source);
     if (browserExited) {
         // All controllers share the failed process. Drop them before starting another one.
         for (auto& t : tabs) if (t->live()) discard(*t);
@@ -827,9 +858,10 @@ void Browser::recoverPage(Tab& source, bool browserExited) {
         auto now = GetTickCount64();
         if (now>=retryAfter) {
             retryAfter = now+30000;
-            load(current());
+            load(browserExited ? current() : source);
         } else {
-            current().failed = true;
+            if (!panes.empty()) endSplit();
+            (browserExited ? current() : source).failed = true;
             notify(L"Le moteur de navigation s’est arrêté");
         }
     }
@@ -861,6 +893,8 @@ void Browser::load(Tab& t) {
         if (FAILED(result) || !env) return fail(current());
         environment = env;
         create(current());
+        if (splitVisible()) for (auto& t : tabs)
+            if (environment && shown(*t) && !t->live() && !t->failed) create(*t);
     });
 }
 
@@ -883,8 +917,9 @@ void Browser::create(Tab& t) {
                 if (!view || FAILED(view->SetVirtualHostNameToFolderMapping(L"pdf.brume.invalid",L"PDF",
                     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY))) return fail(*tab);
             }
-            ctrl->put_Bounds(bounds);
-            display(*tab, tab == &current() && !minimized);
+            if (auto* pane = paneFor(*tab); pane && FAILED(ctrl->put_ParentWindow(pane->host))) return fail(*tab);
+            ctrl->put_Bounds(viewBounds(*tab));
+            display(*tab);
             tab->loading = true;
             attach(*tab);
             if (tab->pdf.empty()) checkExtensions(tab->web.Get());
@@ -997,6 +1032,17 @@ void Browser::attach(Tab& tab,bool moved) {
     auto activeView = [this, life = std::weak_ptr(lifetime), id]() -> Tab* {
         return life.expired() ? nullptr : find(id);
     };
+    tab.listen(tab.controller.Get(),&ICoreWebView2Controller::add_GotFocus,&ICoreWebView2Controller::remove_GotFocus,
+        HANDLER(ICoreWebView2FocusChangedEventHandler,
+        [this,activeView](auto*,auto*) {
+            auto* t = activeView();
+            if (!t || t==&current() || !shown(*t) || covered || minimized || paneFocus) return;
+            for (int i=0; i<int(tabs.size()); ++i) if (tabs[i].get()==t) {
+                struct Reset { bool& flag; ~Reset() { flag = false; } } reset{paneFocus};
+                paneFocus = true;
+                return select(i);
+            }
+        }));
     if (!moved) applyPreferences(tab,true);
     tab.listen(web,&ICoreWebView2::add_PermissionRequested,&ICoreWebView2::remove_PermissionRequested,
         HANDLER(ICoreWebView2PermissionRequestedEventHandler,

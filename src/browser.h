@@ -178,6 +178,30 @@ protected:
     bool downloading(ICoreWebView2Controller* source) const;
     virtual std::filesystem::path chooseDownload(const std::filesystem::path& suggested);
     std::vector<std::unique_ptr<Tab>> tabs;
+    struct Pane {
+        Tab* tab;
+        HWND host;
+        RECT area{};
+        float end = 1;
+        float offset = 0;
+        bool farEdge = false;
+    };
+    std::vector<Pane> panes;
+    bool stacked = false;
+    int paneIndex(int index) const;
+    bool splitVisible() const;
+    bool shown(const Tab& tab) const;
+    POINT pageOrigin(const Tab& tab) const;
+    void split(int index, bool stack, bool first = false);
+    void removePane(int index);
+    void endSplit();
+    void swapPane(int index);
+    void flipPane(int index);
+    void soloPane(bool value);
+    void layoutPanes();
+    void equalizePanes();
+    void dragPane(int index, int position);
+    void offsetPane(int index, float offset);
     std::deque<std::shared_ptr<Download>> transfers;
     virtual void downloadsChanged(bool nativeDialog) = 0;
     IconMap icons;
@@ -234,7 +258,13 @@ private:
     void fail(Tab& tab);
     void suspend(Tab& tab);
     int viewportHeight() const;
-    void display(Tab& tab, bool show);
+    bool solo = false, paneFocus = false;
+    const Pane* paneFor(const Tab& tab) const;
+    RECT viewBounds(const Tab& tab) const;
+    bool attachPane(Tab& tab, bool first);
+    bool detachPanes(int first, int end);
+    void displayPages();
+    void display(Tab& tab);
     void releaseEnvironment();
 };
 }

@@ -10,9 +10,17 @@ To use Brume as your default browser, open **Paramètres → Général → Navig
 
 ## Local PDFs
 
-Press Ctrl+O or choose **Ouvrir un PDF** from the main menu. You can also click a PDF in Downloads. The folder icon still shows its location. To open PDFs by double-clicking in Windows, go to **Paramètres → Général → Navigateur par défaut**, select **.pdf** and choose Brume. You can keep your current default for web links.
+Press Ctrl+O or choose **Ouvrir un PDF ou une page HTML…** from the main menu. You can also click a PDF in Downloads. The folder icon still shows its location. To open PDFs by double-clicking in Windows, go to **Paramètres → Général → Navigateur par défaut**, select **.pdf** and choose Brume. You can keep your current default for web links.
 
 Select text to highlight it, or use the PDF toolbar to add text, drawings, images, comments or a signature. Ctrl+S opens Save As and suggests a copy next to the original. The editor works offline and does not run scripts embedded in PDFs. Local PDFs do not reopen with the browser session.
+
+## Keep several pages on screen
+
+For a video above a guide, open the video and use Ctrl+O to open the local HTML guide. Select the video again, then drag the guide tab to the bottom edge of the video. You can also right-click the guide tab and choose **Afficher en dessous**. Drop at the top, left or right edge to choose another position. Repeat with other tabs or pinned sites to add more pages.
+
+Each page keeps the full viewport and its own zoom. The divider changes how much of each page is visible. Drag it to resize the visible regions or double-click to equalize them. Click a page to use its address, navigation controls and keyboard shortcuts. To reach a clipped edge, drag the divider with the right mouse button to pan the active page, or right-click its tab to show the opposite edge.
+
+The colored marks in the sidebar identify grouped tabs. Right-click a grouped tab to change orientation, swap positions, remove it from the group or choose **Quitter la vue partagée**. Leaving the view keeps the tabs open. One group is available per window. Choosing an unrelated tab hides the group until you return to one of its members. Brume does not restore the layout on restart.
 
 ## New tab background
 

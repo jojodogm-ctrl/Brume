@@ -605,6 +605,10 @@ void Window::drawPill(Graphics& g, float w, const Page& page, const Icon& icon) 
     float middle = face.Y+face.Height/2;
     siteIcon(g,page,icon,face.X+18,middle,16);
     auto label = page.url.empty() ? L"Accueil" : page.title.empty() ? hostName(page.url) : page.title;
+    if (drop.action==splitAbove) label = L"Afficher en haut";
+    if (drop.action==splitBelow) label = L"Afficher en bas";
+    if (drop.action==splitLeft) label = L"Afficher à gauche";
+    if (drop.action==splitRight) label = L"Afficher à droite";
     text(g,label,{face.X+34,face.Y-.5f,w-46,face.Height},13,Color(0xff17191d));
 }
 
@@ -1080,6 +1084,7 @@ void Window::draw(Graphics& g) {
                 if (chosen) box(g,{x-7,r.GetBottom()-5,14,3},1.5f,neutral(BYTE(255*opacity)));
                 else if (linked>=0) circle(g,x,r.GetBottom()-4,2,neutral(BYTE(230*opacity)));
             }
+            if (linked>=0 && paneIndex(linked)>=0) box(g,{r.X+2,r.Y+8,3,r.Height-16},1.5f,peach);
             siteIcon(g,data,iconFor(data.url),std::round(x),y-lift,18);
             if (lifted) box(g,r,9,Color(0x63202021));
         } else if (a==tab) {
@@ -1096,6 +1101,7 @@ void Window::draw(Graphics& g) {
                 box(g,r,8,Color(BYTE(39*strength),255,255,255),Color(BYTE(16*strength),255,255,255));
             }
             else if (pointed || amount) box(g,r,6,hot.action==closeTab ? highlight : hoverFill);
+            if (paneIndex(i)>=0) box(g,{r.X+1,y-8,3,16},1.5f,peach);
             float inset = treeInset(i);
             if (inset && openness>.5f) {
                 float end = r.X+inset-3;

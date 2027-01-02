@@ -144,6 +144,7 @@ bool Window::create(const std::wstring& url,Window* source) {
                           0, 0, 0, 0, window, nullptr, wc.hInstance, nullptr);
     if (!content || !edit) return false;
     SetWindowSubclass(content,contentProc,1,0);
+    SetWindowSubclass(content,paneProc,2,DWORD_PTR(this));
     SetWindowSubclass(edit,editProc,1,DWORD_PTR(this));
     // GDI edit controls otherwise inherit the transparent frame's alpha.
     SetLayeredWindowAttributes(edit, 0, 255, LWA_ALPHA);
@@ -936,6 +937,7 @@ void Window::positionPageFade() {
 }
 
 bool Window::animatePage(int from, int to, int duration) {
+    if (splitVisible()) return false;
     if (!animations || full || panel!=none || minimized || !IsWindowVisible(window)) return false;
     auto& fade = pageFade;
     bool created = !fade.layer;
@@ -967,6 +969,7 @@ bool Window::animatePage(int from, int to, int duration) {
 }
 
 bool Window::fadeOutPage(bool switching) {
+    if (splitVisible()) return false;
     auto& fade = pageFade;
     auto& tab = current();
     if (switching && tab.page.url.empty() && animations && !full && panel==none && !minimized && IsWindowVisible(window)) {
@@ -1085,12 +1088,12 @@ void Window::redraw(bool pageChanged) {
         if (!hovered || hovered->tip!=tip) hideTooltip();
     }
     if (editing==folderField || (editing==location && !urlBox.Equals(old))) positionField();
-    if (panel!=none || full || minimized) stopPageFade();
+    if (panel!=none || full || minimized || splitVisible()) stopPageFade();
     bool coveredPage = waitingForPage() && pageFade.frame && pageFade.opacity==255 && current().controller;
-    bool visible = panel == none && (current().pageReady || outgoing || coveredPage);
+    bool visible = panel == none && (splitVisible() || current().pageReady || outgoing || coveredPage);
     bool switching = visible != bool(GetWindowLongPtr(content, GWL_STYLE) & WS_VISIBLE);
     if (switching && !visible) ShowWindow(content,SW_HIDE);
-    if (panel==none && visible) fadeInPage(switching);
+    if (panel==none && visible && !splitVisible()) fadeInPage(switching);
     if (switching && visible)
         SetWindowPos(content,pageFade.layer,0,0,0,0,SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
     if (pageChanged || switching || panel!=none) InvalidateRect(window, nullptr, FALSE);
@@ -1412,6 +1415,7 @@ void Window::setFull(bool show) {
 }
 
 void Window::webFullscreen(bool show) {
+    soloPane(show);
     if (show && !full) {
         siteFull = true;
         setFull(true);
@@ -1586,6 +1590,14 @@ void Window::updateDrag(POINT pt) {
         invalidateDrop(lastDrop);
         lastDrop = drop;
         drop = target;
+        auto placing = [](Action a) { return a>=splitAbove && a<=splitRight; };
+        if (pill.hwnd && (placing(drop.action) || placing(lastDrop.action)) &&
+            (dragSource ? pressed.index>=0 && pressed.index<int(tabs.size()) && tabs[pressed.index].get()==dragSource
+                        : pressed.index>=0 && pressed.index<int(prefs.pins.size()))) {
+            auto& data = dragSource ? dragSource->page : prefs.pins[pressed.index];
+            auto icon = dragSource && dragSource->icon ? dragSource->icon : iconFor(data.url);
+            pill.render(scale,pill.size,[&](Graphics& g) { drawPill(g,pill.size.cx/scale-20,data,icon); });
+        }
         dropStart = GetTickCount64();
         dropProgress = animations && SetTimer(window,dragTimer,15,nullptr) ? 0.f : 1.f;
         invalidateDrop(lastDrop);
@@ -1616,6 +1628,7 @@ Target Window::dropTarget(POINT pt) const {
         if (index<0 || index>=int(tabs.size()) || (pressed.action==tab && tabs[index].get()!=dragSource)) return {};
         return {detach,index};
     }
+    if (pressed.action==pin && (pressed.index<0 || pressed.index>=int(prefs.pins.size()))) return {};
     auto cell = hit(pt);
     if (pressed.action==tab && !tabOrder.empty() && x<sidebar && y>=tabsY && y<tabBottom-2) {
         int row = tabTop+int((y-tabsY)/tabHeight);
@@ -1630,6 +1643,14 @@ Target Window::dropTarget(POINT pt) const {
     }
     if (pressed.action==tab && (pressed.index<0 || pressed.index>=int(tabs.size()) ||
         tabs[pressed.index].get()!=dragSource || dragSource->page.url.empty())) return {};
+    if (panel==none && page.Contains(x,y) && !tabs[prefs.active]->page.url.empty()) {
+        int index = pressed.action==pin ? pinnedTab(prefs.pins[pressed.index].url) : pressed.index;
+        if (index==prefs.active || (index>=0 && splitVisible() && paneIndex(index)>=0)) return {};
+        float left = x-page.X, right = page.GetRight()-x, top = y-page.Y, bottom = page.GetBottom()-y;
+        float edge = std::min({left,right,top,bottom});
+        if (edge<std::min(96.f,std::min(page.Width,page.Height)/4))
+            return {edge==top ? splitAbove : edge==bottom ? splitBelow : edge==left ? splitLeft : splitRight};
+    }
     if (cell.action==barFolder) return cell;
     if (prefs.bookmarkBar ? (x>=sidebar && x<page.GetRight() && y>=38 && y<page.Y) : urlBox.Contains(x,y))
         return {addBookmark};
@@ -1737,6 +1758,12 @@ void Window::finishDrag(Target destination,POINT point) {
         page = prefs.pins[origin.index];
         icon = iconFor(page.url);
     } else return;
+    if (destination.action>=splitAbove && destination.action<=splitRight) {
+        if (origin.action==pin) openPin(origin.index,true);
+        int index = origin.action==pin ? pinnedTab(page.url) : origin.index;
+        if (index>=0) command({destination.action,index});
+        return;
+    }
     if (!isWebUrl(page.url)) return;
     if (destination.action==pin) putPin(std::move(page),icon,destination.index);
     if (destination.action==barFolder) addFavorite(page,icon,destination.index);
@@ -1797,6 +1824,22 @@ void Window::popup(Target t, POINT pt) {
         AppendMenu(list, MF_STRING | (checked ? MF_CHECKED : 0), UINT_PTR(a), name);
     };
     auto line = [list] { AppendMenu(list, MF_SEPARATOR, 0, nullptr); };
+    std::wstring url = favorite.url;
+    auto paneItems = [&](int index) {
+        if (splitVisible() && index>=0 && paneIndex(index)>=0) {
+            item(stacked ? splitRight : splitBelow,stacked ? L"Afficher côte à côte" : L"Empiler les pages");
+            item(paneSwap,L"Permuter avec le volet suivant");
+            bool opposite = panes[paneIndex(index)].farEdge;
+            item(paneFlip,stacked ? (opposite ? L"Voir le haut de la page" : L"Voir le bas de la page")
+                                  : (opposite ? L"Voir la gauche de la page" : L"Voir la droite de la page"));
+            item(paneRemove,L"Retirer de la vue partagée");
+            item(paneEnd,L"Quitter la vue partagée");
+        } else if (index!=prefs.active && !current().page.url.empty() && !url.empty()) {
+            item(splitBelow,L"Afficher en dessous");
+            item(splitRight,L"Afficher à droite");
+        } else return;
+        line();
+    };
     auto treeItems = [&](int index) {
         if (!options[pref::treeTabs] || index<0) return;
         if (tabs[index]->branch.depth) item(makeRoot,L"Sortir de la branche");
@@ -1807,7 +1850,6 @@ void Window::popup(Target t, POINT pt) {
         auto label = L"Fermer la branche ("+std::to_wstring(branchEnd(index)-index)+L")";
         item(closeTree,label.c_str());
     };
-    std::wstring url = favorite.url;
     Icon icon;
     if (t.action==pin) url = prefs.pins[t.index].url;
     if (t.action==tab || t.action==closeTab) {
@@ -1859,6 +1901,7 @@ void Window::popup(Target t, POINT pt) {
         item(eraseEntry,L"Supprimer le favori");
     } else if (t.action == tab || t.action == closeTab) {
         auto& pageTab = *tabs[t.index];
+        paneItems(t.index);
         item(duplicate, L"Dupliquer l’onglet");
         if (isWebUrl(pageTab.page.url)) {
             item(bookmark,pinIndex(pageTab.page.url)<0 ? L"Épingler dans les raccourcis" : L"Retirer des raccourcis");
@@ -1870,6 +1913,7 @@ void Window::popup(Target t, POINT pt) {
         line();
         item(closeTab, L"Fermer l’onglet\tCtrl+W");
     } else if (t.action == pin) {
+        paneItems(pinnedTab(url));
         item(duplicate, L"Ouvrir dans un nouvel onglet");
         item(addBookmark, L"Ajouter aux favoris");
         treeItems(pinnedTab(url));
@@ -1906,7 +1950,7 @@ void Window::popup(Target t, POINT pt) {
         item(release, L"Décharger les onglets inactifs");
     } else {
         item(add, L"Nouvel onglet\tCtrl+T");
-        item(openPdf,L"Ouvrir un PDF…\tCtrl+O");
+        item(openDocument,L"Ouvrir un PDF ou une page HTML…\tCtrl+O");
         item(restore, L"Rouvrir l’onglet fermé\tCtrl+Maj+T");
         if (current().pdf.empty())
             item(bookmark, pinIndex(current().page.url) < 0 ? L"Épingler à gauche\tCtrl+D" : L"Retirer des raccourcis\tCtrl+D");
@@ -1927,6 +1971,13 @@ void Window::popup(Target t, POINT pt) {
     }
     UINT pick = showMenu(list,pt,t,icon);
     if (!pick || !ready) return;
+    if (pick>=UINT(splitAbove) && pick<=UINT(paneEnd)) {
+        if (t.action==pin && pinnedTab(url)<0 && t.index==pinIndex(url)) openPin(t.index,true);
+        int index = t.action==pin ? pinnedTab(url) : t.index;
+        if (index>=0 && index<int(tabs.size()) && (t.action==pin || tabs[index]->page.url==url))
+            command({Action(pick),index});
+        return;
+    }
     if (pick==UINT(newFolder)) return command({newFolder});
     if (t.action==barFolder && pick==UINT(addBookmark)) return addFavorite(current().page,current().icon,t.index);
     if (!favorite.url.empty()) {
@@ -2123,7 +2174,15 @@ void Window::command(Target t) {
     case go: if (editing == search) submit(); else focusField(search); break;
     case focus: hideField(); if (!inSettings()) focusPage(); break;
     case downloads: showToolbarMenu(); break;
-    case openPdf: return choosePdf();
+    case openDocument: return chooseDocument();
+    case splitAbove: case splitBelow: case splitLeft: case splitRight:
+        if (panel!=none) showHub(none);
+        stopPageFade();
+        return split(index,t.action==splitAbove || t.action==splitBelow,t.action==splitAbove || t.action==splitLeft);
+    case paneSwap: return swapPane(index);
+    case paneFlip: return flipPane(index);
+    case paneRemove: return removePane(index);
+    case paneEnd: return endSplit();
     case bookmark: togglePin(tabs[index]->page,tabs[index]->icon); break;
     case addBookmark: addFavorite(tabs[index]->page,tabs[index]->icon); break;
     case removePin:
@@ -2232,7 +2291,7 @@ bool Window::dispatchShortcut(UINT key, bool async, bool ctrl, bool shift, bool 
         case VK_OEM_COMMA: t = {settings}; break;
         case 'F': if (inSettings()) t = {filter}; break;
         case 'H': t = {history}; break;
-        case 'O': t = {shift ? favorites : openPdf}; break;
+        case 'O': t = {shift ? favorites : openDocument}; break;
         case 'I': if (shift) t = {importer}; break;
         case 'L': case 'K': case 'E': t = {location}; break;
         case 'T': t = {shift ? restore : add}; break;
@@ -2433,7 +2492,8 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         positionSuggestions();
         if (ready) hideTooltip();
         if (dragging) positionPill();
-        if (ready && current().controller) current().controller->NotifyParentWindowPositionChanged();
+        if (ready) for (auto& t : tabs)
+            if (t->controller && shown(*t)) t->controller->NotifyParentWindowPositionChanged();
         if (ready && flyout && !flyout->settings) positionExtension();
         break;
     case WM_SIZE:

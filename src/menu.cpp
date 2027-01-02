@@ -37,12 +37,17 @@ wchar_t iconForCommand(UINT id, Target context, std::wstring_view label) {
     case WM_CLEAR: return 0xe74d;
     case selectAll: return 0xe8b3;
     }
+    if (id==UINT(splitRight)) return 0xe89f;
+    if (id==UINT(splitBelow)) return 0xe98a;
+    if (id==UINT(paneSwap)) return 0xe8ab;
+    if (id==UINT(paneFlip)) return 0xe8a7;
+    if (id==UINT(paneRemove) || id==UINT(paneEnd)) return 0xe73f;
     if (id>=300) return 0xe8d2;
     if (id>=200) return 0xe91b;
     if (id>=100) return id==101 ? 0xec0a : id==103 ? 0xe9d9 : 0xe945;
     switch (Action(id)) {
     case add: return 0xe710;
-    case openPdf: return 0xe8e5;
+    case openDocument: return 0xe8e5;
     case restore: return 0xe7a7;
     case duplicate: return context.action==tab || context.action==closeTab ? 0xe8c8 : 0xe8a7;
     case saveEntry: case bookmark: return label.starts_with(L"Détacher") || label.starts_with(L"Retirer") ? 0xe77a : 0xe718;
@@ -535,6 +540,9 @@ void Window::handlePageMenus(Tab& tab) {
                 ComPtr<ICoreWebView2ContextMenuItemCollection> items;
                 if (FAILED(context->args->get_MenuItems(&items)) ||
                     FAILED(context->args->get_Location(&pt))) return;
+                auto origin = pageOrigin(current());
+                pt.x += origin.x;
+                pt.y += origin.y;
                 ClientToScreen(content,&pt);
                 auto list = CreatePopupMenu();
                 if (!list) return;

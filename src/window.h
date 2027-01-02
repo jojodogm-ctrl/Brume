@@ -27,7 +27,8 @@ enum class Action {
     sidebarGrip, mediaGrip, mediaOpen, mediaPreview, mediaDismiss, mediaPrevious, mediaToggle, mediaNext, mediaMute, mediaVolume, mediaSeek, mediaPlaylist, mediaQueue,
     previous, first, last, zoomIn, zoomOut, zoomReset, fold, closeTree, unloadTree, makeRoot, openChild,
     bookmarks, barEntry, barFolder, barMore, newFolder, renameFolder, removeFolder, folderField,
-    extensionButton, toggleShortcut, density, eco, showMemory, addBookmark, openPdf,
+    extensionButton, toggleShortcut, density, eco, showMemory, addBookmark, openDocument,
+    splitAbove, splitBelow, splitLeft, splitRight, paneSwap, paneFlip, paneRemove, paneEnd,
     favorites, history, importer, addons, leaveHub, filter, openEntry, saveEntry,
     eraseEntry, clearHistory, pageUp, pageDown, pickSource, pickFolder, pickFile,
     category, commitImport, cancelImport, importWarnings, installLite, installClassic, installLocal, toggleExtension,
@@ -183,6 +184,8 @@ protected:
 
 private:
     class LinkDrop;
+    int paneGrip = -1;
+    static LRESULT CALLBACK paneProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
     bool fadeOutPage(bool switching) override;
     void fadeInPage(bool entering);
     bool waitingForPage();
@@ -379,7 +382,7 @@ private:
     int settingValue(pref::Key key) const;
     void setPreference(pref::Key key, int value);
     void chooseFolder();
-    void choosePdf();
+    void chooseDocument();
     void chooseWallpaper(Target target);
     void sitePermissions();
     void openHomePage();
