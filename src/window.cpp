@@ -170,6 +170,7 @@ bool Window::create(const std::wstring& url,Window* source) {
                  SWP_NOACTIVATE | SWP_FRAMECHANGED);
     layout();
     refreshMemory();
+    enableLinkDrop();
     SetTimer(window, housekeeping, 3000, nullptr);
     return true;
 }
@@ -2902,6 +2903,10 @@ LRESULT Window::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_ENDSESSION: if (w) save(); break;
     case WM_DESTROY:
+        if (linkDrop) {
+            RevokeDragDrop(window);
+            linkDrop.Reset();
+        }
         wallpaper.update(window,{},false,false);
         closePlayer();
         stopPageFade();

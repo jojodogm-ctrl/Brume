@@ -86,6 +86,9 @@ protected:
     Gdiplus::RectF page, urlBox, searchBox;
     Wallpaper wallpaper;
     HWND edit = nullptr;
+    ComPtr<IDropTarget> linkDrop;
+    bool linkHover = false;
+    void enableLinkDrop();
     struct Overlay {
         HWND hwnd = nullptr;
         HDC dc = nullptr;
@@ -179,6 +182,7 @@ protected:
     void drawDownloads(Gdiplus::Graphics& g);
 
 private:
+    class LinkDrop;
     bool fadeOutPage(bool switching) override;
     void fadeInPage(bool entering);
     bool waitingForPage();

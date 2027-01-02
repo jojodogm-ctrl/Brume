@@ -1171,6 +1171,8 @@ void Window::draw(Graphics& g) {
     bar(pinsY,pinStep(),pinTop,pinRows,prefs.compact ? int(prefs.pins.size()) : int(prefs.pins.size()+2)/3);
     bar(tabsY,tabHeight,tabTop,tabRows,int(tabOrder.size()));
     if (!floating.active() && (player>=0 || playerMotion.previous) && visible.IntersectsWith(mediaPanel)) drawPlayer(g);
+    if (linkHover && sidebar>8)
+        box(g,{3,pinsY,sidebar-6,height-pinsY-4},9,Color(0x10ffffff),peach);
     if (landed.action!=none) {
         if (auto* at = control(landed)) {
             float t = std::min(1.f,(GetTickCount64()-landedAt)/360.f);

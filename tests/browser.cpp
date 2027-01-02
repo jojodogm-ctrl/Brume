@@ -13,6 +13,7 @@
 #include <stdexcept>
 
 namespace brume::test {
+void checkLinkDrop(IDropTarget* target, HWND hwnd, float scale, const std::wstring& url);
 using namespace Gdiplus;
 
 void check(bool good, const char* message) {
@@ -2881,6 +2882,10 @@ public:
         auto count = prefs.pins.size();
         check(!has({barEntry,0}),"Fresh shortcuts are separate from bookmarks");
         visit(url);
+        wait(32);
+        checkLinkDrop(linkDrop.Get(),window,scale,site.url(33));
+        check(pump(3000,[&] { return tabs.size()==2 && current().page.url==site.url(33); }),"Open a dropped link in a new active tab");
+        close(prefs.active);
         wait(32);
         auto view = current().view;
         if (!useSystemPopups()) {
